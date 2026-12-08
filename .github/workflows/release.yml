@@ -136,10 +136,13 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          # Sign and notarise once, in the folder build; the dmg and zip are then made from that finished app
+          # (--prepackaged), so the app that is checked is the app that ships and notarisation is not paid for twice.
           npx electron-builder --mac --dir --${{ matrix.arch }} --publish never --config.npmRebuild=false
           app="$(ls -d release/mac*/Gora.app | head -n1)"
+          test -d "$app"
           bash scripts/release/check-native-arch.sh "$app" ${{ matrix.arch }} mac
-          npx electron-builder --mac --${{ matrix.arch }} --publish never --config.npmRebuild=false '-c.mac.artifactName=Gora-${version}-mac-${arch}.${ext}'
+          npx electron-builder --mac dmg zip --${{ matrix.arch }} --prepackaged "$app" --publish never '-c.mac.artifactName=Gora-${version}-mac-${arch}.${ext}'
 
       # Unsigned path: build the .app folder, sign it ad hoc (Apple Silicon will not run a modified unsigned arm64 app:
       # "is damaged"), then build the dmg and zip from that folder.
@@ -175,11 +178,20 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+          AZURE_SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
         run: |
           extra=()
           if [ "$HAS_WIN_CERT" != "true" ] && [ "$HAS_AZURE_SIGN" != "true" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
           if [ "$HAS_WIN_CERT" != "true" ] && [ "$HAS_AZURE_SIGN" = "true" ]; then
-            extra+=("-c.win.azureSignOptions.endpoint=${{ vars.AZURE_SIGN_ENDPOINT }}" "-c.win.azureSignOptions.codeSigningAccountName=${{ vars.AZURE_SIGN_ACCOUNT }}" "-c.win.azureSignOptions.certificateProfileName=${{ vars.AZURE_SIGN_PROFILE }}" "-c.win.azureSignOptions.publisherName=${{ vars.AZURE_SIGN_PUBLISHER }}")
+            # azureSignOptions takes only these three keys (every other key would be handed to Invoke-TrustedSigning
+            # as an unknown parameter); the publisher is the ordinary win.publisherName, which must equal the
+            # certificate subject. Each element is one quoted word, so a value with spaces or '&' survives.
+            : "${AZURE_SIGN_ACCOUNT:?set the AZURE_SIGN_ACCOUNT variable}" "${AZURE_SIGN_PROFILE:?set the AZURE_SIGN_PROFILE variable}"
+            extra+=("-c.win.azureSignOptions.endpoint=${AZURE_SIGN_ENDPOINT}" "-c.win.azureSignOptions.codeSigningAccountName=${AZURE_SIGN_ACCOUNT}" "-c.win.azureSignOptions.certificateProfileName=${AZURE_SIGN_PROFILE}")
+            if [ -n "${AZURE_SIGN_PUBLISHER:-}" ]; then extra+=("-c.win.publisherName=${AZURE_SIGN_PUBLISHER}"); fi
           fi
           npx electron-builder --win --x64 --publish never --config.npmRebuild=true "${extra[@]}"
           bash scripts/release/check-native-arch.sh release/win-unpacked x64 win

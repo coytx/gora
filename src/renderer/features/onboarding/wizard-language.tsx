@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useLayoutEffect } from "react"
 import { useAtom } from "jotai"
 import { localePreferenceAtom, useLocale, useT, type LocalePreference } from "../../lib/i18n"
 import { appStore } from "../../lib/jotai-store"
@@ -19,7 +19,9 @@ export function WizardLanguage() {
   const t = useT()
   const locale = useLocale()
   const [, setPreference] = useAtom(localePreferenceAtom, { store: appStore })
-  useEffect(() => {
+  // A layout effect, so the switch from the stored default (ru) to the system language lands before the first paint.
+  // setPreference writes the key, so the wizard shown again later finds a stored choice and leaves it alone.
+  useLayoutEffect(() => {
     // Nothing stored yet = first launch: follow the system language until the person picks one.
     let stored: string | null = "unknown"
     try { stored = window.localStorage.getItem(STORAGE_KEY) } catch { /* storage blocked: keep the default */ }
