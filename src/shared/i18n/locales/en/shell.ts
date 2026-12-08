@@ -275,6 +275,7 @@ export const shell: Messages<typeof source> = {
       people: "Contacts",
       pages: "Pages",
       settings: "Settings",
+      commands: "Commands",
       recentProjects: "Recent projects",
       recentChats: "Recent chats",
     },

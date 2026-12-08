@@ -1,5 +1,6 @@
 "use client"
 
+import { ReportBugButton } from "../../bug-report/report-bug-button"
 import { useT } from "../../../lib/i18n"
 import { useAtom } from "jotai"
 import { memo, useCallback, useState } from "react"
@@ -101,6 +102,7 @@ export const RunStatusNotice = memo(function RunStatusNotice({ subChatId }: { su
                 >
                   {t("chat.runStatus.changeModel")}
                 </button>
+                <ReportBugButton error={notice.reason} className="rounded-md border border-hairline px-2 py-1 text-foreground hover:bg-accent" />
               </div>
             )}
             {/* The technical reason (tool name, call id) stays one click away */}

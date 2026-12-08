@@ -24,6 +24,8 @@ import {
 import { useAgentSubChatStore } from "./features/agents/stores/sub-chat-store"
 import { AgentsLayout } from "./features/layout/agents-layout"
 import { ConnectProvidersPage } from "./features/onboarding"
+import { BugReportHost } from "./features/bug-report/bug-report-dialog"
+import { ReportBugButton } from "./features/bug-report/report-bug-button"
 import { OnboardingOverlays, OnboardingWizard, decideOnboardingShell, onboardingController, useOnboarding, wizardOwnsAiScreen } from "./features/onboarding/onboarding-gate"
 import { dotIndex } from "./features/onboarding/wizard-steps"
 import { stepBefore } from "../shared/onboarding"
@@ -379,6 +381,7 @@ function ConnectedAppContent() {
             {t("common.retry")}
           </button>
         ) : null}
+        {gate === "error" || gate === "timeout" ? <ReportBugButton error={errMsg} /> : null}
       </div>
     )
   }
@@ -421,6 +424,7 @@ export function App() {
                 <MacExecutorSurface />
                 <ThemedToaster />
                 <ConfirmDialogHost />
+                <BugReportHost />
               </TRPCProvider>
             </TooltipProvider>
           </VSCodeThemeProvider>

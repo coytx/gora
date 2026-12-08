@@ -8,7 +8,7 @@
 export const GROUP_LIMIT = 6
 export const RECENT_LIMIT = 5
 
-export type SearchGroupId = "sections" | "projects" | "chats" | "people" | "pages" | "settings" | "recentProjects" | "recentChats"
+export type SearchGroupId = "sections" | "projects" | "chats" | "people" | "pages" | "settings" | "commands" | "recentProjects" | "recentChats"
 
 export interface ProjectIconData { id: string; iconAssetId?: string | null; iconPath?: string | null; updatedAt?: string | Date | null }
 
@@ -25,6 +25,8 @@ export interface SearchSources {
   pages: { id: string; spaceId: string; title: string; context: string; activity: number }[]
   /** Settings pages and the sections inside them (the settings' own search index). */
   settings: { group: string; section: string; anchor?: string; title: string; context: string; keywords: string }[]
+  /** Actions of the app («Сообщить об ошибке»): found by the title or the keywords, run on Enter. */
+  commands?: { id: string; title: string; keywords: string }[]
 }
 
 export type SearchRef =
@@ -34,6 +36,7 @@ export type SearchRef =
   | { kind: "person"; id: string; name: string }
   | { kind: "page"; id: string; spaceId: string }
   | { kind: "setting"; group: string; section: string; anchor?: string }
+  | { kind: "command"; id: string }
 
 export interface SearchResult {
   key: string
@@ -174,6 +177,10 @@ export function searchAll(sources: SearchSources, query: string, expanded: Reado
     const keywords = normalize(r.keywords)
     return words.every((word) => keywords.includes(word)) ? 3 : -1
   }), expanded, limit))
+  push(group("commands", pick(sources.commands ?? [], (r) => r.title, commandResult, () => 0, (r) => {
+    const keywords = normalize(r.keywords)
+    return words.every((word) => keywords.includes(word)) ? 3 : -1
+  }), expanded, limit))
   return out
 }
 
@@ -203,4 +210,7 @@ function pageResult(row: SearchSources["pages"][number], ranges: [number, number
 }
 function settingResult(row: SearchSources["settings"][number], ranges: [number, number][]): SearchResult {
   return { key: `setting:${row.group}:${row.section}:${row.anchor ?? ""}`, group: "settings", title: row.title, context: row.context, ranges, ref: { kind: "setting", group: row.group, section: row.section, ...(row.anchor ? { anchor: row.anchor } : {}) } }
+}
+function commandResult(row: NonNullable<SearchSources["commands"]>[number], ranges: [number, number][]): SearchResult {
+  return { key: `command:${row.id}`, group: "commands", title: row.title, context: "", ranges, ref: { kind: "command", id: row.id } }
 }

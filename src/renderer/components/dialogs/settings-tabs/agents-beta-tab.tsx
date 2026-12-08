@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 import { Button } from "../../ui/button"
 import { useT } from "../../../lib/i18n"
 import { UpdatesAdminSection } from "./updates-admin-section"
+import { openBugReport } from "../../../features/bug-report/bug-report-state"
 import { SetupAgainSection } from "../../../features/onboarding/onboarding-settings"
 
 // Hook to detect narrow screen
@@ -51,6 +52,15 @@ export function AgentsBetaTab({ embedded = false }: { embedded?: boolean } = {})
             <span className="text-caption font-medium text-foreground">
               {currentVersion ? t("settingsGeneral.betaTab.installed", { version: currentVersion }) : t("settingsGeneral.betaTab.version")}
             </span>
+          </div>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection title={t("uiMisc.bugReport.sectionTitle")}>
+        <div className="settings-form-section divide-y divide-border">
+          <div className="settings-row flex flex-col items-start justify-between gap-3 py-4 sm:flex-row sm:items-center">
+            <span className="text-meta text-muted-foreground">{t("uiMisc.bugReport.sectionHint")}</span>
+            <Button variant="outline" size="sm" className="shrink-0" onClick={() => openBugReport()}>{t("uiMisc.bugReport.action")}</Button>
           </div>
         </div>
       </SettingsSection>

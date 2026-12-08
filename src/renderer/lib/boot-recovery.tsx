@@ -1,5 +1,6 @@
 import { Component, useState, type ComponentType, type ReactNode } from "react"
 import { translate, useLocale } from "./i18n"
+import { reportBootFailure } from "../features/bug-report/bug-report-env"
 import { STARTUP_WINDOW_MS, pageUptimeMs, renderCrashGuard, type CrashGuard } from "./crash-guard"
 
 type BootPhase = "target" | "interface" | "lifecycle" | "render"
@@ -39,6 +40,7 @@ function BootStatus({ failure: problem, retry }: { failure?: BootFailure; retry?
       <div>{problem ? help[problem.phase] : translate("core.boot.starting")}</div>
       {locale === "ru" && <div style={{ fontSize: 13, opacity: 0.7 }}>{problem ? "Gora could not start." : "Starting Gora…"}</div>}
       {problem && <button type="button" onClick={retry} style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid currentColor", cursor: "pointer" }}>{translate("core.boot.retry")}</button>}
+      {problem && <button type="button" onClick={() => reportBootFailure(problem.phase, problem.errorClass)} style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid currentColor", cursor: "pointer" }}>{translate("uiMisc.bugReport.action")}</button>}
       {problem?.phase === "render" && <button type="button" onClick={reloadWindow} style={{ padding: "8px 12px", borderRadius: 8, border: "1px solid currentColor", cursor: "pointer" }}>{translate("core.boot.reload")}</button>}
     </div>
   )

@@ -1,0 +1,60 @@
+name: Issue triage
+
+# Labels a new bug-form issue (needs-triage, platform and area from the form) and puts it on the
+# "Gora - Bug tracker" project board (column Triage). Adding to the project needs a classic or
+# fine-grained token with project write access in the secret ADD_TO_PROJECT_PAT and the project URL in the
+# repository variable BUG_TRACKER_PROJECT_URL; without them that step is skipped and the labels still apply.
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage:
+    if: ${{ contains(github.event.issue.labels.*.name, 'bug') }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      # The issue text is untrusted: it only reaches the shell through the environment, never through ${{ }} in a script.
+      ISSUE_BODY: ${{ github.event.issue.body }}
+      HAS_PAT: ${{ secrets.ADD_TO_PROJECT_PAT != '' }}
+      PROJECT_URL: ${{ vars.BUG_TRACKER_PROJECT_URL }}
+    steps:
+      - name: Label from the form
+        run: |
+          set -eu
+          field() { printf '%s\n' "$ISSUE_BODY" | awk -v h="### $1" '$0==h{f=1;next} /^### /{f=0} f&&NF{print; exit}'; }
+          platform="$(field Platform)"
+          area="$(field Area)"
+          labels="needs-triage"
+          case "$platform" in
+            "Desktop: macOS (Apple Silicon)") labels="$labels,platform:mac-arm,area:desktop" ;;
+            "Desktop: macOS (Intel)")         labels="$labels,platform:mac-intel,area:desktop" ;;
+            "Desktop: Windows")               labels="$labels,platform:windows,area:desktop" ;;
+            "Desktop: Linux")                 labels="$labels,platform:linux,area:desktop" ;;
+            "Web (browser)")                  labels="$labels,area:web" ;;
+            "Android app")                    labels="$labels,area:android" ;;
+            "Server (gora-server)")           labels="$labels,area:server" ;;
+          esac
+          case "$area" in
+            "Installer and updates") labels="$labels,area:installer" ;;
+          esac
+          echo "labels: $labels"
+          gh issue edit "$ISSUE_NUMBER" --add-label "$labels"
+
+      - name: Add to the bug tracker project
+        if: ${{ env.HAS_PAT == 'true' && env.PROJECT_URL != '' }}
+        uses: actions/add-to-project@f2c1f1fa649a891be84948ea89b5dfba1526ef05 # v2.0.1
+        with:
+          project-url: ${{ env.PROJECT_URL }}
+          github-token: ${{ secrets.ADD_TO_PROJECT_PAT }}
+
+      - name: Project step skipped
+        if: ${{ env.HAS_PAT != 'true' || env.PROJECT_URL == '' }}
+        run: echo "ADD_TO_PROJECT_PAT or BUG_TRACKER_PROJECT_URL is not set, labels applied, project step skipped."

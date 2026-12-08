@@ -73,6 +73,8 @@ export const DESKTOP_API_DECISIONS: Readonly<Record<string, { handling: DesktopA
   onStreamDone: { handling: "hide", note: "dead path" },
   onStreamError: { handling: "hide", note: "dead path" },
   onShortcutNewAgent: { handling: "hide", note: "Mac menu accelerators; in-page hotkeys do it" },
+  issuesUrl: { handling: "hide", note: "GORA_ISSUES_URL of the Mac app; the web build uses the default repository" },
+  onShortcutReportBug: { handling: "hide", note: "Mac Help menu; the palette and Settings do it" },
   onShortcutOpenSettings: { handling: "hide", note: "Mac menu accelerators; in-page hotkeys do it" },
   onFileChanged: { handling: "works", note: "runtime.events file-changed" },
   onGitStatusChanged: { handling: "works", note: "runtime.events git:status-changed (the server publishes none today, same as desktop server mode)" },

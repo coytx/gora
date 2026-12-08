@@ -186,6 +186,12 @@ providers and model endpoints you add with your own keys (for example OpenRouter
 Groq, Moonshot, OpenAI, Anthropic), your own server, and, if you enable them, public CDNs for optional assets. All of
 these are opt-in. Errors stay in local logs.
 
+## Found a bug?
+
+Use **Help, Report a bug** in the app (also in Settings, About, and the search palette). It opens a prefilled issue form on
+GitHub with your version and system; nothing is sent until you press Submit there. Or [open an issue](https://github.com/coytx/gora/issues/new?template=bug_report.yml)
+yourself. Triage state is kept in the `needs-triage`, `area:*`, `platform:*` and `priority:*` labels.
+
 ## Contributing
 
 Pull requests are welcome. Outside contributions require signing the [CLA](CLA.md) (a bot walks you through it).

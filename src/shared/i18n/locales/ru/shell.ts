@@ -273,6 +273,7 @@ export const shell = {
       people: "Контакты",
       pages: "Страницы",
       settings: "Настройки",
+      commands: "Команды",
       recentProjects: "Недавние проекты",
       recentChats: "Недавние чаты",
     },

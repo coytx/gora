@@ -825,6 +825,19 @@ if (gotTheLock) {
           ],
         },
         {
+          label: "Help",
+          role: "help",
+          submenu: [
+            {
+              label: "Report a Bug…",
+              click: () => {
+                const win = getWindow()
+                if (win) win.webContents.send("shortcut:report-bug")
+              },
+            },
+          ],
+        },
+        {
           label: "Window",
           submenu: [
             { role: "minimize" },

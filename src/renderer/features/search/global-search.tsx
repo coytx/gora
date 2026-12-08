@@ -1,7 +1,7 @@
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { BackgroundTasks, MessageSquare, NotebookPen, ProjectsIcon, Search, Settings2 } from "../../icons/gora"
+import { AlertCircle, BackgroundTasks, MessageSquare, NotebookPen, ProjectsIcon, Search, Settings2 } from "../../icons/gora"
 import { ProjectIcon } from "../../components/ui/project-icon"
 import { devToolsUnlockedAtom } from "../../lib/atoms"
 import { trpc } from "../../lib/trpc"
@@ -22,6 +22,7 @@ import { useOpenProjectChat } from "../sidebar/use-open-project-chat"
 import { useWorkProjectsData } from "../work-projects/use-work-projects-data"
 import { listedChats } from "../work-projects/work-projects-model"
 import { flatResults, searchAll, stepIndex, type SearchGroup, type SearchGroupId, type SearchRef, type SearchResult, type SearchSources } from "./global-search-model"
+import { openBugReport } from "../bug-report/bug-report-state"
 import { globalSearchOpenAtom } from "./global-search-state"
 
 /** The global search, mounted once by the layout: nothing is read while it is closed. */
@@ -72,6 +73,7 @@ function useSearchSources(): { sources: SearchSources; projects: ReturnType<type
         const stamp = entry.updatedAt ?? entry.createdAt
         return { id: entry.id, spaceId: entry.spaceId, title: entry.title?.trim() || t("shell.globalSearch.untitledPage"), context: space ? t("shell.globalSearch.pageContext", { name: space }) : "", activity: stamp ? new Date(stamp).getTime() : 0 }
       }) : [],
+      commands: [{ id: "report-bug", title: t("uiMisc.bugReport.action"), keywords: t("uiMisc.bugReport.keywords") }],
       settings: SETTINGS_SECTIONS.filter((page) => !page.debug || showDebug).flatMap((page) => [
         { group: page.group, section: page.section, title: page.label, context: t("shell.globalSearch.settingsContext"), keywords: `${page.keywords} ${page.description}` },
         ...page.anchors.map((anchor) => ({ group: page.group, section: page.section, anchor: anchor.id, title: anchor.label, context: t("shell.globalSearch.settingsPageContext", { page: page.label }), keywords: `${anchor.keywords} ${page.label}` })),
@@ -115,6 +117,7 @@ function useOpenResult(projects: ReturnType<typeof useWorkProjectsData>["project
         requestDocument({ spaceId: ref.spaceId, folderId: null, entryId: ref.id, view: "editor" })
         setDesktop(null); setRoot("dashboard"); setSection("diary")
         return
+      case "command": if (ref.id === "report-bug") openBugReport(); return
       case "setting": openSettingsRoute({ group: ref.group as never, section: ref.section, ...(ref.anchor ? { anchor: ref.anchor } : {}) }); return
     }
   }
@@ -228,7 +231,7 @@ function Leading({ result }: { result: SearchResult }) {
   if (ref.kind === "project") node = <ProjectIcon project={ref.project} className="h-4 w-4" />
   else if (ref.kind === "person") node = <span className="flex h-6 w-6 items-center justify-center rounded-[8px] bg-fill-3 text-[10px] font-medium text-foreground">{initials(ref.name)}</span>
   else {
-    const Icon = ref.kind === "section" ? (SECTION_ICONS[ref.id] ?? RAIL_SECTION_META[ref.id]?.icon ?? Search) : ref.kind === "chat" ? MessageSquare : ref.kind === "page" ? NotebookPen : Settings2
+    const Icon = ref.kind === "section" ? (SECTION_ICONS[ref.id] ?? RAIL_SECTION_META[ref.id]?.icon ?? Search) : ref.kind === "chat" ? MessageSquare : ref.kind === "page" ? NotebookPen : ref.kind === "command" ? AlertCircle : Settings2
     node = <Icon size={16} className="text-muted-foreground" />
   }
   return <span className="flex h-6 w-6 shrink-0 items-center justify-center" aria-hidden="true">{node}</span>

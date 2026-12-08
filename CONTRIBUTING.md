@@ -75,6 +75,24 @@ Add or update tests for behaviour you change. Tests use invented data (Northwind
 addresses, `example.com` hosts). Never put real names, hostnames, IP addresses, tokens or paths of your own machine
 into code, tests, fixtures or screenshots.
 
+## Bug tracker
+
+Bugs live in [GitHub Issues](https://github.com/coytx/gora/issues), reported with the **Bug report** form. In the app,
+**Help, Report a bug** (also Settings, About, and the search palette) opens that form prefilled with the version, OS,
+architecture, server version, platform and UI language. The optional "attach the last error text" box is off by default;
+the text is shown before it is used and home folder names, IP addresses, e-mails and keys are removed. The app never sends
+anything itself: your browser opens the issue form and you press Submit. Set `GORA_ISSUES_URL` to point the app at a
+fork's `issues/new` URL.
+
+Labels: `bug`, `needs-triage` (new), `area:desktop|server|web|android|installer`, `platform:mac-arm|mac-intel|windows|linux`,
+`priority:high|medium|low`. Maintainers may also keep a project board ("Gora - Bug tracker": Triage, Confirmed,
+In progress, Fixed in next release, Done); the labels are the source of truth.
+
+Maintainers: `.github/workflows/issue-triage.yml` labels a new bug (`needs-triage`, platform and area from the form).
+To also put new bugs on the board, add the repository secret `ADD_TO_PROJECT_PAT` (a token with `project` write access
+to the organisation project) and the repository variable `BUG_TRACKER_PROJECT_URL` (the board's URL). Without them the
+workflow still labels the issue and skips the board step.
+
 ## Pull request rules
 
 1. Branch from `main`, one topic per pull request, small is better.

@@ -39,3 +39,11 @@ authenticated owner of the server.
 
 Gora is designed to run on your own hardware. You are responsible for your server: keep it updated,
 expose only the ports you need, and keep API keys and tokens in a secret store, not in the repository.
+
+## Bug tracker automation
+
+Ordinary bugs go to the public issue tracker, not here. `.github/workflows/issue-triage.yml` labels new bug issues and,
+when the maintainers add the repository secret `ADD_TO_PROJECT_PAT` (a token limited to project write access for the
+organisation project) and the variable `BUG_TRACKER_PROJECT_URL`, adds them to the project board. The workflow reads the
+issue text only through environment variables and has `issues: write` permission only. Without the secret it skips the
+board step. The in-app "Report a bug" button opens a prefilled issue form in your browser; the app sends nothing itself.

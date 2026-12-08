@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld("desktopApi", {
   setUiLocale: (locale: Locale) => ipcRenderer.invoke("i18n:set-locale", locale),
   // Interface language forced for this run (GORA_UI_LANG=en|ru); a demo instance (GORA_DEMO=1) is English unless GORA_UI_LANG says otherwise.
   uiLang: forcedUiLang(process.env),
+  /** GORA_ISSUES_URL: where «Сообщить об ошибке» opens the new-issue form (default: the public repository). */
+  issuesUrl: process.env.GORA_ISSUES_URL || undefined,
   getVersion: () => ipcRenderer.invoke("app:version"),
   // Auto-update (main/updater): status, actions and a live feed of status changes.
   updater: {
@@ -233,6 +235,11 @@ contextBridge.exposeInMainWorld("desktopApi", {
     ipcRenderer.on("shortcut:new-agent", handler)
     return () => ipcRenderer.removeListener("shortcut:new-agent", handler)
   },
+  onShortcutReportBug: (callback: () => void) => {
+    const handler = () => callback()
+    ipcRenderer.on("shortcut:report-bug", handler)
+    return () => ipcRenderer.removeListener("shortcut:report-bug", handler)
+  },
   onShortcutOpenSettings: (callback: () => void) => {
     const handler = () => callback()
     ipcRenderer.on("shortcut:open-settings", handler)
@@ -364,6 +371,7 @@ export interface DesktopApi {
   arch: string
   /** GORA_UI_LANG of this run: overrides the language setting. */
   uiLang?: Locale
+  issuesUrl?: string
   /** The interface language, for the Mac-side process's own texts (menus, dialogs, notifications). */
   setUiLocale?: (locale: Locale) => Promise<void>
   getVersion: () => Promise<string>
@@ -452,6 +460,7 @@ export interface DesktopApi {
   // Shortcuts
   onShortcutNewAgent: (callback: () => void) => () => void
   onShortcutOpenSettings: (callback: () => void) => () => void
+  onShortcutReportBug: (callback: () => void) => () => void
   // File changes
   onFileChanged: (callback: (data: { filePath: string; type: string; subChatId: string }) => void) => () => void
   // Git status changes (from file watcher)

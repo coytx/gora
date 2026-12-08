@@ -2,6 +2,8 @@ import { Component, type ReactNode } from "react"
 import { AlertCircle } from "../../../icons/gora"
 import { Button } from "../../../components/ui/button"
 import { useT } from "../../../lib/i18n"
+import { noteBugReportError } from "../../bug-report/bug-report-state"
+import { ReportBugButton } from "../../bug-report/report-bug-button"
 import { pageUptimeMs, renderCrashGuard } from "../../../lib/crash-guard"
 
 function ContentCrash() {
@@ -11,7 +13,10 @@ function ContentCrash() {
       <AlertCircle className="h-10 w-10 text-muted-foreground" />
       <p className="font-medium text-foreground">{t("core.boot.crashTitle")}</p>
       <p className="max-w-[360px] text-body text-muted-foreground">{t("core.contentCrash.hint")}</p>
-      <Button size="sm" onClick={() => window.location.reload()}>{t("core.boot.reload")}</Button>
+      <div className="flex gap-2">
+        <Button size="sm" onClick={() => window.location.reload()}>{t("core.boot.reload")}</Button>
+        <ReportBugButton />
+      </div>
     </div>
   )
 }
@@ -28,6 +33,7 @@ export class ContentErrorBoundary extends Component<{ resetKey?: string | null; 
   }
   componentDidCatch(error: unknown) {
     renderCrashGuard.recordCrash(pageUptimeMs())
+    noteBugReportError(error)
     console.error("[content-crash]", error)
   }
   render() { return this.state.failed ? <ContentCrash /> : this.props.children }

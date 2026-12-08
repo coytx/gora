@@ -5,24 +5,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report. For security problems do not use this form: see SECURITY.md.
+        Thanks for the report. Easiest way: in the app use **Help, Report a bug** (or Settings, About), which fills this form in for you.
+        For security problems do not use this form: see SECURITY.md.
         Do not paste API keys, tokens, or other people's data. Redact hostnames and IP addresses.
-  - type: textarea
-    id: what
-    attributes:
-      label: What happened
-      description: What you did, what you expected, what you saw instead.
-    validations:
-      required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: Steps to reproduce
-      placeholder: |
-        1. ...
-        2. ...
-    validations:
-      required: true
   - type: input
     id: version
     attributes:
@@ -34,12 +19,59 @@ body:
     id: platform
     attributes:
       label: Platform
-      options: [macOS, Windows, Linux, Android, Server (Docker), Server (other), Web]
+      options:
+        - "Desktop: macOS (Apple Silicon)"
+        - "Desktop: macOS (Intel)"
+        - "Desktop: Windows"
+        - "Desktop: Linux"
+        - Web (browser)
+        - Android app
+        - Server (gora-server)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Desktop app
+        - Web version
+        - Android app
+        - Server
+        - Installer and updates
+        - Other
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: App and server version, OS, architecture, UI language. Filled in by the in-app report.
+      placeholder: |
+        Gora: 0.0.115
+        Server: 0.0.115
+        OS: macOS (arm64)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: What you saw instead.
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Logs or screenshots
-      description: Redact anything private.
+      label: Error text, logs or screenshots
+      description: Redact anything private. The in-app report removes home folder names, IP addresses, e-mails and keys from the error text, but read it before you submit.
       render: shell

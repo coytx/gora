@@ -1,6 +1,7 @@
 import { Component, type ReactNode } from "react"
 import { AlertCircle } from "../../icons/gora"
 import { Button } from "./button"
+import { ReportBugButton } from "../../features/bug-report/report-bug-button"
 import { useT } from "../../lib/i18n"
 
 interface ErrorBoundaryProps {
@@ -32,9 +33,12 @@ function ViewerErrorFallback({ viewerType, message, onReset }: { viewerType?: st
       <p className="text-body text-muted-foreground max-w-[300px]">
         {message || t("core.viewerError.unexpected")}
       </p>
-      <Button variant="outline" size="sm" onClick={onReset}>
-        {t("common.retry")}
-      </Button>
+      <div className="flex gap-2">
+        <Button variant="outline" size="sm" onClick={onReset}>
+          {t("common.retry")}
+        </Button>
+        <ReportBugButton error={message} className="h-8 px-3 rounded-md border border-input text-body text-foreground" />
+      </div>
     </div>
   )
 }
