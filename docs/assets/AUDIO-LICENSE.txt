@@ -1,0 +1,19 @@
+Gora film v2 "One Message at Night" (2026-12-08): audio credits and licence
+
+Each version uses ONE real instrumental track, no synthetic sound effects. Both tracks are by Kevin MacLeod (incompetech.com),
+licensed under Creative Commons Attribution 4.0 (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/ ,
+downloaded from https://incompetech.com/music/royalty-free/ on 2026-12-06 (same files as the 2.5D cut v1).
+
+Version A  (gora-film-A.mp4)  Title: Dreamy Flashback, 110 BPM. Cuts aligned to its beat grid (first downbeat 0.504 s of the file).
+  Used: file 0.504 s to 110.7 s, fade in 0.12 s, fade out 1.2 s, loudness -16 LUFS.
+Version B  (gora-film-B.mp4)  Title: Inspired, 120 BPM. Cuts on its beats (first beat 0.449 s of the file).
+  Used: file 0.449 s to 110.4 s, same fades, -16 LUFS.
+
+Required attribution (put it in the README caption next to the video):
+  "Music: <Title> by Kevin MacLeod (incompetech.com)
+   Licensed under Creative Commons: By Attribution 4.0 License
+   http://creativecommons.org/licenses/by/4.0/"
+  Fill in <Title> with Dreamy Flashback (A) or Inspired (B).
+
+Picture: every card is a crop of the real Gora UI (light theme, web build 0.0.114 / ae9ab2da) from the demo rig gora-film-server, demo data only
+(demo user Anna, project "Online store", a static bakery page served by the real Preview runner).
