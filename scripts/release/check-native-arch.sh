@@ -25,7 +25,7 @@ command -v file >/dev/null || { echo "the 'file' command is required" >&2; exit 
 if [ "$arch" = x64 ]; then
   want='x86[-_]64|x86_64h|i386:x86-64|AMD64'; other='arm64|aarch64'
   # 32-bit x86 Windows helpers (Intel 80386) run on x64 Windows; they are not a wrong-CPU file there.
-  [ "$os" = win ] && want="$want|Intel 80386"
+  [ "$os" = win ] && want="$want|Intel 80386|Intel i386"
 else
   want='arm64|aarch64|ARM64'; other='x64|x86[-_]64|amd64'
 fi
