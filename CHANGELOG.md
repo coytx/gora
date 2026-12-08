@@ -8,6 +8,20 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.115] - 2026-12-08
+
+### Fixed
+- The Intel Mac build did not start ("incompatible architecture (have 'arm64', need 'x86_64')"): its native modules
+  (better-sqlite3, node-pty) had been compiled for Apple Silicon. Each Mac architecture is now built on a runner of its
+  own CPU, and the release job fails if any native file in a packaged app is for another CPU.
+- The Windows installer now lets you choose its language (all 12 interface languages), instead of silently following
+  the system language.
+
+### Added
+- The first-run wizard starts with a language picker; the default is the system language.
+- The release workflow can sign the Windows installers (a certificate in `WIN_CSC_LINK`, Azure Artifact Signing, or
+  SignPath) when the secrets exist. Builds stay unsigned otherwise.
+
 ## [0.0.114] - 2026-12-05
 
 ### Added

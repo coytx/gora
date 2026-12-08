@@ -20,6 +20,7 @@ import { onboarding as defaultController, type OnboardingController } from "./on
 import { WizardShell, useShellMeta } from "./wizard-shell"
 import { CheckRow, Choices, Field, H1, More, Plain, Primary, Sub, TextInput, Under, Wait, type RowState } from "./wizard-ui"
 import { FirstRunPlan, PeopleVisual, WhereDiagram } from "./wizard-visuals"
+import { WizardLanguage } from "./wizard-language"
 import { ServerStep, findServerInstaller } from "./server-step"
 import type { StepDirection } from "../../lib/gora-motion"
 
@@ -89,6 +90,7 @@ function NameScreen({ state, name, loaded, onName, onNext, onExisting }: { state
   const message = error === "empty" ? t("onboarding.name.empty") : error === "too-long" ? t("onboarding.name.tooLong") : error === "save" ? t("onboarding.name.saveFailed") : null
   return (
     <form onSubmit={(event) => { event.preventDefault(); void save(onNext) }}>
+      <WizardLanguage />
       <H1>{t("onboarding.name.title")}</H1>
       <Sub>{t("onboarding.name.sub")}</Sub>
       <Field label={t("onboarding.name.ask")} hint={t("onboarding.name.hint")} error={message}>

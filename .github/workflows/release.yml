@@ -8,7 +8,14 @@ name: Release
 # Builds are UNSIGNED unless the signing secrets exist:
 #   macOS    CSC_LINK, CSC_KEY_PASSWORD (Developer ID Application .p12, base64) and APPLE_ID,
 #            APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID (notarisation)
-#   Windows  WIN_CSC_LINK, WIN_CSC_KEY_PASSWORD
+#   Windows  one of: WIN_CSC_LINK + WIN_CSC_KEY_PASSWORD (a .pfx/.p12 certificate, base64 or URL);
+#            Azure Artifact Signing: AZURE_TENANT_ID, AZURE_CLIENT_ID, AZURE_CLIENT_SECRET and the repository
+#            variables AZURE_SIGN_ENDPOINT, AZURE_SIGN_ACCOUNT, AZURE_SIGN_PROFILE, AZURE_SIGN_PUBLISHER;
+#            SignPath: SIGNPATH_API_TOKEN and the repository variables SIGNPATH_ORGANIZATION_ID,
+#            SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG (signs the installers after the build)
+# Each Mac architecture is built on a runner of its own CPU (arm64 on macos-latest, Intel on macos-15-intel), so the
+# native modules (better-sqlite3, node-pty) are compiled for the right one, and scripts/release/check-native-arch.sh
+# fails the job if any native file in a packaged app is for another CPU. The Intel build once shipped arm64 natives.
 # Without them the macOS build is ad-hoc signed (Apple Silicon refuses an unsigned arm64 app outright) and the
 # release notes explain the one-time "Open anyway" step. Nothing is ever uploaded to a store.
 on:
@@ -55,18 +62,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS
+          - name: macOS arm64 (Apple Silicon)
             os: macos-latest
-            artifact: installers-macos
+            platform: mac
+            arch: arm64
+            artifact: installers-macos-arm64
+          - name: macOS x64 (Intel)
+            os: macos-15-intel
+            platform: mac
+            arch: x64
+            artifact: installers-macos-x64
           - name: Windows
             os: windows-latest
+            platform: win
+            arch: x64
             artifact: installers-windows
           - name: Linux
             os: ubuntu-latest
+            platform: linux
+            arch: x64
             artifact: installers-linux
     env:
       # secrets cannot be tested in a step condition; a job-level flag can
       HAS_MAC_CERT: ${{ secrets.CSC_LINK != '' }}
+      HAS_WIN_CERT: ${{ secrets.WIN_CSC_LINK != '' }}
+      HAS_AZURE_SIGN: ${{ secrets.AZURE_CLIENT_SECRET != '' && vars.AZURE_SIGN_ENDPOINT != '' }}
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
     defaults:
       run:
         shell: bash
@@ -87,61 +108,111 @@ jobs:
       - name: Install
         run: npm ci
 
+      # postinstall already rebuilt them for the CPU of this runner; do it again with the arch spelled out, so the
+      # result never depends on what the runner happens to be. The check after packaging is the real guarantee.
+      - name: Rebuild the native modules for ${{ matrix.arch }}
+        run: npx electron-rebuild -f -w better-sqlite3,node-pty --arch ${{ matrix.arch }}
+
       # The Claude Code binary is pinned in scripts/download-claude-binary.mjs (sha256-verified). The agent mode of the
       # app needs it, and package.json bundles resources/bin/<platform>-<arch> into the installer.
       - name: Download the bundled Claude Code binary
         run: |
-          case "${{ matrix.os }}" in
-            macos-*)   node scripts/download-claude-binary.mjs --platform darwin-arm64
-                       node scripts/download-claude-binary.mjs --platform darwin-x64 ;;
-            windows-*) node scripts/download-claude-binary.mjs --platform win32-x64 ;;
-            ubuntu-*)  node scripts/download-claude-binary.mjs --platform linux-x64 ;;
+          case "${{ matrix.platform }}" in
+            mac)   node scripts/download-claude-binary.mjs --platform darwin-${{ matrix.arch }} ;;
+            win)   node scripts/download-claude-binary.mjs --platform win32-x64 ;;
+            linux) node scripts/download-claude-binary.mjs --platform linux-x64 ;;
           esac
 
       - name: Build the app
         run: npx electron-vite build
 
-      # ---- macOS -----------------------------------------------------------------------------------------------
+      # ---- macOS (this job builds one architecture: matrix.arch) -------------------------------------------------
       - name: Package macOS (signed and notarised)
-        if: matrix.os == 'macos-latest' && env.HAS_MAC_CERT == 'true'
+        if: matrix.platform == 'mac' && env.HAS_MAC_CERT == 'true'
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npx electron-builder --mac --arm64 --x64 --publish never --config.npmRebuild=true '-c.mac.artifactName=Gora-${version}-mac-${arch}.${ext}'
+        run: |
+          npx electron-builder --mac --dir --${{ matrix.arch }} --publish never --config.npmRebuild=false
+          app="$(ls -d release/mac*/Gora.app | head -n1)"
+          bash scripts/release/check-native-arch.sh "$app" ${{ matrix.arch }} mac
+          npx electron-builder --mac --${{ matrix.arch }} --publish never --config.npmRebuild=false '-c.mac.artifactName=Gora-${version}-mac-${arch}.${ext}'
 
-      # Unsigned path: build the two .app folders, sign them ad hoc (Apple Silicon will not run a modified unsigned
-      # arm64 app: "is damaged"), then build the dmg and zip from those folders.
+      # Unsigned path: build the .app folder, sign it ad hoc (Apple Silicon will not run a modified unsigned arm64 app:
+      # "is damaged"), then build the dmg and zip from that folder.
       - name: Package macOS (unsigned, ad-hoc)
-        if: matrix.os == 'macos-latest' && env.HAS_MAC_CERT != 'true'
+        if: matrix.platform == 'mac' && env.HAS_MAC_CERT != 'true'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npx electron-builder --mac --dir --arm64 --x64 --publish never --config.npmRebuild=true
-          for app in release/mac-arm64/Gora.app release/mac/Gora.app; do
-            test -d "$app"
-            codesign --force --deep --sign - --entitlements build/entitlements.mac.plist "$app"
-            codesign --verify --deep --strict "$app"
-          done
-          npx electron-builder --mac dmg zip --arm64 --prepackaged release/mac-arm64/Gora.app --publish never '-c.mac.artifactName=Gora-${version}-mac-${arch}.${ext}'
-          npx electron-builder --mac dmg zip --x64 --prepackaged release/mac/Gora.app --publish never '-c.mac.artifactName=Gora-${version}-mac-${arch}.${ext}'
+          npx electron-builder --mac --dir --${{ matrix.arch }} --publish never --config.npmRebuild=false
+          app="$(ls -d release/mac*/Gora.app | head -n1)"
+          test -d "$app"
+          bash scripts/release/check-native-arch.sh "$app" ${{ matrix.arch }} mac
+          codesign --force --deep --sign - --entitlements build/entitlements.mac.plist "$app"
+          codesign --verify --deep --strict "$app"
+          npx electron-builder --mac dmg zip --${{ matrix.arch }} --prepackaged "$app" --publish never '-c.mac.artifactName=Gora-${version}-mac-${arch}.${ext}'
+
+      # Last gate before anything is uploaded: the app inside the finished zip is checked again, from the artifact.
+      - name: Check the macOS zip
+        if: matrix.platform == 'mac'
+        run: |
+          rm -rf zipcheck && mkdir zipcheck
+          ditto -x -k release/Gora-*-mac-${{ matrix.arch }}.zip zipcheck
+          bash scripts/release/check-native-arch.sh zipcheck/Gora.app ${{ matrix.arch }} mac
 
       # ---- Windows ---------------------------------------------------------------------------------------------
+      # electron-builder signs with WIN_CSC_LINK, or with Azure Artifact Signing when those are set; otherwise the
+      # build is unsigned. SignPath (below) signs the finished installers instead.
       - name: Package Windows
-        if: matrix.os == 'windows-latest'
+        if: matrix.platform == 'win'
         env:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: |
-          if [ -z "$WIN_CSC_LINK" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
-          npx electron-builder --win --x64 --publish never --config.npmRebuild=true
+          extra=()
+          if [ "$HAS_WIN_CERT" != "true" ] && [ "$HAS_AZURE_SIGN" != "true" ]; then export CSC_IDENTITY_AUTO_DISCOVERY=false; fi
+          if [ "$HAS_WIN_CERT" != "true" ] && [ "$HAS_AZURE_SIGN" = "true" ]; then
+            extra+=("-c.win.azureSignOptions.endpoint=${{ vars.AZURE_SIGN_ENDPOINT }}" "-c.win.azureSignOptions.codeSigningAccountName=${{ vars.AZURE_SIGN_ACCOUNT }}" "-c.win.azureSignOptions.certificateProfileName=${{ vars.AZURE_SIGN_PROFILE }}" "-c.win.azureSignOptions.publisherName=${{ vars.AZURE_SIGN_PUBLISHER }}")
+          fi
+          npx electron-builder --win --x64 --publish never --config.npmRebuild=true "${extra[@]}"
+          bash scripts/release/check-native-arch.sh release/win-unpacked x64 win
+
+      - name: Upload the unsigned Windows installers for SignPath
+        if: matrix.platform == 'win' && env.HAS_SIGNPATH == 'true' && env.HAS_WIN_CERT != 'true' && env.HAS_AZURE_SIGN != 'true'
+        id: unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-unsigned
+          path: release/*.exe
+          retention-days: 1
+      - name: Sign the Windows installers with SignPath
+        if: matrix.platform == 'win' && env.HAS_SIGNPATH == 'true' && env.HAS_WIN_CERT != 'true' && env.HAS_AZURE_SIGN != 'true'
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: release-signed
+      - name: Use the SignPath-signed installers
+        if: matrix.platform == 'win' && env.HAS_SIGNPATH == 'true' && env.HAS_WIN_CERT != 'true' && env.HAS_AZURE_SIGN != 'true'
+        run: cp -f release-signed/*.exe release/
 
       # ---- Linux -----------------------------------------------------------------------------------------------
       - name: Package Linux
-        if: matrix.os == 'ubuntu-latest'
-        run: npx electron-builder --linux --x64 --publish never --config.npmRebuild=true
+        if: matrix.platform == 'linux'
+        run: |
+          npx electron-builder --linux --x64 --publish never --config.npmRebuild=true
+          bash scripts/release/check-native-arch.sh release/linux-unpacked x64 linux
 
       - name: Collect installers
         run: |

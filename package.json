@@ -1,6 +1,6 @@
 {
   "name": "gora-desktop",
-  "version": "0.0.114",
+  "version": "0.0.115",
   "private": true,
   "productName": "Gora",
   "description": "Gora — рабочее место для ИИ-агентов",
@@ -363,6 +363,22 @@
       "allowToChangeInstallationDirectory": true,
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
+      "multiLanguageInstaller": true,
+      "displayLanguageSelector": true,
+      "installerLanguages": [
+        "ru_RU",
+        "en_US",
+        "de_DE",
+        "fr_FR",
+        "es_ES",
+        "it_IT",
+        "pt_PT",
+        "pl_PL",
+        "nl_NL",
+        "uk_UA",
+        "cs_CZ",
+        "sv_SE"
+      ],
       "artifactName": "Gora-Setup-${version}-win-${arch}.${ext}",
       "include": "build/installer.nsh"
     },

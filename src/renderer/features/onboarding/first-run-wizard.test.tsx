@@ -2,11 +2,12 @@
 import React, { act, useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-vi.mock("../../lib/i18n", async () => {
+vi.mock("../../lib/i18n", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/i18n")>()
   const { createTranslator } = await import("../../../shared/i18n")
   const { catalogs } = await import("../../../shared/i18n/catalogs")
   const translate = createTranslator(catalogs)
-  return { useT: () => (key: string, params?: Record<string, string | number>) => translate("ru", key, params) }
+  return { ...actual, useT: () => (key: string, params?: Record<string, string | number>) => translate("ru", key, params) }
 })
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 vi.mock("../../components/ui/logo", () => ({ Logo: () => null }))
@@ -139,6 +140,22 @@ describe("screen 1: the name", () => {
     expect(updateUser).toHaveBeenCalledWith({ name: "Анна Петрова" })
     expect(patches).toEqual([{ stats: false, step: "mode" }])
     expect(text()).toContain("Кто будет работать в Gora?")
+  })
+
+  it("starts with a language picker that shows the current language by its own name", async () => {
+    await mount()
+    const trigger = q("[data-wizard-language] [data-wizard-language-trigger]")
+    expect(trigger).not.toBeNull()
+    expect(trigger?.getAttribute("role")).toBe("combobox")
+    expect(trigger?.textContent).toMatch(/Русский|English|Deutsch|Français|Español|Italiano|Português|Polski|Nederlands|Українська|Čeština|Svenska/)
+  })
+
+  it("offers all 12 languages, and a first launch follows the system language until one is picked", async () => {
+    const { wizardLocales } = await import("./wizard-language")
+    expect(wizardLocales("ru")).toEqual(["ru", "en", "de", "fr", "es", "it", "pt", "pl", "nl", "uk", "cs", "sv"])
+    window.localStorage.removeItem("gora:locale")
+    await mount()
+    expect(JSON.parse(window.localStorage.getItem("gora:locale") ?? "null")).toBe("system")
   })
 
   it("an empty name stays on the screen with the message under the field", async () => {
