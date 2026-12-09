@@ -33,6 +33,11 @@ export const chat: Messages<typeof source> = {
     recheckPrompt: "Check the site again as a visitor (phone and computer) against the goal: {goal}\n\nAdd what is left to the board with goal_board (action=set); if nothing is left, call goal_board with action=all_clear. Answer in chat with one short sentence.",
   },
   modelSelector: {
+    badge: {
+      agent: "Agent {percent}%",
+      limited: "Limited agent {percent}%",
+      chatOnly: "Chat only",
+    },
     acp: {
       ownDefault: "The agent's own model",
       noModels: "The agent has not listed its models yet.",
@@ -1005,6 +1010,8 @@ export const chat: Messages<typeof source> = {
       tools: "Connecting tools…",
       request: "Waiting for the model…",
       thinking: "The model is thinking…",
+      queued: "Waiting in line: the model is busy with another task…",
+      queuedAhead: "Waiting in line: {count} ahead, the model is busy…",
     },
   },
   tabs: {

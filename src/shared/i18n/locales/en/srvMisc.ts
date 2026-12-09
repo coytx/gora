@@ -73,6 +73,9 @@ export const srvMisc: Messages<typeof source> = {
     noImages: "This model can't see images. Remove the image from the message or pick a model that understands images (for example, Kimi).",
     serverDown: "The provider's server is unavailable (HTTP {status}). Try again later.",
     connectionLost: "The model server closed the connection before it answered: it was restarted or removed, ran out of memory, or the request was too heavy. Check that the model is running, then retry.",
+    noJinja: "This model server does not take tool calls natively (llama-server started without --jinja?). Gora has the model write them as text, which works but is less reliable. Start llama-server with --jinja to fix it.",
+    noTools: "This model can neither call tools nor be steered to write calls, so it works as a chat here and gets no helper work.",
+    fellBack: "Usage limit reached. Continuing with {model}.",
     contextOverflow: "The request is longer than the model's context. Start a new chat or shorten the message.",
     contextOverflowSized: "The request ({prompt} tokens) is longer than the model's context ({limit} tokens). Start a new chat or shorten the message.",
     noAnswer: "Couldn't get an answer from the provider.",
@@ -283,6 +286,9 @@ export const srvMisc: Messages<typeof source> = {
       empty_result: "Empty result: the agent answered with one line and did nothing.",
       question_expired: "The question to the owner got no answer; the work is not finished.",
     },
+  },
+  mcp: {
+    notStarted: "MCP servers did not start, so their tools are not available this turn: {servers}",
   },
   hooks: {
     truncated: "Hook \"{plugin}\" checked only the first {kb} KB",

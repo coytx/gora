@@ -600,7 +600,8 @@ export const AgentToolRegistry: Record<string, ToolMeta> = {
     },
     subtitle: (part) => {
       const pid = part.input?.pid
-      return pid ? `PID: ${pid}` : ""
+      const shell = part.input?.bash_id
+      return pid ? `PID: ${pid}` : typeof shell === "string" ? shell : ""
     },
     variant: "simple",
   },
@@ -613,7 +614,8 @@ export const AgentToolRegistry: Record<string, ToolMeta> = {
     },
     subtitle: (part) => {
       const pid = part.input?.pid
-      return pid ? `PID: ${pid}` : ""
+      const shell = part.input?.shell_id
+      return pid ? `PID: ${pid}` : typeof shell === "string" ? shell : ""
     },
     variant: "simple",
   },

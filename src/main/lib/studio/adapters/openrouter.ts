@@ -122,18 +122,64 @@ function outputFromImageEntry(entry: unknown): StudioOutputFile | null {
 
 const usageCost = (json: Json): number | null => (isRecord(json.usage) ? asNumber(json.usage.cost) : null)
 
+/** The model ids a variant (`x/y-free:free`, `x/y:free`, `x/y:nitro`) is a no-cost or tuned copy of, nearest first. */
+export function siblingIds(id: string): string[] {
+  const base = id.replace(/:[a-z0-9_-]+$/i, "")
+  const out = [base, base.replace(/-free$/i, "")]
+  return out.filter((candidate, index) => candidate !== id && out.indexOf(candidate) === index)
+}
+
+const hasSpeechParameters = (raw: Json): boolean =>
+  Array.isArray(raw.output_modalities) && raw.output_modalities.some((entry) => isRecord(entry) && entry.type === "speech" && isRecord(entry.supported_parameters))
+
+/**
+ * Merges the two speech listings. `/audio/speech/models` is the rich one (voices, formats, speed) but leaves out the `:free`
+ * variants; the plain `/models?output_modalities=speech` filter lists them with next to no detail. An entry only the plain list
+ * has is kept, and takes the parameter block of the model it is a copy of (`x/y:free`, `x/y-free:free` -> `x/y`) when that one
+ * is in the rich list, so its formats and voices are known; otherwise the table of defaults decides.
+ */
+export function mergeSpeechLists(rich: Json[], plain: Json[]): Json[] {
+  const idOf = (raw: Json): string | null => asString(raw.id) ?? asString(raw.slug) ?? asString(raw.canonical_slug)
+  const byId = new Map<string, Json>()
+  for (const raw of rich) { const id = idOf(raw); if (id) byId.set(id, raw) }
+  const out = [...rich]
+  for (const raw of plain) {
+    const id = idOf(raw)
+    if (!id || byId.has(id)) continue
+    let entry = raw
+    if (!hasSpeechParameters(raw)) {
+      const sibling = siblingIds(id).map((candidate) => byId.get(candidate)).find((candidate): candidate is Json => !!candidate && hasSpeechParameters(candidate))
+      if (sibling) {
+        const voices = asArray(raw.supported_voices)
+        entry = { ...raw, input_modalities: sibling.input_modalities, output_modalities: sibling.output_modalities, ...(voices.length ? { supported_voices: voices } : {}) }
+      }
+    }
+    byId.set(id, entry)
+    out.push(entry)
+  }
+  return out
+}
+
 /**
  * The raw entries of the audio catalog. Speech comes from `/audio/speech/models`, which publishes each model's voices, formats,
- * speed range and instructions; the plain `/models?output_modalities=` filter is the way when that listing is unavailable.
+ * speed range and instructions, merged with the plain `/models?output_modalities=speech` filter, which also lists the free
+ * variants the rich listing leaves out. Either one alone is enough when the other is unavailable.
  */
 async function listAudioList(endpoint: AudioEndpoint, kind: StudioKind): Promise<Json[]> {
   if (kind === "audio") {
+    let rich: Json[] = []
     try {
-      const list = await listAudioModels(endpoint, {}, "/audio/speech/models")
-      if (list.length > 0) return list
+      rich = await listAudioModels(endpoint, {}, "/audio/speech/models")
     } catch (error) {
       if (error instanceof StudioFailure && (error.code === "unauthorized" || error.code === "canceled")) throw error
     }
+    let plain: Json[] = []
+    try {
+      plain = await listAudioModels(endpoint, { output_modalities: AUDIO_MODALITY[kind]! })
+    } catch (error) {
+      if (rich.length === 0 || (error instanceof StudioFailure && (error.code === "unauthorized" || error.code === "canceled"))) throw error
+    }
+    return mergeSpeechLists(rich, plain)
   }
   return listAudioModels(endpoint, { output_modalities: AUDIO_MODALITY[kind]! })
 }

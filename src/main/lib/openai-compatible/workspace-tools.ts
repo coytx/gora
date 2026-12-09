@@ -21,8 +21,12 @@ import { tool } from "ai"
 import { z } from "zod"
 import { buildSafeEnv, sanitizeEnv } from "../terminal/env"
 import { withAgentToolsPath } from "../agent-tools/paths"
+import { createKitFileTools } from "../agent-kit/fs-tools"
+import { createBackgroundShellTools, startBackgroundShell } from "../agent-kit/background-bash"
+import { createWebTools } from "../agent-kit/web-tools"
 
-export type WorkspaceAccess = "full" | "files" | "read" | "none"
+/** `plan`: plan mode of the agent kit (read, search, and write the plan as a .md file); `read`: the plain loop's plan mode (look only). */
+export type WorkspaceAccess = "full" | "files" | "plan" | "read" | "none"
 
 export interface WorkspaceAccessInput {
   cwd: string | null | undefined
@@ -30,12 +34,14 @@ export interface WorkspaceAccessInput {
   /** Hub, document or locked-phone turn: no project folder to work in. */
   noProject: boolean
   privateProject: boolean
+  /** The agent kit is on: plan mode may write its plan file (see agent-kit/flag.ts). */
+  kit?: boolean
 }
 
 /** What this turn may do in its folder. */
 export function workspaceAccess(input: WorkspaceAccessInput, exists: (dir: string) => boolean = isDirectory): WorkspaceAccess {
   if (input.noProject || !input.cwd || !path.isAbsolute(input.cwd) || !exists(input.cwd)) return "none"
-  if (input.mode === "plan") return "read"
+  if (input.mode === "plan") return input.kit ? "plan" : "read"
   return input.privateProject ? "files" : "full"
 }
 
@@ -45,7 +51,7 @@ function isDirectory(dir: string): boolean {
 
 // i18n-ignore: instructions for the model
 /** The section of the system prompt that says where the agent runs and what it can do there. */
-export function workspaceGuide(access: WorkspaceAccess, cwd: string): string {
+export function workspaceGuide(access: WorkspaceAccess, cwd: string, options: { /** A Task child: it has no AskUserQuestion and no ExitPlanMode. */ child?: boolean } = {}): string {
   if (access === "none") return ""
   const where = [
     "# Where you run",
@@ -58,6 +64,14 @@ export function workspaceGuide(access: WorkspaceAccess, cwd: string): string {
         "- Read, Write, Edit and Glob read, create, change and find files. Paths are relative to the folder (or absolute inside it).",
         "- When asked to download or fetch something, do it in the folder with Bash and report the path and size. Do not say you cannot download, and do not ask the owner to connect a Mac or a server first. Try the command; report its real error if it fails.",
       ]
+    : access === "plan"
+      ? options.child ? [
+          "This turn is in plan mode: you have Read, Glob and Grep to look, TodoWrite, and Write/Edit for ONE thing: the plan, in a Markdown file whose name has \"plan\" in it (for example plan.md) in the working folder. You cannot change any other file or run any command.",
+          "Look at the code, write the plan to that file, and finish with a short report that says where the plan is. Do not start implementing.",
+        ] : [
+          "This turn is in plan mode: you have Read, Glob and Grep to look, TodoWrite, AskUserQuestion, and Write/Edit for ONE thing: the plan, in a Markdown file whose name has \"plan\" in it (for example plan.md) in the working folder. You cannot change any other file or run any command.",
+          "Look at the code, ask the owner what you cannot decide, write the plan to that file, then call ExitPlanMode with the plan text and end your turn: the owner reads the plan card and approves it. Do not start implementing.",
+        ]
     : access === "files"
       ? ["This project is private: you have Read, Write, Edit and Glob inside the folder, and no shell."]
       : ["This turn is read-only (plan mode): you have Read and Glob inside the folder; nothing can be changed or run."]
@@ -79,6 +93,18 @@ const READ_LINE_WIDTH = 2000
 const GLOB_RESULT_LIMIT = 500
 const GLOB_VISIT_LIMIT = 20_000
 const SKIPPED_DIRS = new Set([".git", "node_modules"])
+const readTrackers = new Map<string, Map<string, number>>()
+
+/** What the agent has read in this sub-chat (file -> modification time), kept across its turns: Edit and Write refuse a file it never read or that changed since. */
+export function readTrackerFor(subChatId: string): Map<string, number> {
+  let tracker = readTrackers.get(subChatId)
+  if (!tracker) {
+    if (readTrackers.size >= 200) readTrackers.delete(readTrackers.keys().next().value!)
+    tracker = new Map()
+    readTrackers.set(subChatId, tracker)
+  }
+  return tracker
+}
 
 const inside = (root: string, target: string): boolean => {
   const rel = path.relative(root, target)
@@ -159,7 +185,7 @@ export function runShell(command: string, cwd: string, timeoutMs: number, signal
   })
 }
 
-function globToRegExp(pattern: string): RegExp {
+export function globToRegExp(pattern: string): RegExp {
   let source = ""
   for (let i = 0; i < pattern.length; i++) {
     const c = pattern[i]!
@@ -210,8 +236,10 @@ async function globFiles(root: string, dir: string, pattern: string): Promise<{ 
 }
 
 /** AI SDK tools for `access`, working in `cwd`. */
-export function createWorkspaceTools(options: { cwd: string; access: WorkspaceAccess }): Record<string, any> {
-  const { cwd, access } = options
+export function createWorkspaceTools(options: { cwd: string; access: WorkspaceAccess; /** The agent kit: Grep, MultiEdit, TodoWrite, the stricter Edit and Write. */ kit?: boolean; /** Who owns the background shells Bash may start (a chat; a Task child). Without it Bash has no run_in_background. */ shellOwner?: string; /** The chat the shell owner belongs to (a Task child: its parent's chat), for the per-chat cap. */ shellRoot?: string; /** A private project: no network tool, whatever the access mode. */ privateProject?: boolean; /** The agent kit offers WebFetch (and WebSearch when a search is configured) where the turn may reach out: `search` overrides the SearXNG address (tests). */ web?: { searchUrl?: string | null; fetcher?: typeof fetch; request?: import("../agent-kit/web-tools").RequestFn } | false; reads?: Map<string, number>; /** Grep's read rule (the secrets guard); see KitFsDeps.readFilter. */ readFilter?: () => (file: string) => boolean }): Record<string, any> {
+  const { cwd, access, kit } = options
+  const shellOwner = kit ? options.shellOwner : undefined
+  const reads = options.reads ?? new Map<string, number>()
   if (access === "none") return {}
 
   const Read = tool({
@@ -232,6 +260,7 @@ export function createWorkspaceTools(options: { cwd: string; access: WorkspaceAc
       const lines = buffer.toString("utf8").split("\n")
       const first = (offset ?? 1) - 1
       const slice = lines.slice(first, first + (limit ?? READ_LINE_LIMIT))
+      if (kit) reads.set(file, info.mtimeMs)
       const text = slice.map((line, i) => `${String(first + i + 1).padStart(6)}\t${line.length > READ_LINE_WIDTH ? `${line.slice(0, READ_LINE_WIDTH)}…` : line}`).join("\n")
       return first + slice.length < lines.length ? `${text}\n[… ${lines.length - first - slice.length} more lines: use offset ${first + slice.length + 1}]` : text
     },
@@ -243,13 +272,24 @@ export function createWorkspaceTools(options: { cwd: string; access: WorkspaceAc
       pattern: z.string().min(1),
       path: z.string().optional().describe("Folder to search, relative to the working folder; default: the working folder."),
     }),
-    execute: async ({ pattern, path: searchPath }) => globFiles(path.resolve(cwd), resolveInside(cwd, searchPath || "."), pattern),
+    execute: async ({ pattern, path: searchPath }) => {
+      const found = await globFiles(path.resolve(cwd), resolveInside(cwd, searchPath || "."), pattern)
+      return kit ? { ...found, numFiles: found.filenames.length } : found
+    },
   })
 
   const tools: Record<string, any> = { Read, Glob }
   if (access === "read") return tools
+  const kitTools = kit ? createKitFileTools({ cwd, resolveInside, globToRegExp, reads, skippedDirs: SKIPPED_DIRS, maxWriteChars: MAX_WRITE_CHARS, readFilter: options.readFilter }) : null
+  if (kitTools) {
+    // The kit's file tools: Grep, MultiEdit, TodoWrite and the stricter Write / Edit (read first, patch in the result).
+    Object.assign(tools, kitTools)
+    // Reading the web is allowed in plan mode too (it changes nothing); a private project gets no network tool.
+    if (options.web !== false && options.privateProject !== true && (access === "plan" || access === "full")) Object.assign(tools, createWebTools(options.web ?? {}))
+    if (access === "plan" || access === "files") return tools
+  } else if (access === "plan") return tools
 
-  tools.Write = tool({
+  if (!kitTools) tools.Write = tool({
     description: "Create or overwrite a file in the working folder (missing folders are created). Read an existing file first and prefer Edit for a change.",
     inputSchema: z.object({ file_path: z.string().min(1), content: z.string() }),
     execute: async ({ file_path, content }) => {
@@ -261,7 +301,7 @@ export function createWorkspaceTools(options: { cwd: string; access: WorkspaceAc
     },
   })
 
-  tools.Edit = tool({
+  if (!kitTools) tools.Edit = tool({
     description: "Replace text in a file in the working folder. old_string must occur exactly once unless replace_all is true.",
     inputSchema: z.object({
       file_path: z.string().min(1),
@@ -289,9 +329,16 @@ export function createWorkspaceTools(options: { cwd: string; access: WorkspaceAc
       command: z.string().min(1),
       description: z.string().optional().describe("What the command does, in a few words."),
       timeout: z.number().int().min(1000).max(MAX_TIMEOUT_MS).optional(),
+      run_in_background: z.boolean().optional().describe(shellOwner ? "Start the command detached and return its shell_id at once; the shell outlives this turn. Read it with BashOutput, stop it with KillShell. For dev servers, watchers and long builds." : "Not available here: the command always runs to its end."),
     }),
-    execute: async ({ command, timeout }, toolOptions) =>
-      runShell(command, path.resolve(cwd), timeout ?? DEFAULT_TIMEOUT_MS, (toolOptions as { abortSignal?: AbortSignal } | undefined)?.abortSignal),
+    execute: async ({ command, timeout, run_in_background }: { command: string; timeout?: number; run_in_background?: boolean }, toolOptions) => {
+      if (shellOwner && run_in_background) {
+        const shell = startBackgroundShell({ owner: shellOwner, root: options.shellRoot, command, cwd: path.resolve(cwd) })
+        return { shell_id: shell.id, status: shell.status, note: "Started in the background. Read its output with BashOutput {bash_id}, stop it with KillShell {shell_id}." }
+      }
+      return runShell(command, path.resolve(cwd), timeout ?? DEFAULT_TIMEOUT_MS, (toolOptions as { abortSignal?: AbortSignal } | undefined)?.abortSignal)
+    },
   })
+  if (shellOwner) Object.assign(tools, createBackgroundShellTools(shellOwner))
   return tools
 }

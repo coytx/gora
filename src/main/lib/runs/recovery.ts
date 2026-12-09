@@ -40,6 +40,8 @@ import { isDemoMode } from "../demo"
 import { markTasksBlockedByInterruptedRun } from "../project-orchestrator/repository"
 import type { RunStatus, RunTarget } from "./registry"
 
+import { resumeInterruptedApiTurns } from "../agent-kit/resume"
+
 export const INTERRUPTED_BY_RESTART = "Interrupted by runtime restart"
 
 export const NON_TERMINAL_RUN_STATUSES: readonly RunStatus[] = ["accepted", "running"]
@@ -362,6 +364,8 @@ export function recoverInterruptedRunsOnStartup(
     const db = (options.sqlite ?? getSqlite)()
     const epoch = options.epoch ?? readRuntimeLease(db)?.epoch ?? 0
     const result = recoverInterruptedRuns({ db, epoch, now: () => Date.now(), log: options.log })
+    // An API agent's interrupted turn keeps what it had done, with a way to go on (agent-kit/resume.ts).
+    resumeInterruptedApiTurns(db, result.runs)
     const parked = new Map<string, StartupParkedTask>()
     for (const run of result.runs) {
       const runReadOnly = run.danglingToolCalls.every((call) => isReadOnlyToolName(call.toolName))

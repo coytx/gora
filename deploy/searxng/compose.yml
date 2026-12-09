@@ -1,0 +1,56 @@
+# SearXNG for Gora's WebSearch tool (API agents). OPTIONAL: Gora hides WebSearch until GORA_SEARXNG_URL points here.
+#
+# Reachable only from Gora's own docker network: no port is published, so neither the host's network nor the
+# internet can open it; gora-server reaches it as http://searxng:8080 (the service name on the shared network).
+# The image is pinned by digest (searxng/searxng, pulled 2026-12-08); change it deliberately, not with `:latest`.
+#
+#   deploy/searxng/install.sh            # the Gora server on this host (network gora_gora)
+#   GORA_NETWORK=gora_default deploy/searxng/install.sh   # the installer's own compose project (self-hosters)
+#
+# Rate limits: the instance is private and the network is closed, so SearXNG's own limiter (it needs a Valkey
+# service and forwarded client headers) stays off. What limits it is Gora's WebSearch (30 searches a minute for the whole
+# server, results capped at 10) and this container (1 CPU, 768 MB, 256 processes); each engine has a short timeout.
+name: gora-searxng
+
+services:
+  searxng:
+    image: searxng/searxng@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581
+    container_name: ${GORA_SEARXNG_CONTAINER:-gora-searxng}
+    restart: unless-stopped
+    # SEARXNG_SECRET (a random key the installer script generates; SearXNG refuses to start with its default).
+    env_file:
+      - ${GORA_SEARXNG_ENV:-/srv/gora/secrets/searxng.env}
+    environment:
+      SEARXNG_BASE_URL: http://searxng:8080/
+      GRANIAN_HOST: 0.0.0.0
+      GRANIAN_PORT: "8080"
+    volumes:
+      - ./settings.yml:/etc/searxng/settings.yml:ro
+    networks:
+      default: null
+    cpus: 1.0
+    mem_limit: 768m
+    memswap_limit: 768m
+    pids_limit: 256
+    # The official image starts as root and drops to its own user: it needs these three, nothing else.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  default:
+    # The network of the Gora server's compose project (gora_gora on the main host, gora_default for the installer).
+    external: true
+    name: ${GORA_NETWORK:-gora_gora}

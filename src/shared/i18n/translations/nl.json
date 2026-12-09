@@ -14124,5 +14124,16 @@
   "uiMisc.bugReport.keywords": "bug fout probleem crash feedback melden",
   "uiMisc.bugReport.sectionTitle": "Bugtracker",
   "uiMisc.bugReport.sectionHint": "Een fout gevonden? Open een ingevuld ticket op GitHub.",
-  "shell.globalSearch.groups.commands": "Opdrachten"
+  "shell.globalSearch.groups.commands": "Opdrachten",
+  "chatTools.usage.stepLimit": "Gestopt bij de staplimiet ({count})",
+  "chatTools.usage.stepLimitContinue": "Doorgaan",
+  "chatTools.usage.stepLimitPrompt": "Ga verder waar je gestopt bent en maak het werk af.",
+  "chatTools.usage.resumable": "Onderbroken door een herstart van de server; wat gedaan is blijft bewaard",
+  "chatTools.usage.resumePrompt": "De server is opnieuw gestart terwijl je werkte. Controleer de toestand van wat je deed (de laatste aanroep is mogelijk niet afgerond) en ga verder waar je gebleven was.",
+  "chatTools.usage.compacted": "Context samengevat ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Volledige agent voor API-modellen",
+  "settingsGeneral.compatible.agentKit.hint": "Modellen uit verbindingen werken als agents: code zoeken, bestanden wijzigen, achtergrondcommando's, web, helpers, MCP, contextcompactie. Zet uit om terug te keren naar de eenvoudige lus van 24 stappen.",
+  "settingsGeneral.compatible.agentKit.searchOn": "Webzoeken is verbonden.",
+  "settingsGeneral.compatible.agentKit.searchOff": "Webzoeken is niet ingesteld (optionele SearXNG-dienst, zie deploy/searxng).",
+  "srvMisc.mcp.notStarted": "MCP-servers zijn niet gestart, hun tools zijn deze beurt niet beschikbaar: {servers}"
 }

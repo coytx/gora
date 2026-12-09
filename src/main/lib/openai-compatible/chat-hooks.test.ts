@@ -14,7 +14,7 @@ const fakes = vi.hoisted(() => ({
   hooks: [] as HookDef[],
   scope: { revision: 0 },
 }))
-vi.mock("./context-size", () => ({ probeOpenAICompatibleContextSize: async () => null, isLocalBaseUrl: () => false }))
+vi.mock("./context-size", () => ({ probeOpenAICompatibleContextSize: async () => null, probeModelContextSize: async () => null, isLocalBaseUrl: () => false }))
 vi.mock("./config", () => ({ getOpenAICompatibleProvider: async (id: string) => ({ id, name: "Fixture", baseUrl: "https://fixture.invalid/v1", apiKey: "SYNTHETIC_PRIVATE_KEY", models: ["exact/model"], defaultModel: "exact/model", enabled: true }) }))
 vi.mock("../provider-credentials", () => ({ getProviderCredentialService: () => fakes.scope }))
 vi.mock("../life/mcp-server", () => ({ isHubChat: () => false, createLifeAcpTools: () => ({}) }))

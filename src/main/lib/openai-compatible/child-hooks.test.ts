@@ -11,6 +11,7 @@ import type { HookDef } from "../gora-plugins/hooks/types"
 const fakes = vi.hoisted(() => ({ requests: [] as Array<{ body: any }>, hooks: [] as HookDef[] }))
 vi.mock("./config", () => ({ getOpenAICompatibleProvider: async (id: string) => ({ id, name: "Fixture", baseUrl: "https://fixture.invalid/v1", apiKey: "K", models: ["exact/model"], defaultModel: "exact/model", enabled: true }) }))
 vi.mock("../engines/acp/codex-docker-mode", () => ({ isPrivateSession: () => false }))
+vi.mock("../agent-kit/profile", async original => ({ ...(await original<typeof import("../agent-kit/profile")>()), resolveCapabilities: async () => null }))
 vi.mock("../gora-plugins/hooks/load", () => ({ loadEnabledHooks: async () => fakes.hooks }))
 vi.mock("./runtime", async (original) => {
   const actual = await original<typeof import("./runtime")>()

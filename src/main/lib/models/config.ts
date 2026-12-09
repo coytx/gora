@@ -21,6 +21,7 @@ import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
 import type { SubagentCatalogEntry } from "../../../shared/subagent-selection"
 import { isLocalCodingProviderId } from "../../../shared/local-coding"
 import { listLocalChatProviders, type LocalChatProvider } from "./local-providers"
+import { modelTakesEffort } from "../../../shared/hosted-effort"
 import { modelReasonText } from "./reasons"
 
 const KEY = "models_config"
@@ -171,7 +172,7 @@ function localEntry(local: LocalChatProvider, noToolIds: ReadonlySet<string> = n
     label: local.name,
     available: local.ok,
     ...withReason(local.ok ? null : local.reasonCode ?? (local.disabled ? "disabled" : "not-responding")),
-    models: localModels(local.models, tm, { thinkingToggle: local.thinkingToggle === true })
+    models: localModels(local.models, tm, { thinkingToggle: local.thinkingToggle === true, effort: local.effortHost ? (id) => modelTakesEffort(local.effortHost!, id) : undefined })
       .map(model => noToolIds.has(model.id) ? { ...model, name: `${model.name} (${tm("srvMisc.modelsConfig.noTools")})` } : model),
     purposes: [...LOCAL_PURPOSES],
     defaultModel: local.defaultModel ?? local.models[0] ?? null,

@@ -14175,5 +14175,16 @@
   "uiMisc.bugReport.keywords": "bug chyba problém pád zpětná vazba nahlásit",
   "uiMisc.bugReport.sectionTitle": "Sledování chyb",
   "uiMisc.bugReport.sectionHint": "Našli jste chybu? Otevřete předvyplněné hlášení na GitHubu.",
-  "shell.globalSearch.groups.commands": "Příkazy"
+  "shell.globalSearch.groups.commands": "Příkazy",
+  "chatTools.usage.stepLimit": "Zastaveno na limitu kroků ({count})",
+  "chatTools.usage.stepLimitContinue": "Pokračovat",
+  "chatTools.usage.stepLimitPrompt": "Pokračuj tam, kde jsi skončil, a dokonči práci.",
+  "chatTools.usage.resumable": "Přerušeno restartem serveru; udělané zůstává zachováno",
+  "chatTools.usage.resumePrompt": "Server se restartoval, zatímco jsi pracoval. Zkontroluj stav toho, co jsi dělal (poslední volání nemuselo skončit), a pokračuj tam, kde jsi skončil.",
+  "chatTools.usage.compacted": "Kontext zhuštěn ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Plný agent pro modely API",
+  "settingsGeneral.compatible.agentKit.hint": "Modely z připojení pracují jako agenti: hledání v kódu, úpravy souborů, příkazy na pozadí, web, pomocníci, MCP, zhušťování kontextu. Vypněte pro návrat k jednoduché smyčce o 24 krocích.",
+  "settingsGeneral.compatible.agentKit.searchOn": "Webové vyhledávání je připojeno.",
+  "settingsGeneral.compatible.agentKit.searchOff": "Webové vyhledávání není nastaveno (volitelná služba SearXNG, viz deploy/searxng).",
+  "srvMisc.mcp.notStarted": "Servery MCP se nespustily, jejich nástroje nejsou v tomto tahu k dispozici: {servers}"
 }

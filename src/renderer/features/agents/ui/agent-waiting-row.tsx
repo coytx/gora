@@ -44,6 +44,8 @@ const PHASE_TITLE_KEYS = {
   tools: "chat.group.phase.tools",
   request: "chat.group.phase.request",
   thinking: "chat.group.phase.thinking",
+  /** A local model with one slot is busy with another request: this one waits in line (agent-kit/slot-queue.ts). */
+  queued: "chat.group.phase.queued",
 } as const
 
 interface AgentWaitingRowProps {
@@ -53,14 +55,17 @@ interface AgentWaitingRowProps {
   waitKey: string
   /** What the engine says it is doing (`message.metadata.phase`); an unknown phase keeps the plain title. */
   phase?: unknown
+  /** How many requests are in front when the phase is `queued`. */
+  queuedAhead?: unknown
 }
 
 /** The waiting row of a turn that has produced nothing yet: the phase the engine reports, and how long the wait has been. */
-export function AgentWaitingRow({ icon, title, waitKey, phase }: AgentWaitingRowProps) {
+export function AgentWaitingRow({ icon, title, waitKey, phase, queuedAhead }: AgentWaitingRowProps) {
   const t = useT()
   const locale = useLocale()
   const elapsed = useWaitElapsed(waitKey, true)
   const counter = elapsed >= WAITING_COUNTER_AFTER_MS ? formatToolDuration(Math.floor(elapsed / 1000) * 1000, t, locale) : ""
   const phaseKey = typeof phase === "string" && Object.hasOwn(PHASE_TITLE_KEYS, phase) ? PHASE_TITLE_KEYS[phase as keyof typeof PHASE_TITLE_KEYS] : null
-  return <AgentToolCall icon={icon} title={phaseKey ? t(phaseKey) : title} subtitle={counter || undefined} isPending={true} isError={false} />
+  const ahead = phase === "queued" && typeof queuedAhead === "number" && queuedAhead > 1 ? queuedAhead : 0
+  return <AgentToolCall icon={icon} title={ahead ? t("chat.group.phase.queuedAhead", { count: ahead }) : phaseKey ? t(phaseKey) : title} subtitle={counter || undefined} isPending={true} isError={false} />
 }

@@ -138,6 +138,23 @@ function ProviderForm({ provider, done, changed }: {
   </fieldset>
 }
 
+/** The switch of the full agent for API models (agent-kit): on by default; the environment can force it. */
+function AgentKitToggle() {
+  const t = useT()
+  const utils = trpc.useUtils()
+  const state = trpc.openaiCompatible.agentKit.useQuery(undefined, LIST_QUERY_OPTIONS)
+  const set = trpc.openaiCompatible.setAgentKit.useMutation({ onSuccess: () => utils.openaiCompatible.agentKit.invalidate() })
+  if (!state.data) return null
+  const forced = state.data.forcedByEnvironment !== null
+  return <div className="space-y-1 rounded-lg border border-hairline-strong p-3">
+    <label className="flex items-center justify-between gap-3 text-meta"><span className="font-medium">{t("settingsGeneral.compatible.agentKit.title")}</span>
+      <Switch checked={state.data.enabled} disabled={forced || set.isPending} onCheckedChange={enabled => set.mutate({ enabled })} aria-label={t("settingsGeneral.compatible.agentKit.title")} /></label>
+    <p className="text-meta text-muted-foreground">{t("settingsGeneral.compatible.agentKit.hint")}</p>
+    {state.data.enabled && state.data.searchConfigured && <p className="text-meta text-muted-foreground">{t("settingsGeneral.compatible.agentKit.searchOn")}</p>}
+    {state.data.enabled && !state.data.searchConfigured && <p className="text-meta text-muted-foreground">{t("settingsGeneral.compatible.agentKit.searchOff")}</p>}
+  </div>
+}
+
 export function OpenAICompatibleProviders() {
   const t = useT()
   const providers = trpc.openaiCompatible.list.useQuery(undefined, LIST_QUERY_OPTIONS)
@@ -147,6 +164,7 @@ export function OpenAICompatibleProviders() {
   return <section className="space-y-3" aria-label={t("settingsGeneral.compatible.sectionAria")}>
     {providers.isLoading && <SkeletonRows rows={2} variant="chat" label={t("settingsGeneral.compatible.loading")} />}
     {providers.error && <div className="p-2 text-meta"><p role="alert">{t("settingsGeneral.compatible.loadFailed")}</p><Button size="sm" variant="ghost" onClick={() => void providers.refetch()}>{t("common.retry")}</Button></div>}
+    <AgentKitToggle />
     {providers.data?.map(provider => <ProviderCard key={provider.id} icon={<Bot className="size-5" />} title={provider.name} subtitle={provider.baseUrl} tone={provider.enabled ? "ok" : "off"} statusText={provider.enabled ? t("settingsGeneral.compatible.connected") : t("settingsGeneral.compatible.disabled")} defaultOpen={false}>
       <ProviderForm key={provider.id} provider={provider} changed={changed} />
     </ProviderCard>)}

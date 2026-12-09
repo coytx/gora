@@ -819,6 +819,13 @@ export class RunRegistry {
           run.sawEvent = true
           this.clearFirstOutputWatch(run)
         }
+        // A request waiting for a busy local server's slot is not silent for want of output: the first-output limit is paused
+        // while it queues and starts again when the request goes out.
+        if (!run.sawEvent && (chunk as { type?: string }).type === "message-metadata") {
+          const phase = (chunk as { messageMetadata?: { phase?: unknown } }).messageMetadata?.phase
+          if (phase === "queued") this.clearFirstOutputWatch(run)
+          else if (phase === "request") { this.clearFirstOutputWatch(run); this.armFirstOutputWatch(run) }
+        }
         trackSilentWait(run.silentWaits, chunk)
         trackRunSignals(run, chunk, this.now())
         return sink.emit(chunk)

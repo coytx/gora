@@ -7,20 +7,31 @@ import { tm } from "../i18n"
 import { readStoredImageBase64 } from "../chat-images"
 import { isPrivateNetworkUrl } from "../../../shared/private-network"
 import { localFetch } from "./local-fetch"
+import { agentKitEnabled } from "../agent-kit/flag"
+import { assistantToolMessages } from "../agent-kit/history"
+import { withParamFallback, withRetries } from "../agent-kit/retry-fetch"
 import { localThinkingFlag, type ReasoningSelection } from "../../../shared/model-config"
+import { hostedEffortOptions } from "../../../shared/hosted-effort"
+import { withSlotQueue, type SlotQueueEvents } from "../agent-kit/slot-queue"
 
 /** Credentials never leave main; redirects must never forward a saved key. */
-export function compatibleLanguageModel(config: { id: string; baseUrl: string; apiKey?: string }, model: string, fetcher: typeof fetch = fetch) {
+export function compatibleLanguageModel(config: { id: string; baseUrl: string; apiKey?: string }, model: string, fetcher: typeof fetch = fetch, options: { /** Opt in: only an agent turn retries (titles, summaries and the hub fail fast). */ retry?: boolean; retryBudget?: number; /** Ask a hosted endpoint for token usage in the stream (stream_options.include_usage); a local server reports it anyway and some reject the option. */ usage?: boolean; /** A server with limited slots (llama.cpp -np 1): requests to it queue in Gora, one slot each; the chat hears when it has to wait. */ queue?: { slots: number | null | undefined } & SlotQueueEvents } = {}) {
   // Demo mode: no OpenAI-compatible endpoint is ever called.
   if (isDemoMode()) demoBlocked("OpenAI-compatible endpoints")
   // A model on this machine or network answers a long prompt slowly: no hidden timeout, only Stop ends the request.
   if (fetcher === fetch && isPrivateNetworkUrl(config.baseUrl)) fetcher = localFetch
+  // The agent kit: a 429, a 5xx or a dropped connection before the answer starts is retried with backoff, not the end of the turn.
+  if (options.retry === true && agentKitEnabled()) fetcher = withRetries(fetcher, { baseMs: Number(process.env.GORA_API_RETRY_BASE_MS) || 1000, budget: { remaining: options.retryBudget ?? 8 } })
+  // A host that refuses stream_options or an effort field (400/422 naming it) gets the request again without it.
+  if (options.retry === true && agentKitEnabled()) { try { fetcher = withParamFallback(fetcher, new URL(config.baseUrl).origin) } catch { /* no origin: no fallback */ } }
+  // Outermost: a request waits for its slot before anything (retries, the field fallback) is tried.
+  if (options.queue?.slots) fetcher = withSlotQueue(fetcher, { key: new URL(config.baseUrl).origin, slots: options.queue.slots, onWait: options.queue.onWait, onStart: options.queue.onStart, onPrefillRate: recordPrefillRate })
   return createOpenAICompatible({
     name: config.id,
     baseURL: config.baseUrl.replace(/\/+$/, ""),
     apiKey: config.apiKey || undefined,
     // Some local implementations reject stream_options; usage is optional.
-    includeUsage: false,
+    includeUsage: options.usage === true && !isPrivateNetworkUrl(config.baseUrl),
     fetch: (url, init) => fetcher(url, { ...init, redirect: "error" }),
   }).chatModel(model)
 }
@@ -31,10 +42,14 @@ export function compatibleLanguageModel(config: { id: string; baseUrl: string; a
  * when the chat asked for no level, so the template keeps its own default.
  * The provider options key is the connection id (createOpenAICompatible's `name`).
  */
-export function compatibleReasoningOptions(connectionId: string, selection: ReasoningSelection | null | undefined): { providerOptions?: Record<string, Record<string, any>> } {
+export function compatibleReasoningOptions(connectionId: string, selection: ReasoningSelection | null | undefined, hosted?: { baseUrl: string; model: string }): { providerOptions?: Record<string, Record<string, any>> } {
+  const key = connectionId.split(".")[0]!.trim()
+  // A hosted endpoint that takes an effort level (OpenRouter, OpenAI): the level goes in its own parameter.
+  const effort = hosted ? hostedEffortOptions(key, hosted.baseUrl, hosted.model, selection?.level) : undefined
+  if (effort) return { providerOptions: effort }
   const enable = localThinkingFlag(selection)
   if (enable === undefined) return {}
-  return { providerOptions: { [connectionId.split(".")[0]!.trim()]: { chat_template_kwargs: { enable_thinking: enable } } } }
+  return { providerOptions: { [key]: { chat_template_kwargs: { enable_thinking: enable } } } }
 }
 
 export function compatibleError(error: unknown, apiKey?: string): string {
@@ -103,13 +118,41 @@ const TOOL_OUTPUT_CHARS = 16_000
 
 /** Tokens of a text: about one per 3 characters (Cyrillic and code cost more than the usual 4). */
 export function estimateTokens(text: string): number {
+  // Windowing cuts by this same measure; Cyrillic and JSON can cost up to a token per two characters, which the local share of the window (60%) and the answer reserve absorb.
   return Math.ceil(text.length / 3)
 }
+
+/** The prompt speed the local server reported (llama.cpp timings), smoothed; null until a real prompt was timed. */
+let measuredPrefillTps: number | null = null
+export function recordPrefillRate(tokensPerSecond: number): void {
+  if (!Number.isFinite(tokensPerSecond) || tokensPerSecond < 1) return
+  measuredPrefillTps = measuredPrefillTps === null ? tokensPerSecond : measuredPrefillTps * 0.6 + tokensPerSecond * 0.4
+}
+export function measuredPrefillRate(): number | null { return measuredPrefillTps }
+export function resetPrefillRateForTests(): void { measuredPrefillTps = null }
 
 /** The most history one turn replays on a slow local server: prefill on a CPU runs at ~100-200 tokens/s (a live probe: 24k estimated tokens were 29k real and took 146 s). */
 export const HISTORY_TOKEN_CAP = 16_000
 /** An unknown remote server (hosted API): fast prefill and a large window, so the cap is only a guard against a runaway chat. */
 export const REMOTE_HISTORY_TOKEN_CAP = 100_000
+/** The agent kit on a hosted model whose window is known: every step of a turn re-sends the history (no prompt caching on these endpoints), so even a 1M window is capped here. */
+export const KIT_HOSTED_HISTORY_TOKEN_CAP = 180_000
+/**
+ * What the agent kit lets a turn replay on a local server whose window is known: the window less a margin, but never more
+ * than the server can prefill within `GORA_LOCAL_PREFILL_SECONDS` (default 600) at `GORA_LOCAL_PREFILL_TPS` tokens/s
+ * (default: what the server last measured, else 100). The first request after the cache is cold pays the whole
+ * prefill; later steps of a turn reuse the server's prompt cache. Both numbers are the owner's to change for faster hardware.
+ */
+export function localPrefillTokenLimit(): number {
+  const seconds = Number(process.env.GORA_LOCAL_PREFILL_SECONDS)
+  const tps = Number(process.env.GORA_LOCAL_PREFILL_TPS)
+  const s = Number.isFinite(seconds) && seconds >= 10 ? seconds : 600
+  // The owner's number, else what this server measured on its last real prompt, else a cautious guess (6-90 tokens/s were measured under load).
+  const t = Number.isFinite(tps) && tps >= 5 ? tps : measuredPrefillTps !== null ? Math.max(5, measuredPrefillTps) : 100
+  return Math.floor(s * t)
+}
+/** Share of the window a local turn's history may take: the rest is the answer, the tools, the summary and the estimate's error. */
+export const LOCAL_WINDOW_SHARE = 0.6
 const HISTORY_TOKEN_FLOOR = 2_000
 const ANSWER_RESERVE_TOKENS = 4_096
 const IMAGE_TOKENS = 1_000
@@ -120,9 +163,15 @@ const IMAGE_TOKENS = 1_000
  * The cap is HISTORY_TOKEN_CAP for a slow local server (`local`: /props answered or a private address) and
  * REMOTE_HISTORY_TOKEN_CAP otherwise; GORA_HISTORY_TOKEN_CAP overrides both. Unknown context size: the cap itself.
  */
-export function historyTokenBudget(contextSize: number | null | undefined, reserveTokens = 0, options: { local?: boolean } = {}): number {
+export function historyTokenBudget(contextSize: number | null | undefined, reserveTokens = 0, options: { local?: boolean; /** The agent kit: a hosted model whose window is known gets all of it, not the blanket cap. */ realContext?: boolean } = {}): number {
   const override = Number(process.env.GORA_HISTORY_TOKEN_CAP)
-  const cap = Number.isFinite(override) && override >= HISTORY_TOKEN_FLOOR ? Math.floor(override) : options.local === false ? REMOTE_HISTORY_TOKEN_CAP : HISTORY_TOKEN_CAP
+  const known = Boolean(contextSize && Number.isFinite(contextSize) && contextSize > 0)
+  // The kit on a local server whose window is known: toward the real window, bounded by the time its prefill takes.
+  const localReal = options.local !== false && options.realContext === true && known
+  const cap = Number.isFinite(override) && override >= HISTORY_TOKEN_FLOOR ? Math.floor(override)
+    : options.local === false ? (options.realContext && known ? KIT_HOSTED_HISTORY_TOKEN_CAP : REMOTE_HISTORY_TOKEN_CAP)
+    : localReal ? Math.max(HISTORY_TOKEN_CAP, Math.min(Math.floor(contextSize! * LOCAL_WINDOW_SHARE), localPrefillTokenLimit()))
+    : HISTORY_TOKEN_CAP
   if (!contextSize || !Number.isFinite(contextSize) || contextSize <= 0) return cap
   const room = Math.floor(contextSize * 0.9) - reserveTokens - ANSWER_RESERVE_TOKENS
   return Math.max(HISTORY_TOKEN_FLOOR, Math.min(cap, room))
@@ -141,7 +190,18 @@ export function promptReserveTokens(system: string, tools: Record<string, any>):
 
 function messageText(message: ModelMessage): string {
   if (typeof message.content === "string") return message.content
-  return (message.content as any[]).map((part) => (part?.type === "text" ? String(part.text ?? "") : "")).join("\n")
+  return (message.content as any[]).map((part) => {
+    if (part?.type === "text") return String(part.text ?? "")
+    // Tool calls and results (the agent kit replays them as such) are part of what the window must hold.
+    if (part?.type === "tool-call") { try { return `${part.toolName} ${JSON.stringify(part.input ?? {})}` } catch { return String(part.toolName ?? "") } }
+    if (part?.type === "tool-result") { const value = part.output?.value ?? part.output; try { return typeof value === "string" ? value : JSON.stringify(value) ?? "" } catch { return "" } }
+    return ""
+  }).join("\n")
+}
+
+/** Tokens one message takes in the window (tool calls and results included). */
+export function estimateMessageTokens(message: ModelMessage): number {
+  return messageTokens(message)
 }
 
 function messageTokens(message: ModelMessage): number {
@@ -223,10 +283,11 @@ export function windowCompatibleHistory(history: ModelMessage[], budgetTokens: n
  * note: resending every old picture each turn costs a lot, and a text-only model
  * (llama.cpp without mmproj) refuses the whole request, which broke a hub
  * conversation for good once it held a single picture. */
-export function compatibleHistory(messages: any[], options: { toolChars?: number; oldToolChars?: number; recentMessages?: number } = {}): ModelMessage[] {
+export function compatibleHistory(messages: any[], options: { toolChars?: number; oldToolChars?: number; recentMessages?: number; /** The agent kit: earlier tool calls come back as real tool calls and results (agent-kit/history.ts), not as text lines. */ nativeTools?: boolean } = {}): ModelMessage[] {
   const toolChars = options.toolChars ?? TOOL_OUTPUT_CHARS
   const recentFrom = messages.length - (options.recentMessages ?? 4)
   const result: ModelMessage[] = []
+  const usedToolIds = new Set<string>()
   let lastUser = -1
   messages.forEach((m, i) => { if (m?.role === "user") lastUser = i })
   for (const [index, message] of messages.entries()) {
@@ -238,6 +299,10 @@ export function compatibleHistory(messages: any[], options: { toolChars?: number
     // Gora's note about a background job is not something the assistant said (the context line carries it)
     if (isServiceJobNote(message)) continue
     const parts = Array.isArray(message.parts) ? message.parts : []
+    if (options.nativeTools && message.role === "assistant") {
+      const native = assistantToolMessages(message as { parts?: any[]; metadata?: any }, { recentChars: toolChars, oldChars: options.oldToolChars ?? toolChars, recent: index >= recentFrom, usedIds: usedToolIds })
+      if (native) { result.push(...native); continue }
+    }
     const content = parts.flatMap((part: any) => {
       if (part?.type === "text" && typeof part.text === "string") return [part.text]
       if (message.role === "assistant" && typeof part?.type === "string" && part.type.startsWith("tool-") && part.output !== undefined) {

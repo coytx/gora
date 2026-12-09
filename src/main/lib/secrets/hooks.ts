@@ -82,7 +82,7 @@ export function guardContextFor(chatId: string, cwd: string, subChatId?: string)
 }
 
 /** Secrets whose name a denied call mentions get a `denied` usage row. */
-function logDenied(chatId: string, toolName: string, input: unknown): void {
+export function logDeniedToolCall(chatId: string, toolName: string, input: unknown): void {
   try {
     const text = JSON.stringify(input) ?? ""
     for (const s of visibleSecrets(projectIdForChat(chatId))) {
@@ -100,7 +100,7 @@ export function createSecretHooks(ctx: SecretHookContext): Record<string, { matc
           if (input.hook_event_name !== "PreToolUse") return {}
           const why = denyReason(String(input.tool_name), input.tool_input, guardContextFor(ctx.chatId, input.cwd || ctx.cwd, ctx.subChatId))
           if (!why) return {}
-          logDenied(ctx.chatId, String(input.tool_name), input.tool_input)
+          logDeniedToolCall(ctx.chatId, String(input.tool_name), input.tool_input)
           return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: why } }
         } catch (error) {
           console.warn("[secrets] guard error, using the plain path and command checks:", error instanceof Error ? error.message : error)

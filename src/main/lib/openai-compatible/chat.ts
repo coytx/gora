@@ -24,13 +24,10 @@ import {
   type EngineTurn,
 } from "../runs/engine"
 import { redactPrivateDisclosureMessages } from "../runs/private-tool-results"
+import { noteLocalCompatibleProvider } from "../runs/first-output"
 import { getRunRegistry, type RunOutcome, type StartRunResult } from "../runs/registry"
 import { settleCancelledUiStream } from "../runs/ui-stream"
 import { resolveProjectPathFromWorktree } from "../claude-config"
-import { createSkillTool, listSkillsForAgents, skillsGuide } from "../agent-skills/api-skills"
-import { activeGoraMcpServers } from "../gora-plugins/active"
-import { hubAiSdkTools } from "../gora-plugins/hub/expose"
-import { createMcpToolset, mcpGuide, type McpToolset } from "../gora-plugins/mcp-client"
 import { createHookSession, wrapToolsWithHooks } from "../gora-plugins/hooks/session"
 import { emptyEffect } from "../gora-plugins/hooks/types"
 import { loadEnabledHooks } from "../gora-plugins/hooks/load"
@@ -40,12 +37,24 @@ import { createManagedAcpTools, MANAGED_SUBAGENT_GUIDE } from "../subagents/mana
 import { routingGuideForChat } from "../subagents/policy-guide"
 import { isPrivateSession } from "../engines/acp/codex-docker-mode"
 import { previewGuideForChat } from "../preview-tools/guide"
+import { agentKitEnabled, agentMaxSteps } from "../agent-kit/flag"
+import { guardTools, readFilterFor } from "../agent-kit/guard"
+import { kitSystemGuides } from "../agent-kit/prompt"
+import { createAskUserQuestionTool, createExitPlanModeTool } from "../agent-kit/session-tools"
+import { backgroundShellsNote } from "../agent-kit/background-bash"
+import { loadPluginTools, mcpFailureNote, type PluginTools } from "../agent-kit/toolbox"
+import { closeMcpPool } from "../agent-kit/mcp-pool"
+import { LEAN_MAX_STEPS } from "../agent-kit/profile"
+import { leanSystemPrompt, trimToolsForLean } from "../agent-kit/lean"
+import { planTurnModel, turnLanguageModel } from "../agent-kit/turn-model"
+import { pickFallback } from "../agent-kit/fallback"
+import { parseLimitError, withLimitTag } from "../../../shared/usage-limits-parse"
 import { getOpenAICompatibleProvider } from "./config"
-import { compatibleError, compatibleHistory, compatibleLanguageModel, compatibleReasoningOptions, historyTokenBudget, promptReserveTokens, windowCompatibleHistory, withTurnContext } from "./runtime"
-import { isLocalBaseUrl, probeOpenAICompatibleContextSize } from "./context-size"
-import { runOpenAICompatibleChild } from "./child"
+import { compatibleError, compatibleHistory, compatibleReasoningOptions, historyTokenBudget, promptReserveTokens, windowCompatibleHistory, withTurnContext } from "./runtime"
+import { isLocalBaseUrl, probeModelContextSize, probeOpenAICompatibleContextSize } from "./context-size"
+import { rawProviderErrorText, runOpenAICompatibleChild } from "./child"
 import { streamCompatibleTurn } from "./stream"
-import { createWorkspaceTools, workspaceAccess, workspaceGuide } from "./workspace-tools"
+import { createWorkspaceTools, readTrackerFor, workspaceAccess, workspaceGuide } from "./workspace-tools"
 
 export const openaiCompatibleChatInputSchema = engineTurnInputSchema.extend({
   chatId: z.string().min(1),
@@ -68,6 +77,12 @@ type CompatibleProvider = Awaited<ReturnType<typeof getOpenAICompatibleProvider>
 const DEFAULT_SYSTEM_PROMPT =
   "You are the Gora project assistant working in the project folder. Use your tools to inspect and change the project and to coordinate work. Never claim to execute tools that are unavailable."
 
+// i18n-ignore: instructions for the model
+const FALLBACK_CONTINUE = "The previous model stopped at its usage limit. Go on from where it stopped and finish the work."
+
+// i18n-ignore: instructions for the model
+const CHAT_ONLY_NOTE = "This model has no tools in this chat: it cannot read or change files or run commands. Answer from what the owner tells you and say plainly that you cannot do the work yourself."
+
 export const openaiCompatibleAdapter: EngineAdapter<OpenAICompatibleTurnInput, CompatibleProvider> = {
   id: "openai-compatible",
   inputSchema: openaiCompatibleChatInputSchema,
@@ -77,7 +92,12 @@ export const openaiCompatibleAdapter: EngineAdapter<OpenAICompatibleTurnInput, C
   cwdSource: "chat",
   supportsLockedTurns: true,
   workspaceEngine: null,
-  prepare: (input) => getOpenAICompatibleProvider(input.providerId),
+  prepare: async (input) => {
+    const provider = await getOpenAICompatibleProvider(input.providerId)
+    // A model on this machine or network may need minutes to read its prompt: the first-output watchdog allows for it.
+    if (isLocalBaseUrl(provider.baseUrl)) noteLocalCompatibleProvider(provider.id)
+    return provider
+  },
   describeError: (error) => compatibleError(error),
   run: runOpenAICompatibleTurn,
   runChild: runOpenAICompatibleChild,
@@ -110,7 +130,11 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
   // The provider message of the stream error, kept so the run row carries it (error_text) and not only the event log.
   let streamErrorText: string | undefined
   let pendingFinish: UIMessageChunk | null = null
-  let mcp: McpToolset | undefined
+  let plugins: PluginTools | undefined
+  // The agent kit (agent-kit/): guard on every tool, plan card, owner questions, retries, step limit. Off: the plain loop.
+  const kit = agentKitEnabled()
+  // A tool asked the turn to end after its step (the plan card, an unanswered question).
+  const stopRequest = { stop: false }
   const send = (chunk: any) => run.sink.emit(normalizeAcpMcpStreamChunk(chunk) as UIMessageChunk)
   try {
     turn.requireActive()
@@ -118,7 +142,7 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
     // Hub, document and locked-phone turns have no project folder; plan mode only looks; a private project gets no shell.
     const access = workspaceAccess({
       cwd: scope.cwd, mode: input.mode, noProject: Boolean(documentPrompt || hub || scope.document || scope.hub || isLockedTurn(input.deviceContext)),
-      privateProject: isPrivateSession(scope.cwd, input.chatId),
+      privateProject: isPrivateSession(scope.cwd, input.chatId), kit,
     })
     // The owner's plugin hooks, run by Gora in front of this engine. A turn that may not run code (plan mode,
     // a private project, hub, document, locked phone: access is not "full") runs none.
@@ -127,8 +151,16 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       enabled: access === "full", load: loadEnabledHooks, signal: abort.signal,
       report: (notice) => { for (const chunk of quietNoticeChunks(tm("srvMisc.hooks.notice", { text: notice }))) send(chunk) },
     })
+    // What this model can do (probed once, then remembered) decides the way it calls tools and whether the turn is lean:
+    // the trimmed tool set and the short prompt for a weak or local model.
+    const workspaceTurn = access !== "none" && !documentPrompt && !hub && !scope.document && !scope.hub && !isLockedTurn(input.deviceContext)
+    let plan = await planTurnModel({ provider, model: input.model, kit, signal: abort.signal })
+    const chatOnly = kit && plan.toolMode === "none" && workspaceTurn
+    let lean = kit && workspaceTurn && plan.lean && !chatOnly
+    // First time this model is used: what the probe found about its server, said once.
+    if (plan.hint) for (const chunk of quietNoticeChunks(tm(plan.hint === "no-jinja" ? "srvMisc.compat.noJinja" : "srvMisc.compat.noTools"))) send(chunk)
     const tools: Record<string, any> = {
-      ...createWorkspaceTools({ cwd: scope.cwd, access }),
+      ...createWorkspaceTools({ cwd: scope.cwd, access, kit, shellOwner: input.chatId, shellRoot: input.chatId, privateProject: isPrivateSession(scope.cwd, input.chatId), reads: kit ? readTrackerFor(input.subChatId) : undefined, readFilter: kit ? readFilterFor({ chatId: input.chatId, cwd: scope.cwd ?? "" }) : undefined }),
       ...(scope.document || scope.hub
         ? createLifeAcpTools({
             sourceChatId: input.chatId, deviceContext: input.deviceContext, runId: run.runId,
@@ -146,17 +178,32 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
     // What the owner's plugins and skills bring, the same as for the other engines: the skills index with a
     // Skill tool, and the MCP servers of Gora's registry as tools. Hub, document and locked-phone turns have
     // neither; a read-only (plan) or private turn gets skills but no MCP (a server reaches the host).
-    const pluginParts: { skills: Awaited<ReturnType<typeof listSkillsForAgents>>; serverNames: string[] } = { skills: [], serverNames: [] }
-    if (access !== "none") {
-      pluginParts.skills = await listSkillsForAgents({ cwd: scope.cwd })
-      Object.assign(tools, createSkillTool(pluginParts.skills))
-      if (access === "full") {
-        mcp = await createMcpToolset(await activeGoraMcpServers({ projectPath: resolveProjectPathFromWorktree(scope.cwd) || scope.cwd }), { signal: abort.signal })
-        Object.assign(tools, mcp.tools)
-        // The plugins' remote servers through the hub (never in a hub or document turn, never on a locked phone).
-        if (!(scope.document || scope.hub) && !isLockedTurn(input.deviceContext)) Object.assign(tools, await hubAiSdkTools({ projectPath: resolveProjectPathFromWorktree(scope.cwd) || scope.cwd, signal: abort.signal }))
-        pluginParts.serverNames = [...new Set(Object.keys(mcp.tools).map((name) => name.split("__")[1]!))]
+    // Skills and MCP servers (the plugin registry, with the kit Gora's built-ins too: the browser, Blender), kept between the
+    // turns of this chat. Hub, document and locked-phone turns have none; a read-only (plan) or private turn gets skills but no MCP.
+    // A lean or chat-only turn has neither skills nor MCP servers: nothing to start.
+    plugins = lean || chatOnly ? { tools: {}, skills: [], serverNames: [], failedServers: [], guide: "", close: async () => undefined } : await loadPluginTools({
+      access, cwd: scope.cwd ?? "", signal: abort.signal, kit, poolScope: kit ? input.subChatId : undefined, sessionName: input.subChatId,
+      hubTools: !(scope.document || scope.hub) && !isLockedTurn(input.deviceContext),
+    })
+    Object.assign(tools, plugins.tools)
+    // A server that did not start is said in the chat and to the model, not only in the log.
+    if (plugins.failedServers.length) for (const chunk of quietNoticeChunks(tm("srvMisc.mcp.notStarted", { servers: plugins.failedServers.join(", ") }))) send(chunk)
+    if (kit) {
+      // Talking to the owner, like Claude's: a question card (not on a locked phone) and, in plan mode, the plan card.
+      if (!isLockedTurn(input.deviceContext)) {
+        tools.AskUserQuestion = createAskUserQuestionTool({ subChatId: input.subChatId, runId: run.runId, emit: send, signal: abort.signal, stopTurn: () => { stopRequest.stop = true } })
       }
+      if (input.mode === "plan" && access === "plan") {
+        const exit: any = createExitPlanModeTool()
+        const execute = exit.execute!
+        exit.execute = async (args: any, options: any) => { const result = await execute(args, options); stopRequest.stop = true; return result }
+        tools.ExitPlanMode = exit
+      }
+      // A lean turn keeps the core tools; a model that cannot call tools gets none (it answers as a chat).
+      if (chatOnly) for (const name of Object.keys(tools)) delete tools[name]
+      else if (lean) trimToolsForLean(tools)
+      // The guard is innermost: plan-mode rules, secrets and private projects, the dev-server cap, redaction of results.
+      guardTools(tools, { mode: input.mode, chatId: input.chatId, subChatId: input.subChatId, cwd: scope.cwd ?? "" })
     }
     // PreToolUse and PostToolUse: Gora executes every tool of this engine, so a hook can refuse one or change its input.
     wrapToolsWithHooks(tools, hooks)
@@ -183,31 +230,58 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       send({ type: "error", errorText })
       return { status: "failed", errorText, providerSessionId: null }
     }
-    const guide = workspaceGuide(access, scope.cwd)
-    const pluginGuide = [skillsGuide(pluginParts.skills), mcpGuide(pluginParts.serverNames)].filter(Boolean).join("\n\n")
-    const basePrompt = documentPrompt ?? hub?.systemPrompt ?? `${DEFAULT_SYSTEM_PROMPT}${guide ? `\n\n${guide}` : ""}${pluginGuide ? `\n\n${pluginGuide}` : ""}`
-    const system = `${basePrompt}${started.additionalContext.length ? `\n\n${started.additionalContext.join("\n\n")}` : ""}\n\n${MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}${previewSection}`
+    const buildSystem = async (): Promise<string> => {
+      const leanPrompt = lean ? leanSystemPrompt({ access, cwd: scope.cwd ?? "", plan: input.mode === "plan" && access === "plan", delegates: Boolean(tools.Task) }) : ""
+      const guide = workspaceGuide(access, scope.cwd)
+      const pluginGuide = [plugins!.guide, mcpFailureNote(plugins!.failedServers), kit ? backgroundShellsNote(input.chatId) : ""].filter(Boolean).join("\n\n")
+      // The sections the other engines share (how Gora's agents work, Docker and agent tools, RUN.md, the structure map) and the kit's working rules.
+      const kitGuide = kit && !lean && !chatOnly ? await kitSystemGuides({ cwd: scope.cwd ?? "", workspaceTurn: access !== "none" && !documentPrompt && !hub && !isLockedTurn(input.deviceContext) }) : ""
+      const basePrompt = documentPrompt ?? hub?.systemPrompt ?? (lean ? leanPrompt : `${DEFAULT_SYSTEM_PROMPT}${guide && !chatOnly ? `\n\n${guide}` : ""}${pluginGuide && !chatOnly ? `\n\n${pluginGuide}` : ""}${kitGuide ? `\n\n${kitGuide}` : ""}${chatOnly ? `\n\n${CHAT_ONLY_NOTE}` : ""}`)
+      return `${basePrompt}${started.additionalContext.length ? `\n\n${started.additionalContext.join("\n\n")}` : ""}${lean || chatOnly ? "" : `\n\n${MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}${previewSection}`}`
+    }
+    let system = await buildSystem()
     // What the model can take: the server's context size less the system prompt and tools; older messages and big tool outputs go first.
-    const contextSize = await probeOpenAICompatibleContextSize(provider).catch(() => null)
-    const historyBudget = historyTokenBudget(contextSize, promptReserveTokens(system, tools), { local: contextSize !== null || isLocalBaseUrl(provider.baseUrl) })
-    const replay = (messages: any[]) => windowCompatibleHistory(compatibleHistory(messages, { toolChars: Math.min(16_000, historyBudget), oldToolChars: 2_000 }), historyBudget).messages
+    const propsSize = await probeOpenAICompatibleContextSize(provider).catch(() => null)
+    // A hosted endpoint states its window in its model list (OpenRouter, vLLM): with the kit it is used instead of the blanket cap.
+    const hostedSize = kit && propsSize === null && !isLocalBaseUrl(provider.baseUrl) ? await probeModelContextSize(provider, input.model).catch(() => null) : null
+    const contextSize = propsSize ?? hostedSize
+    let historyBudget = historyTokenBudget(contextSize, promptReserveTokens(system, tools), { local: propsSize !== null || isLocalBaseUrl(provider.baseUrl), realContext: kit })
+    const replay = (messages: any[]) => windowCompatibleHistory(compatibleHistory(messages, { toolChars: Math.min(16_000, historyBudget), oldToolChars: 2_000, nativeTools: kit }), historyBudget).messages
+    let reserveTokens = promptReserveTokens(system, tools)
     const history = withPromptContext(replay(originalMessages), submitted.additionalContext.join("\n\n"))
     let lastResponse: any = null
+    // A local server with one slot: a request waits its turn in Gora, and the chat says so while it waits.
+    const announce = (phase: "queued" | "request", ahead?: number) => send({ type: "message-metadata", messageMetadata: { phase, ...(phase === "queued" ? { queuedAhead: ahead } : {}) } })
+    // The model of this turn; a usage limit may move the turn to the connection's fallback model (opt-in, once).
+    let currentModel = input.model
+    let limitSeen = false
     const open = (messages: any[], originals: any[]) => streamCompatibleTurn({
-      model: compatibleLanguageModel(provider, input.model),
+      model: turnLanguageModel(provider, currentModel, plan, kit, { onQueued: (ahead) => announce("queued", ahead), onDequeued: () => announce("request") }),
       system,
       messages,
       tools,
-      // Вкл/Выкл in the composer → the template's enable_thinking (only offered where the template has it).
-      providerOptions: compatibleReasoningOptions(provider.id, input.reasoning).providerOptions,
+      kit: kit ? {
+        maxSteps: lean ? Math.min(agentMaxSteps(), LEAN_MAX_STEPS) : agentMaxSteps(), shouldStop: () => stopRequest.stop,
+        // A long turn is condensed before it reaches the window: the model's own size, else what the history budget implies;
+        // on a local server the window the prefill time allows, not the whole of it.
+        compaction: { windowTokens: contextSize ? (plan.local ? Math.min(contextSize, historyBudget + reserveTokens + 4_096) : contextSize) : historyBudget + reserveTokens + 4_096, reserveTokens },
+      } : undefined,
+      // Вкл/Выкл in the composer → the template's enable_thinking (only offered where the template has it); a level → the endpoint's effort parameter where it has one.
+      providerOptions: compatibleReasoningOptions(provider.id, input.reasoning, { baseUrl: provider.baseUrl, model: currentModel }).providerOptions,
       abortSignal: abort.signal,
       originalMessages: originals,
-      modelId: input.model,
+      modelId: currentModel,
       providerId: input.providerId,
       startedAt,
       isFailed: () => failed,
       onStreamError: () => { failed = true },
-      errorText: (error) => { streamErrorText = compatibleError(error, provider.apiKey); return streamErrorText },
+      // A provider limit is tagged, so the limits service marks the connection as limited (and the next turn is routed elsewhere).
+      errorText: (error) => {
+        const limit = kit ? parseLimitError(rawProviderErrorText(error), { now: Date.now() }) : null
+        if (limit) limitSeen = true
+        streamErrorText = kit ? withLimitTag(compatibleError(error, provider.apiKey), limit) : compatibleError(error, provider.apiKey)
+        return streamErrorText
+      },
       onFinish: async ({ responseMessage }) => {
         if (!run.isAuthoritative() || getRunRegistry().isFenced() || !isDatabaseOpen()) return
         turn.requireScope()
@@ -232,6 +306,39 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
     }
     reader = open(turnWrap ? withTurnContext(history, turnWrap.before, turnWrap.after) : history, originalMessages)
     await pump()
+    // Opt-in: the model hit a usage limit and the owner named another model of this connection to go on with.
+    let fallback = kit && failed && limitSeen && !abort.signal.aborted ? pickFallback(provider.id, currentModel) : null
+    if (fallback) {
+      // The other model is probed and planned like the first: its way of calling tools, its window, whether the turn is lean for it.
+      const next = await planTurnModel({ provider, model: fallback, kit, signal: abort.signal })
+      if (next.toolMode === "none" && workspaceTurn) fallback = null
+      else {
+        plan = next
+        if (workspaceTurn && next.lean && !lean && !chatOnly) {
+          lean = true
+          trimToolsForLean(tools)
+          system = await buildSystem()
+          reserveTokens = promptReserveTokens(system, tools)
+          historyBudget = historyTokenBudget(contextSize, reserveTokens, { local: propsSize !== null || isLocalBaseUrl(provider.baseUrl), realContext: kit })
+        }
+      }
+    }
+    if (fallback) {
+      currentModel = fallback
+      failed = false
+      limitSeen = false
+      streamErrorText = undefined
+      for (const chunk of quietNoticeChunks(tm("srvMisc.compat.fellBack", { model: fallback }))) send(chunk)
+      // What the first model already wrote is kept; the new one goes on from it.
+      const goOn = { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text: FALLBACK_CONTINUE }] }
+      // A call the first model began and never finished (no result) is dropped from what is replayed.
+      const settled = lastResponse ? { ...lastResponse, parts: (lastResponse.parts ?? []).filter((part: any) => !(typeof part?.type === "string" && (part.type.startsWith("tool-") || part.type === "dynamic-tool") && part.state !== "output-available" && part.state !== "output-error" && part.state !== "output-denied")) } : null
+      const originals = settled?.parts.length ? [...originalMessages, settled, goOn] : originalMessages
+      lastResponse = null
+      reader.releaseLock()
+      reader = open(replay(originals), originals)
+      await pump()
+    }
     // Stop: Gora knows the turn is about to end. A hook that asks the agent to go on gets its reason sent as the next
     // message (a second pass in this run); the hook session caps how many times (the loop guard).
     while (!failed && !abort.signal.aborted && lastResponse) {
@@ -240,6 +347,7 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       const reasonMessage = { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text: stop.block }] }
       const originals = [...originalMessages, lastResponse, reasonMessage]
       lastResponse = null
+      stopRequest.stop = false
       reader.releaseLock()
       reader = open(replay(originals), originals)
       await pump()
@@ -257,11 +365,13 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
     return { status: cancelled ? "cancelled" : "failed", errorText, providerSessionId: null }
   } finally {
     try { reader?.releaseLock() } catch { /* Timed-out cancellation may still own a pending read. */ }
-    await mcp?.close()
+    await plugins?.close()
   }
 }
 
 /** Shutdown: seal admission, then cancel every compatible run (their drains still persist partial output). */
-export function abortAllOpenAICompatibleRuns(): Promise<void> {
-  return abortEngineRuns(isOpenAICompatibleProviderId, { seal: true })
+export async function abortAllOpenAICompatibleRuns(): Promise<void> {
+  await abortEngineRuns(isOpenAICompatibleProviderId, { seal: true })
+  // The MCP servers kept between turns go with the server.
+  await closeMcpPool().catch(() => undefined)
 }

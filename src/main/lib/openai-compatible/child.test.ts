@@ -9,6 +9,8 @@ import { join } from "node:path"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { parseLimitError } from "../../../shared/usage-limits-parse"
 
+// These cases pin the plain loop (agent kit off); the kit has its own: agent-kit/__tests__.
+vi.hoisted(() => { process.env.GORA_API_AGENT_KIT = "0" })
 const fakes = vi.hoisted(() => ({
   requests: [] as any[],
   respond: null as null | ((body: any, index: number) => Response),
@@ -16,6 +18,7 @@ const fakes = vi.hoisted(() => ({
 }))
 vi.mock("./config", () => ({ getOpenAICompatibleProvider: async () => fakes.provider }))
 vi.mock("../engines/acp/codex-docker-mode", () => ({ isPrivateSession: () => false }))
+vi.mock("../agent-kit/profile", async original => ({ ...(await original<typeof import("../agent-kit/profile")>()), resolveCapabilities: async () => null }))
 vi.mock("./runtime", async original => {
   const actual = await original<typeof import("./runtime")>()
   return { ...actual, compatibleLanguageModel: (provider: any, model: string) => actual.compatibleLanguageModel(provider, model, async (_url, init) => {

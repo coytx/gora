@@ -28,7 +28,7 @@ export interface McpToolset {
   close(): Promise<void>
 }
 
-type ConnectFn = (server: GoraMcpServer, env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<Client>
+export type ConnectFn = (server: GoraMcpServer, env: NodeJS.ProcessEnv, signal?: AbortSignal) => Promise<Client>
 
 export const connectServer: ConnectFn = async (server, env, signal) => {
   const client = new Client({ name: "gora", version: "1.0.0" })

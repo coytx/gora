@@ -21,9 +21,20 @@ export interface AgentMessageMetadata {
   resultSubtype?: string
   /** Live only: what the engine is doing while nothing is shown yet (tools / request / thinking). */
   phase?: string
+  /** Live only, with phase `queued`: the requests in front of this one on a local model's single slot. */
+  queuedAhead?: number
   /** The turn was stopped before its answer was complete (runs/interrupted-turn.ts). */
   interrupted?: boolean
+  /** The agent ran out of steps with work left (agent-kit/loop.ts): the row says so and offers «Продолжить». */
+  stepLimit?: { steps: number; max: number }
+  /** The server restarted in the middle of this turn (agent-kit/resume.ts): what was done is kept; the row offers «Продолжить». */
+  resumable?: { reason: string; unfinished?: string[] }
+  /** How many times the turn's context was condensed into a summary (agent-kit/compaction.ts). */
+  compactions?: number
 }
+
+/** The event the «Продолжить» button of a step-limit row raises; the chat of that sub-chat sends the continue message. */
+export const CONTINUE_TURN_EVENT = "gora:continue-turn"
 
 interface AgentMessageUsageProps {
   metadata?: AgentMessageMetadata

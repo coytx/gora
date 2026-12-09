@@ -3,6 +3,7 @@
  * round trip (the renderer answers through `claude.respondToolApproval`).
  */
 import { devServerCapRefusal } from "../../agent-processes/tools"
+import { EXIT_PLAN_MODE_DENIAL, planModeDenial } from "../../permissions/policy"
 import { captureInDecision } from "../../secrets/safety-net"
 import type { UIMessageChunk } from "../../claude/types"
 import { describeChildMessages, takeChildMessages } from "../../subagents/child-mailbox"
@@ -38,20 +39,6 @@ function notifyClosed(...args: Parameters<QuestionHooks["closed"]>): void {
   try { questionHooks?.closed(...args) } catch (error) { console.warn("[approvals] question hook failed:", error instanceof Error ? error.message : error) }
 }
 
-const PLAN_MODE_BLOCKED_TOOLS = new Set(["Bash", "NotebookEdit"])
-/**
- * The Blender MCP writes into the project (scenes, previews, exports, renders) and runs arbitrary Python, so in
- * plan mode only its read-only tools pass: scene_info, list_outputs and render_job (status, list, log).
- */
-const BLENDER_TOOL_PREFIX = "mcp__blender__"
-const PLAN_MODE_BLENDER_READ_TOOLS = new Set(["scene_info", "list_outputs"])
-function blenderBlockedInPlanMode(toolName: string, toolInput: Record<string, unknown>): boolean {
-  if (!toolName.startsWith(BLENDER_TOOL_PREFIX)) return false
-  const tool = toolName.slice(BLENDER_TOOL_PREFIX.length)
-  if (PLAN_MODE_BLENDER_READ_TOOLS.has(tool)) return false
-  if (tool === "render_job") return toolInput.action === "cancel"
-  return true
-}
 /** What a subagent is told when its question reaches nobody. */
 // i18n-ignore: message for the model
 const CHILD_NOBODY_TO_ASK =
@@ -63,14 +50,7 @@ export const childQuestionScope = (runId: string) => `child:${runId}`
 /** The stored result of a question nobody answered in time (the renderer shows it as «время ответа истекло»). */
 const ASK_USER_TIMED_OUT = "Timed out"
 
-/**
- * The answer to ExitPlanMode in plan mode. The owner approves the plan from the plan card, so the call is
- * refused, but calmly: a shouted «DONT IMPLEMENT… FINISH CURRENT MESSAGE» made the model write a second,
- * defensive message after its summary («план готов, но я ничего не запускал») in every plan turn.
- */
-export const EXIT_PLAN_MODE_DENIAL =
-  "The plan is shown to the user in the plan card; they will approve it there. Do not start implementing. " +
-  "End your turn now: do not repeat or restate the plan, and do not add a note that nothing was run."
+export { EXIT_PLAN_MODE_DENIAL }
 
 /** Resolve every pending question (of one sub-chat, or all) as denied. */
 export function clearPendingApprovals(message: string, subChatId?: string): void {
@@ -183,14 +163,9 @@ export function createCanUseTool(context: {
 }) {
   return async (toolName: string, toolInput: Record<string, unknown>, options: { toolUseID: string; signal?: AbortSignal }): Promise<PermissionResult> => {
     if (context.mode === "plan") {
-      if (toolName === "Edit" || toolName === "Write") {
-        const filePath = typeof toolInput.file_path === "string" ? toolInput.file_path : ""
-        if (!/\.md$/i.test(filePath)) return { behavior: "deny", message: 'Only ".md" files can be modified in plan mode.' }
-      } else if (toolName === "ExitPlanMode") {
-        return { behavior: "deny", message: EXIT_PLAN_MODE_DENIAL }
-      } else if (PLAN_MODE_BLOCKED_TOOLS.has(toolName) || blenderBlockedInPlanMode(toolName, toolInput)) {
-        return { behavior: "deny", message: `Tool "${toolName}" blocked in plan mode.` }
-      }
+      // The rules are shared with the API agent (permissions/policy.ts).
+      const denial = planModeDenial(toolName, toolInput)
+      if (denial) return { behavior: "deny", message: denial }
     }
     if (toolName === "Bash") {
       // A project at its dev-server limit gets the reason instead of one more server (agent-processes/tools.ts).

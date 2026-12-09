@@ -4,6 +4,7 @@ import { hasPrimaryModifier } from "../../../lib/utils/platform"
 import { isEngineAnswer, isServiceJobNote } from "../../../../shared/service-jobs"
 import { useContextTokenData } from "../lib/use-context-token-data"
 import { useT, translate } from "../../../lib/i18n"
+import { CONTINUE_TURN_EVENT } from "../ui/agent-message-usage"
 import { startInitialChatTurn } from "../lib/initial-chat-turn"
 import { confirmSend } from "../lib/send-guard"
 import { isChatEscapeTarget } from "../lib/agents-actions"
@@ -977,6 +978,22 @@ export const ChatViewInner = memo(function ChatViewInner({
       parts: [{ type: "text", text: "/compact" }],
     })
   }, [])
+
+  // «Продолжить» under an answer that stopped at the agent's step limit: the next message goes on with the work.
+  useEffect(() => {
+    const onContinue = (event: Event) => {
+      const detail = (event as CustomEvent<{ subChatId?: string; handled?: boolean; resume?: boolean }>).detail
+      // The same sub-chat can be open twice (the side dock next to the main chat): the first view that takes the click sends, the others stand down.
+      if (!detail || detail.subChatId !== subChatId || detail.handled || isStreamingRef.current) return
+      detail.handled = true
+      sendMessageRef.current({
+        role: "user",
+        parts: [{ type: "text", text: translate(detail.resume ? "chatTools.usage.resumePrompt" : "chatTools.usage.stepLimitPrompt") }],
+      })
+    }
+    window.addEventListener(CONTINUE_TURN_EVENT, onContinue)
+    return () => window.removeEventListener(CONTINUE_TURN_EVENT, onContinue)
+  }, [subChatId])
 
   // Handler to stop streaming - memoized to prevent ChatInputArea re-renders
   const handleStop = useCallback(async () => {

@@ -13754,5 +13754,16 @@
   "uiMisc.bugReport.keywords": "bug errore problema arresto feedback segnala",
   "uiMisc.bugReport.sectionTitle": "Bug tracker",
   "uiMisc.bugReport.sectionHint": "Hai trovato un errore? Apri una segnalazione precompilata su GitHub.",
-  "shell.globalSearch.groups.commands": "Comandi"
+  "shell.globalSearch.groups.commands": "Comandi",
+  "chatTools.usage.stepLimit": "Fermato al limite di passaggi ({count})",
+  "chatTools.usage.stepLimitContinue": "Continua",
+  "chatTools.usage.stepLimitPrompt": "Riprendi da dove ti sei fermato e porta a termine il lavoro.",
+  "chatTools.usage.resumable": "Interrotto da un riavvio del server; quanto fatto è conservato",
+  "chatTools.usage.resumePrompt": "Il server si è riavviato mentre lavoravi. Controlla lo stato di ciò che hai fatto (l'ultima chiamata potrebbe non essere terminata) e riprendi da dove ti eri fermato.",
+  "chatTools.usage.compacted": "Contesto condensato ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Agente completo per i modelli API",
+  "settingsGeneral.compatible.agentKit.hint": "I modelli delle connessioni lavorano come agenti: ricerca nel codice, modifica di file, comandi in background, web, assistenti, MCP, compattazione del contesto. Disattiva per tornare al ciclo semplice da 24 passi.",
+  "settingsGeneral.compatible.agentKit.searchOn": "La ricerca web è collegata.",
+  "settingsGeneral.compatible.agentKit.searchOff": "La ricerca web non è configurata (servizio SearXNG facoltativo, vedi deploy/searxng).",
+  "srvMisc.mcp.notStarted": "I server MCP non si sono avviati, i loro strumenti non sono disponibili in questo turno: {servers}"
 }

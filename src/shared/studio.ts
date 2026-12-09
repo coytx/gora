@@ -119,7 +119,7 @@ export type StudioErrorCode = (typeof STUDIO_ERROR_CODES)[number]
 /** `message` is the provider's own text with keys and tokens redacted; the renderer shows a localized line for `code`. */
 export interface StudioError { code: StudioErrorCode; message: string | null }
 
-/** How a model is billed, as far as the provider says. usd is per unit. "free": a local model (usd is 0). */
+/** How a model is billed, as far as the provider says. usd is per unit. "free": a local model or a provider's free tier (usd is 0). */
 export interface StudioPrice {
   unit: "image" | "second" | "megapixel" | "request" | "minute" | "kchars" | "free"
   usd: number

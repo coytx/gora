@@ -13751,5 +13751,16 @@
   "uiMisc.bugReport.keywords": "bug fehler problem absturz feedback melden",
   "uiMisc.bugReport.sectionTitle": "Bugtracker",
   "uiMisc.bugReport.sectionHint": "Fehler gefunden? Öffnen Sie ein vorausgefülltes Ticket auf GitHub.",
-  "shell.globalSearch.groups.commands": "Befehle"
+  "shell.globalSearch.groups.commands": "Befehle",
+  "chatTools.usage.stepLimit": "Beim Schrittlimit gestoppt ({count})",
+  "chatTools.usage.stepLimitContinue": "Fortsetzen",
+  "chatTools.usage.stepLimitPrompt": "Mach dort weiter, wo du aufgehört hast, und bring die Arbeit zu Ende.",
+  "chatTools.usage.resumable": "Durch Serverneustart unterbrochen; das Erledigte bleibt erhalten",
+  "chatTools.usage.resumePrompt": "Der Server wurde neu gestartet, während du gearbeitet hast. Prüfe den Zustand dessen, was du getan hast (der letzte Aufruf ist vielleicht nicht fertig geworden), und mach dort weiter, wo du aufgehört hast.",
+  "chatTools.usage.compacted": "Kontext verdichtet ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Voller Agent für API-Modelle",
+  "settingsGeneral.compatible.agentKit.hint": "Modelle aus Verbindungen arbeiten als Agenten: Codesuche, Dateiänderungen, Hintergrundbefehle, Web, Helfer, MCP, Kontextverdichtung. Ausschalten, um zur einfachen Schleife mit 24 Schritten zurückzukehren.",
+  "settingsGeneral.compatible.agentKit.searchOn": "Websuche ist verbunden.",
+  "settingsGeneral.compatible.agentKit.searchOff": "Websuche ist nicht eingerichtet (optionaler SearXNG-Dienst, siehe deploy/searxng).",
+  "srvMisc.mcp.notStarted": "MCP-Server wurden nicht gestartet, ihre Werkzeuge fehlen in diesem Zug: {servers}"
 }

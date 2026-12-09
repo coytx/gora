@@ -283,6 +283,12 @@ export const chatTools: Messages<typeof source> = {
     interrupted: "{name}: interrupted",
   },
   usage: {
+    stepLimit: "Stopped at the step limit ({count})",
+    stepLimitContinue: "Continue",
+    stepLimitPrompt: "Go on from where you stopped and finish the work.",
+    resumable: "Interrupted by a server restart; what was done is kept",
+    resumePrompt: "The server restarted while you were working. Check the state of what you did (the last call may not have finished) and go on from where you stopped.",
+    compacted: "Context condensed ({count})",
     thousands: "{value}k",
     ms: "{value} ms",
     seconds: "{value} s",

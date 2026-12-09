@@ -13,6 +13,8 @@ import { normalizeAcpMcpStreamChunk } from "../../../shared/acp-mcp-tool-normali
 import { parseLimitError, withLimitTag } from "../../../shared/usage-limits-parse"
 import type { UIMessageChunk } from "../claude/types"
 import { isPrivateSession } from "../engines/acp/codex-docker-mode"
+import { isDocumentChat } from "../life/document-chat"
+import { isHubChat } from "../life/mcp-server"
 import type { ChildTurn } from "../runs/engine"
 import { settleCancelledUiStream } from "../runs/ui-stream"
 import { resolveProjectPathFromWorktree } from "../claude-config"
@@ -20,8 +22,19 @@ import { loadEnabledHooks } from "../gora-plugins/hooks/load"
 import { createHookSession, wrapToolsWithHooks } from "../gora-plugins/hooks/session"
 import { quietNoticeChunks } from "../gora-plugins/hooks/turn"
 import { tm } from "../i18n"
+import { agentKitEnabled } from "../agent-kit/flag"
+import { guardTools, readFilterFor } from "../agent-kit/guard"
+import { kitSystemGuides } from "../agent-kit/prompt"
+import { killShellsOf } from "../agent-kit/background-bash"
+import { childManagedTools, limitToolsToAgent, loadPluginTools, mcpFailureNote, type PluginTools } from "../agent-kit/toolbox"
+import { agentDefinition } from "../subagents/agent-types"
+import { LEAN_MAX_STEPS } from "../agent-kit/profile"
+import { leanSystemPrompt, trimToolsForLean } from "../agent-kit/lean"
+import { planTurnModel, turnLanguageModel } from "../agent-kit/turn-model"
+import { isReasoningLevel, type ReasoningSelection } from "../../../shared/model-config"
 import { getOpenAICompatibleProvider } from "./config"
-import { compatibleError, compatibleLanguageModel, compatibleReasoningOptions } from "./runtime"
+import { isLocalBaseUrl, probeModelContextSize, probeOpenAICompatibleContextSize } from "./context-size"
+import { compatibleError, compatibleReasoningOptions, historyTokenBudget, promptReserveTokens } from "./runtime"
 import { streamCompatibleTurn } from "./stream"
 import { createWorkspaceTools, workspaceAccess, workspaceGuide } from "./workspace-tools"
 import { serviceJobAcpTools, serviceJobGuide } from "../service-jobs/tools"
@@ -39,6 +52,38 @@ function childSystemPrompt(agentName: string | undefined, guide: string, canAsk:
     "Finish with a short report as plain text: what you did, the files you changed, and what is still open or failed. That text is returned to the agent that gave you the task.",
     guide,
   ].filter(Boolean).join("\n\n")
+}
+
+/** The Task's `effort` (a level, or `ultra` / `ultra:<level>`) as a reasoning selection; a value the model does not know is the default. */
+export function childReasoningSelection(effort: string | undefined): ReasoningSelection | null {
+  if (!effort) return null
+  const level = effort.startsWith("ultra:") ? effort.slice(6) : effort
+  return isReasoningLevel(level) ? { level, ultra: false } : null
+}
+
+/**
+ * AskUserQuestion for a child, the name a model trained on Claude Code reaches for: it goes to the project's main agent
+ * (and the owner) exactly like `ask_main`, one question per call.
+ */
+function askUserQuestionTool(turn: ChildTurn) {
+  return aiTool({
+    description: "Ask the project's main agent (who answers, or asks the owner) ONE question that blocks you and where a wrong guess is costly. Only the first question of the list is asked; the answer comes back as the result.",
+    inputSchema: z.object({ questions: z.array(z.object({
+      question: z.string().min(1), header: z.string().max(40).optional(),
+      options: z.array(z.object({ label: z.string().min(1), description: z.string().optional() })).max(8).optional(), multiSelect: z.boolean().optional(),
+    })).min(1).max(4) }),
+    execute: async ({ questions }, callOptions) => {
+      const first = questions[0]!
+      const toolUseId = (callOptions as { toolCallId?: string } | undefined)?.toolCallId ?? crypto.randomUUID()
+      const response = await askOwnerQuestion({
+        subChatId: childQuestionScope(turn.input.runId), toolUseId,
+        questions: [{ question: first.question, header: first.header ?? "Question", options: (first.options ?? []).map((option) => ({ label: option.label, description: option.description ?? "" })), multiSelect: first.multiSelect ?? false }],
+        emit: (chunk) => turn.emit(chunk), source: "api_agent", runId: turn.input.runId, signal: turn.signal,
+      })
+      if (!response.approved) return { answered: false, note: response.expired ? "No answer yet. Choose the safest reversible default, continue with it and say what you assumed." : response.message ?? "No answer." }
+      return { answered: true, answers: (response.updatedInput as { answers?: unknown } | undefined)?.answers ?? null }
+    },
+  })
 }
 
 /** `ask_main`: the child's question, answered by the project's main agent (or the owner); no time cap on the tool. */
@@ -82,17 +127,51 @@ export function childErrorMessage(error: unknown, apiKey?: string, now = Date.no
 }
 
 export async function runOpenAICompatibleChild(turn: ChildTurn): Promise<void> {
+  const holder: { plugins?: PluginTools } = {}
+  try { await runChild(turn, holder) } finally {
+    // The child leaves nothing behind: its MCP servers close and the background shells it started are stopped.
+    await holder.plugins?.close().catch(() => undefined)
+    killShellsOf(`child:${turn.input.runId}`)
+  }
+}
+
+async function runChild(turn: ChildTurn, holder: { plugins?: PluginTools }): Promise<void> {
   const { input } = turn
   const provider = await getOpenAICompatibleProvider(input.provider)
   const model = input.model || provider.defaultModel || provider.models[0]
   if (!model) throw new Error("The connection has no model selected.") // i18n-ignore: failure reason read by the parent agent
+  // The agent kit (agent-kit/): the guard on every tool, the stricter file tools, repair and the repeat stop.
+  const kit = agentKitEnabled()
   const access = workspaceAccess({
     cwd: input.cwd, mode: input.mode, noProject: false,
-    privateProject: isPrivateSession(input.cwd, input.managedParent?.chatId),
+    privateProject: isPrivateSession(input.cwd, input.managedParent?.chatId), kit,
   })
   if (access === "none") throw new Error(`The working folder ${input.cwd} does not exist on the machine that runs Gora's backend.`) // i18n-ignore: failure reason read by the parent agent
+  // What the model can do decides the way it calls tools and whether the helper is lean (the core tools and a short prompt).
+  const plan = await planTurnModel({ provider, model, kit, signal: turn.signal })
+  const chatOnly = kit && plan.toolMode === "none"
+  const lean = kit && plan.lean && !chatOnly
   // The helper of a service job also gets the project tools its feature registered (and their guide: a chat turn gets it from the engine).
-  const tools: Record<string, any> = { ...createWorkspaceTools({ cwd: input.cwd, access }), ...serviceJobAcpTools(input.managedParent) }
+  const shellOwner = `child:${input.runId}`
+  const tools: Record<string, any> = {
+    ...createWorkspaceTools({ cwd: input.cwd, access, kit, shellOwner, shellRoot: input.managedParent?.chatId ?? input.runId, privateProject: isPrivateSession(input.cwd, input.managedParent?.chatId), readFilter: kit ? readFilterFor({ chatId: input.managedParent?.chatId ?? input.runId, cwd: input.cwd }) : undefined }),
+    // With the kit the managed tools below bring the service-job tools too.
+    ...(kit ? {} : serviceJobAcpTools(input.managedParent)),
+  }
+  // The same parts as the main agent's (agent-kit/toolbox.ts): skills, MCP servers (built-ins too), Gora's managed tools; no nested Task.
+  let plugins: PluginTools | undefined
+  if (kit && !lean && !chatOnly) {
+    plugins = await loadPluginTools({ access, cwd: input.cwd, signal: turn.signal, kit, sessionName: input.runId, hubTools: !(input.managedParent && (isHubChat(input.managedParent.chatId) || isDocumentChat(input.managedParent.chatId))) })
+    holder.plugins = plugins
+    Object.assign(tools, plugins.tools)
+    if (plugins.failedServers.length) for (const chunk of quietNoticeChunks(tm("srvMisc.mcp.notStarted", { servers: plugins.failedServers.join(", ") }))) turn.emit(chunk as UIMessageChunk)
+    if (input.managedParent) Object.assign(tools, childManagedTools({ parent: input.managedParent, provider: input.provider, model, cwd: input.cwd, mode: input.mode, signal: turn.signal }))
+  }
+  // The agent type's own limits (tools, disallowedTools, readonly) apply to everything the child has, MCP and managed tools too.
+  if (kit && input.agentName) {
+    const definition = await agentDefinition(input.agentName, input.cwd).catch(() => null)
+    if (definition) limitToolsToAgent(tools, definition)
+  }
   // The child's own plugin hooks: PreToolUse and PostToolUse on all its tools, SubagentStop when it ends (never Stop: it is not the main agent).
   const hooks = createHookSession({
     engine: "openai-compatible", sessionId: input.runId, cwd: input.cwd, projectDir: resolveProjectPathFromWorktree(input.cwd) || input.cwd,
@@ -100,7 +179,12 @@ export async function runOpenAICompatibleChild(turn: ChildTurn): Promise<void> {
     report: (notice) => { for (const chunk of quietNoticeChunks(tm("srvMisc.hooks.notice", { text: notice }))) turn.emit(chunk as UIMessageChunk) },
   })
   // A child of a project task can ask the project's main agent (the QuestionBroker routes it by the root task).
-  if (input.managedParent && !input.managedParent.serviceJob) tools.ask_main = askMainTool(turn)
+  if (input.managedParent && !input.managedParent.serviceJob) { tools.ask_main = askMainTool(turn); if (kit) tools.AskUserQuestion = askUserQuestionTool(turn) }
+  // A lean helper keeps the core tools; one on a model that cannot call tools gets none and reports what it can say without them.
+  if (chatOnly) for (const name of Object.keys(tools)) delete tools[name]
+  else if (lean) trimToolsForLean(tools)
+  // The same guard as the main agent's: plan-mode rules, secrets and private projects, the dev-server cap, redaction.
+  if (kit) guardTools(tools, { mode: input.mode, chatId: input.managedParent?.chatId ?? input.runId, subChatId: input.managedParent?.subChatId ?? "", cwd: input.cwd })
   wrapToolsWithHooks(tools, hooks)
   for (const tool of Object.values(tools)) {
     const execute = tool.execute
@@ -118,13 +202,22 @@ export async function runOpenAICompatibleChild(turn: ChildTurn): Promise<void> {
   let lastError: unknown
   let streamError: string | undefined
   let lastText = ""
-  const system = childSystemPrompt(input.agentName, [workspaceGuide(access, input.cwd), await serviceJobGuide(input.managedParent, input.cwd)].filter(Boolean).join("\n\n"), Boolean(tools.ask_main))
+  const kitGuide = kit && !lean && !chatOnly ? await kitSystemGuides({ cwd: input.cwd, workspaceTurn: true }) : ""
+  const system = lean ? `${childSystemPrompt(input.agentName, "", Boolean(tools.ask_main))}\n\n${leanSystemPrompt({ access, cwd: input.cwd, plan: input.mode === "plan" && access === "plan", delegates: false })}` : childSystemPrompt(input.agentName, [workspaceGuide(access, input.cwd, { child: true }), plugins?.guide, mcpFailureNote(plugins?.failedServers ?? []), kitGuide, await serviceJobGuide(input.managedParent, input.cwd)].filter(Boolean).join("\n\n"), Boolean(tools.ask_main))
+  // The window the child's long job must fit: the server's own size, else what a turn of this endpoint may replay.
+  const contextSize = kit ? (await probeOpenAICompatibleContextSize(provider).catch(() => null)) ?? (!isLocalBaseUrl(provider.baseUrl) ? await probeModelContextSize(provider, model).catch(() => null) : null) : null
+  const reserveTokens = kit ? promptReserveTokens(system, tools) : 0
+  const historyBudget = kit ? historyTokenBudget(contextSize, reserveTokens, { local: isLocalBaseUrl(provider.baseUrl), realContext: true }) : 0
   const open = (messages: any[]) => streamCompatibleTurn({
-    model: compatibleLanguageModel(provider, model),
+    model: turnLanguageModel(provider, model, plan, kit, {
+      onQueued: (ahead) => turn.emit({ type: "message-metadata", messageMetadata: { phase: "queued", queuedAhead: ahead } } as unknown as UIMessageChunk),
+      onDequeued: () => turn.emit({ type: "message-metadata", messageMetadata: { phase: "request" } } as unknown as UIMessageChunk),
+    }),
     system,
     messages,
     tools,
-    providerOptions: compatibleReasoningOptions(provider.id, null).providerOptions,
+    // The Task's effort: where the endpoint takes a level it goes into the request.
+    providerOptions: compatibleReasoningOptions(provider.id, childReasoningSelection(input.effort), { baseUrl: provider.baseUrl, model }).providerOptions,
     abortSignal: turn.signal,
     originalMessages: [],
     modelId: model,
@@ -137,6 +230,7 @@ export async function runOpenAICompatibleChild(turn: ChildTurn): Promise<void> {
       lastText = (Array.isArray(responseMessage?.parts) ? responseMessage.parts : []).filter((part: any) => part?.type === "text").map((part: any) => part.text).join("")
     },
     maxSteps: CHILD_MAX_STEPS,
+    kit: kit ? { maxSteps: lean ? Math.min(CHILD_MAX_STEPS, LEAN_MAX_STEPS) : CHILD_MAX_STEPS, compaction: { windowTokens: contextSize ? (plan.local ? Math.min(contextSize, historyBudget + reserveTokens + 4_096) : contextSize) : historyBudget + reserveTokens + 4_096, reserveTokens } } : undefined,
   })
   const pump = async (reader: ReturnType<typeof open>) => {
     try {

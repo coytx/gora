@@ -73,6 +73,8 @@ import { AcpAgentModelList, acpProviderRow } from "./acp-agent-model-list"
 import { AcpAgentMark } from "../../../components/ui/provider-brand-mark"
 import type { AcpChatAgent } from "../../../../shared/acp-chat-agents"
 import { useOpenAICompatibleModel } from "../hooks/use-openai-compatible-model"
+import { useAgentBadges } from "../hooks/use-agent-badges"
+import { agentBadgeHint } from "../lib/agent-badge"
 import { openAICompatibleModelIdsAtom, openAICompatibleModelKey } from "../lib/openai-compatible-model"
 import { isOpenAICompatibleProviderId } from "../../../../shared/openai-compatible"
 import { chatProviderStatus, selectableChatProviders, type ChatProviderId } from "../lib/chat-provider"
@@ -400,6 +402,9 @@ export function AgentModelSelector({
   )
   const currentIsLocal = localConnections.some((provider) => provider.id === selectedAgentId)
   const showLocalModels = localConnections.length > 0 && (currentIsLocal || localPick)
+  // The «агент» badge next to each API model: only what was measured (the probe, the live suite).
+  const badgeConnections = useMemo(() => [...new Set([...localConnections.map((connection) => connection.id), ...(isOpenAICompatibleProviderId(selectedAgentId) ? [selectedAgentId] : [])])], [localConnections, selectedAgentId])
+  const agentBadges = useAgentBadges(badgeConnections, allowOpenAICompatible && badgeConnections.length > 0)
   const localModelRows = useMemo(() => {
     const rows = localConnections.flatMap((connection) => {
       const catalogIds = connection.id === selectedAgentId ? (directModel.catalog.data?.models ?? []).map((model) => model.id) : []
@@ -1170,6 +1175,7 @@ export function AgentModelSelector({
                               <OptionRow
                                 label={row.label}
                                 detail={row.detail}
+                                hint={row.modelId ? agentBadgeHint(agentBadges.get(row.connection.id)?.[row.modelId], t) : null}
                                 selected={row.connection.id === selectedAgentId && (!row.modelId || row.modelId === directModel.modelId)}
                               />
                             </CommandItem>
@@ -1185,7 +1191,7 @@ export function AgentModelSelector({
                     <CommandList className="max-h-[280px] overflow-y-auto">
                       <CommandGroup>
                         {(directModel.catalog.data?.models ?? []).filter(model => `${model.name} ${model.id}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())).map(model => <CommandItem key={model.id} value={model.id} disabled={!selectedProviderAvailable} onSelect={() => { directModel.selectModel(model.id); onPickModel?.(selectedAgentId, model.id); handleOpenChange(false) }} className="gap-2">
-                          <OptionRow label={model.name} detail={model.id !== model.name ? model.id : null} selected={model.id === directModel.modelId} />
+                          <OptionRow label={model.name} detail={model.id !== model.name ? model.id : null} hint={agentBadgeHint(agentBadges.get(selectedAgentId)?.[model.id], t)} selected={model.id === directModel.modelId} />
                         </CommandItem>)}
                       </CommandGroup>
                       {!directModel.catalog.isFetching && !directModel.catalog.isError && !(directModel.catalog.data?.models ?? []).length && <p className="px-3 py-4 text-meta text-muted-foreground">{t("chat.modelSelector.addModelIds")}</p>}

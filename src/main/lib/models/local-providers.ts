@@ -7,6 +7,7 @@
  * установлен». Credentials stay here.
  */
 import type { ModelUnavailableCode } from "../../../shared/model-config"
+import { hostedEffortHost, type HostedEffortHost } from "../../../shared/hosted-effort"
 import { discoverOpenAICompatibleModels, probeOpenAICompatibleThinkingToggle } from "../openai-compatible/config"
 import { getProviderCredentialService, type StoredOpenAICompatibleProvider } from "../provider-credentials"
 import { modelReasonText } from "./reasons"
@@ -30,6 +31,8 @@ export type LocalChatProvider = {
   warning?: string
   /** The server's template switches thinking per request (enable_thinking): the composer offers Вкл/Выкл. */
   thinkingToggle?: boolean
+  /** A hosted endpoint whose models take an effort level (OpenRouter, OpenAI): the composer offers Низкий / Средний / Высокий. */
+  effortHost?: HostedEffortHost
 }
 
 export const LOCAL_REASONS = {
@@ -64,7 +67,7 @@ export async function listLocalChatProviders(deps: LocalProviderDeps = {}): Prom
       const models = defaultModel && !ids.includes(defaultModel) ? [defaultModel, ...ids] : ids
       // Saved ids alone do not make a server that did not answer at all usable.
       const reasonCode = found.unreachable ? "server-down" as const : !models.length ? "not-responding" as const : undefined
-      return { id: c.id, name: c.name, defaultModel, models, ok: !reasonCode, ...(reasonCode ? { reason: modelReasonText(reasonCode), reasonCode } : {}), ...(found.warning ? { warning: found.warning } : {}), ...(found.total ? { total: found.total } : {}), ...(toggle ? { thinkingToggle: true } : {}) }
+      return { id: c.id, name: c.name, defaultModel, models, ok: !reasonCode, ...(reasonCode ? { reason: modelReasonText(reasonCode), reasonCode } : {}), ...(found.warning ? { warning: found.warning } : {}), ...(found.total ? { total: found.total } : {}), ...(toggle ? { thinkingToggle: true } : {}), ...(hostedEffortHost(c.baseUrl) ? { effortHost: hostedEffortHost(c.baseUrl)! } : {}) }
     } catch {
       const defaultModel = c.defaultModel || null
       return { id: c.id, name: c.name, defaultModel, models: defaultModel ? [defaultModel] : [], ok: false, reason: LOCAL_REASONS.noModels, reasonCode: "not-responding" }

@@ -19,6 +19,7 @@ import { translateRu } from "./i18n/default-translate"
 import type { Translate } from "./i18n"
 import { isLocalCodingProviderId, localCodingProviderId } from "./local-coding"
 import { isOpenAICompatibleProviderId } from "./openai-compatible"
+import { HOSTED_EFFORT_CAPABILITY } from "./hosted-effort"
 
 export const MODEL_EFFORTS = ["fast", "normal", "deep"] as const
 export type ModelEffort = (typeof MODEL_EFFORTS)[number]
@@ -296,13 +297,13 @@ function levelVariantsOf(base: string, ids: readonly string[]): Partial<Record<R
  * Models of a local connection: ids are opaque (`org/model:q4`, `x/high` is a
  * name, not an effort), so every effort maps to the id itself.
  */
-export function localModels(ids: readonly string[], t: Translate = translateRu, options: { thinkingToggle?: boolean } = {}): ModelCatalogModel[] {
+export function localModels(ids: readonly string[], t: Translate = translateRu, options: { thinkingToggle?: boolean; /** Hosted endpoint that takes an effort level (shared/hosted-effort.ts): which models get Низкий / Средний / Высокий. */ effort?: (id: string) => boolean } = {}): ModelCatalogModel[] {
   return [...new Set(ids.map((id) => id.trim()).filter(Boolean))].map((id) => ({
     id,
     name: id,
     blurb: t("shared.model.localBlurb"),
     variants: { fast: id, normal: id, deep: id },
-    ...(options.thinkingToggle ? { reasoning: LOCAL_THINKING_TOGGLE } : {}),
+    ...(options.thinkingToggle ? { reasoning: LOCAL_THINKING_TOGGLE } : options.effort?.(id) ? { reasoning: HOSTED_EFFORT_CAPABILITY } : {}),
   }))
 }
 

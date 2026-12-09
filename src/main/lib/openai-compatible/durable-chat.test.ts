@@ -15,7 +15,7 @@ const fakes = vi.hoisted(() => ({
   postTurns: [] as any[],
   failWith: null as null | { status: number; message: string },
 }))
-vi.mock("./context-size", () => ({ probeOpenAICompatibleContextSize: async () => null, isLocalBaseUrl: () => false }))
+vi.mock("./context-size", () => ({ probeOpenAICompatibleContextSize: async () => null, probeModelContextSize: async () => null, isLocalBaseUrl: () => false }))
 vi.mock("./config", () => ({ getOpenAICompatibleProvider: async (id: string) => {
   await fakes.providerHook?.()
   if (!fakes.available) throw new Error("Provider disabled")

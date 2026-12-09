@@ -14173,5 +14173,16 @@
   "uiMisc.bugReport.keywords": "bug błąd problem awaria opinia zgłoś",
   "uiMisc.bugReport.sectionTitle": "Zgłaszanie błędów",
   "uiMisc.bugReport.sectionHint": "Znalazłeś błąd? Otwórz wypełnione zgłoszenie na GitHubie.",
-  "shell.globalSearch.groups.commands": "Polecenia"
+  "shell.globalSearch.groups.commands": "Polecenia",
+  "chatTools.usage.stepLimit": "Zatrzymano na limicie kroków ({count})",
+  "chatTools.usage.stepLimitContinue": "Kontynuuj",
+  "chatTools.usage.stepLimitPrompt": "Kontynuuj od miejsca, w którym przerwałeś, i dokończ pracę.",
+  "chatTools.usage.resumable": "Przerwano przez restart serwera; to, co zrobiono, zostało zachowane",
+  "chatTools.usage.resumePrompt": "Serwer został zrestartowany, gdy pracowałeś. Sprawdź stan tego, co zrobiłeś (ostatnie wywołanie mogło się nie zakończyć) i kontynuuj od miejsca, w którym przerwałeś.",
+  "chatTools.usage.compacted": "Kontekst skompresowany ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Pełny agent dla modeli API",
+  "settingsGeneral.compatible.agentKit.hint": "Modele z połączeń pracują jako agenci: wyszukiwanie w kodzie, edycja plików, polecenia w tle, sieć, pomocnicy, MCP, kompaktowanie kontekstu. Wyłącz, aby wrócić do prostej pętli na 24 kroki.",
+  "settingsGeneral.compatible.agentKit.searchOn": "Wyszukiwanie w sieci jest połączone.",
+  "settingsGeneral.compatible.agentKit.searchOff": "Wyszukiwanie w sieci nie jest skonfigurowane (opcjonalna usługa SearXNG, zob. deploy/searxng).",
+  "srvMisc.mcp.notStarted": "Serwery MCP nie uruchomiły się, ich narzędzia są niedostępne w tej turze: {servers}"
 }

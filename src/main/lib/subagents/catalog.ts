@@ -1,3 +1,4 @@
+import { probedToolCalls } from "../agent-kit/profile"
 import { isOpenRouterBaseUrl } from "../../../shared/openrouter"
 import { isCustomAcpProviderId } from "../../../shared/custom-acp"
 import { isLocalCodingProviderId, localCodingProviderId } from "../../../shared/local-coding"
@@ -401,7 +402,9 @@ export async function getSubagentCatalog(input: SubagentCatalogInput = {}): Prom
     usedPercent: id => headroom.get(id)?.usedPercent ?? null,
     toolCalls: providerId => {
       const records = localRecords.filter(record => record.providerId === providerId)
-      return records.length ? new Map(records.map(record => [record.alias, record.toolCalls])) : null
+      if (records.length) return new Map(records.map(record => [record.alias, record.toolCalls]))
+      // An API connection: what the capability probe found (a model that neither calls tools nor writes calls Gora can read is «only chat»).
+      return providerId.startsWith("openai:") ? probedToolCalls(providerId) : null
     },
     availability: getProviderAvailability,
     // Stored agents only: local connections come from localAgents with their live models.

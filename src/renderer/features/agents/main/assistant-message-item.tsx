@@ -28,6 +28,7 @@ import { ToolRow } from "../ui/agent-tool-row"
 import { findAnswerStartIndex, findStreamingFoldIndex } from "./message-collapse"
 import {
   AgentMessageUsage,
+  CONTINUE_TURN_EVENT,
   type AgentMessageMetadata,
 } from "../ui/agent-message-usage"
 import { AgentPlanTool } from "../ui/agent-plan-tool"
@@ -970,7 +971,14 @@ function AssistantTurnItem({
             title={AgentToolRegistry["tool-planning"].title({})}
             waitKey={subChatId}
             phase={msgMetadata?.phase}
+            queuedAhead={msgMetadata?.queuedAhead}
           />
+        )}
+        {/* A later step of the turn waits for the local model's only slot: the answer so far stays, the line says why it pauses. */}
+        {!shouldShowPlanning && isStreaming && isLastMessage && msgMetadata?.phase === "queued" && (
+          <div data-queued="" className="px-2 mt-1 text-meta text-muted-foreground">
+            {msgMetadata.queuedAhead && msgMetadata.queuedAhead > 1 ? t("chat.group.phase.queuedAhead", { count: msgMetadata.queuedAhead }) : t("chat.group.phase.queued")}
+          </div>
         )}
 
       </div>
@@ -981,6 +989,41 @@ function AssistantTurnItem({
       {msgMetadata?.interrupted && (!isStreaming || !isLastMessage) && (
         <div className="px-2 mt-1 text-meta text-muted-foreground">{t("chatTools.usage.interrupted")}</div>
       )}
+
+      {/* The agent ran out of steps with work left: say so, and let the owner send it on. */}
+      {msgMetadata?.stepLimit && !isStreaming && (
+        <div data-step-limit="" className="px-2 mt-1 flex items-center gap-2 text-meta text-muted-foreground">
+          <span>{t("chatTools.usage.stepLimit", { count: msgMetadata.stepLimit.steps })}</span>
+          {isLastMessage && (
+            <button
+              type="button"
+              className="rounded-md border border-border px-2 py-0.5 text-foreground transition-colors duration-150 ease-out hover:bg-accent"
+              onClick={() => window.dispatchEvent(new CustomEvent(CONTINUE_TURN_EVENT, { detail: { subChatId } }))}
+            >
+              {t("chatTools.usage.stepLimitContinue")}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* The server restarted in the middle of the turn: what it did is kept, the owner sends it on. */}
+      {msgMetadata?.resumable && !isStreaming && (
+        <div data-resumable="" className="px-2 mt-1 flex items-center gap-2 text-meta text-muted-foreground">
+          <span>{t("chatTools.usage.resumable")}</span>
+          {isLastMessage && (
+            <button
+              type="button"
+              className="rounded-md border border-border px-2 py-0.5 text-foreground transition-colors duration-150 ease-out hover:bg-accent"
+              onClick={() => window.dispatchEvent(new CustomEvent(CONTINUE_TURN_EVENT, { detail: { subChatId, resume: true } }))}
+            >
+              {t("chatTools.usage.stepLimitContinue")}
+            </button>
+          )}
+        </div>
+      )}
+      {msgMetadata?.compactions && !isStreaming ? (
+        <div data-compacted="" className="px-2 mt-1 text-meta text-muted-foreground">{t("chatTools.usage.compacted", { count: msgMetadata.compactions })}</div>
+      ) : null}
 
       {hasTextContent && (!isStreaming || !isLastMessage) && (
         <div data-message-actions="" className="flex items-center gap-1 h-7 mt-1 pl-0.5 pr-2 opacity-0 transition-opacity duration-150 group-hover/message:opacity-100 focus-within:opacity-100 has-[[data-state=open]]:opacity-100">

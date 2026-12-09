@@ -14173,5 +14173,16 @@
   "uiMisc.bugReport.keywords": "баг помилка проблема збій відгук bug error report",
   "uiMisc.bugReport.sectionTitle": "Баг-трекер",
   "uiMisc.bugReport.sectionHint": "Знайшли помилку? Відкрийте готове звернення на GitHub.",
-  "shell.globalSearch.groups.commands": "Команди"
+  "shell.globalSearch.groups.commands": "Команди",
+  "chatTools.usage.stepLimit": "Зупинено на ліміті кроків ({count})",
+  "chatTools.usage.stepLimitContinue": "Продовжити",
+  "chatTools.usage.stepLimitPrompt": "Продовжуй з того місця, де зупинився, і доведи роботу до кінця.",
+  "chatTools.usage.resumable": "Перервано перезапуском сервера; зроблене збережено",
+  "chatTools.usage.resumePrompt": "Сервер перезапустився, поки ти працював. Перевір стан того, що робив (останній виклик міг не завершитися), і продовжуй з того місця, де зупинився.",
+  "chatTools.usage.compacted": "Контекст стиснуто ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Повний агент для API-моделей",
+  "settingsGeneral.compatible.agentKit.hint": "Моделі з підключень працюють як агенти: пошук по коду, правка файлів, фонові команди, веб, помічники, MCP, стиснення контексту. Вимкніть, щоб повернути простий цикл на 24 кроки.",
+  "settingsGeneral.compatible.agentKit.searchOn": "Вебпошук підключено.",
+  "settingsGeneral.compatible.agentKit.searchOff": "Вебпошук не налаштовано (необов'язкова служба SearXNG, див. deploy/searxng).",
+  "srvMisc.mcp.notStarted": "MCP-сервери не запустилися, їхніх інструментів у цьому ході немає: {servers}"
 }

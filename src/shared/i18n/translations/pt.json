@@ -13750,5 +13750,16 @@
   "uiMisc.bugReport.keywords": "bug erro problema falha comentários comunicar",
   "uiMisc.bugReport.sectionTitle": "Registo de erros",
   "uiMisc.bugReport.sectionHint": "Encontrou um erro? Abra um pedido pré-preenchido no GitHub.",
-  "shell.globalSearch.groups.commands": "Comandos"
+  "shell.globalSearch.groups.commands": "Comandos",
+  "chatTools.usage.stepLimit": "Parado no limite de passos ({count})",
+  "chatTools.usage.stepLimitContinue": "Continuar",
+  "chatTools.usage.stepLimitPrompt": "Continua de onde paraste e conclui o trabalho.",
+  "chatTools.usage.resumable": "Interrompido por uma reinicialização do servidor; o que foi feito foi guardado",
+  "chatTools.usage.resumePrompt": "O servidor reiniciou enquanto você trabalhava. Verifique o estado do que fez (a última chamada pode não ter terminado) e continue de onde parou.",
+  "chatTools.usage.compacted": "Contexto condensado ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Agente completo para modelos de API",
+  "settingsGeneral.compatible.agentKit.hint": "Os modelos das conexões trabalham como agentes: busca no código, edição de arquivos, comandos em segundo plano, web, auxiliares, MCP, compactação de contexto. Desative para voltar ao ciclo simples de 24 passos.",
+  "settingsGeneral.compatible.agentKit.searchOn": "A pesquisa na web está ligada.",
+  "settingsGeneral.compatible.agentKit.searchOff": "A pesquisa na web não está configurada (serviço SearXNG opcional, veja deploy/searxng).",
+  "srvMisc.mcp.notStarted": "Os servidores MCP não iniciaram, as suas ferramentas não estão disponíveis neste turno: {servers}"
 }

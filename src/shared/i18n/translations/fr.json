@@ -13955,5 +13955,16 @@
   "uiMisc.bugReport.keywords": "bug erreur problème plantage retour signaler",
   "uiMisc.bugReport.sectionTitle": "Suivi des bugs",
   "uiMisc.bugReport.sectionHint": "Un bug ? Ouvrez un ticket prérempli sur GitHub.",
-  "shell.globalSearch.groups.commands": "Commandes"
+  "shell.globalSearch.groups.commands": "Commandes",
+  "chatTools.usage.stepLimit": "Arrêté à la limite d’étapes ({count})",
+  "chatTools.usage.stepLimitContinue": "Continuer",
+  "chatTools.usage.stepLimitPrompt": "Reprends là où tu t’es arrêté et termine le travail.",
+  "chatTools.usage.resumable": "Interrompu par un redémarrage du serveur ; ce qui a été fait est conservé",
+  "chatTools.usage.resumePrompt": "Le serveur a redémarré pendant que tu travaillais. Vérifie l'état de ce que tu as fait (le dernier appel n'a peut-être pas abouti) et reprends là où tu t'es arrêté.",
+  "chatTools.usage.compacted": "Contexte condensé ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Agent complet pour les modèles d'API",
+  "settingsGeneral.compatible.agentKit.hint": "Les modèles des connexions travaillent comme des agents : recherche de code, modification de fichiers, commandes en arrière-plan, web, assistants, MCP, compactage du contexte. Désactivez pour revenir à la boucle simple de 24 étapes.",
+  "settingsGeneral.compatible.agentKit.searchOn": "La recherche web est connectée.",
+  "settingsGeneral.compatible.agentKit.searchOff": "La recherche web n'est pas configurée (service SearXNG facultatif, voir deploy/searxng).",
+  "srvMisc.mcp.notStarted": "Les serveurs MCP n'ont pas démarré, leurs outils ne sont pas disponibles pour ce tour : {servers}"
 }

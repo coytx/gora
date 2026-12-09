@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it } from "vitest"
 import type { MediaRunner } from "../../../media-process/ffmpeg"
 import { StudioFailure } from "../../errors"
 import { convertSpeech, speechConvertArgs } from "../../speech-transcode"
-import { createOpenRouterAdapter, mapOpenRouterAudioModel } from "../openrouter"
+import { createOpenRouterAdapter, mapOpenRouterAudioModel, mergeSpeechLists, siblingIds } from "../openrouter"
 import { chooseWire, parseSpeechRefusal, pcmFormatOf, planSpeech, wireOfBytes } from "../openrouter-speech"
 import { KEY, mockFetch } from "./fetch-mock"
 import { inputs, NEVER_ABORTED, req } from "./request-fixtures"
@@ -188,6 +188,61 @@ describe("OpenRouter speech: self-healing", () => {
     const models = await createOpenRouterAdapter({ fetch }).listModels(KEY, "audio")
     expect(calls.map((call) => call.url)).toEqual(["https://openrouter.ai/api/v1/audio/speech/models", "https://openrouter.ai/api/v1/models?output_modalities=speech"])
     expect(models[0]).toMatchObject({ id: "hexgrad/kokoro-82m", voiceDefault: "af_heart" })
+  })
+})
+
+/** The `:free` variants as `GET /models?output_modalities=speech` lists them (read live 2026-12-09): no parameter block, zero prices. */
+const plainFree = (id: string, voices: string[] | null) => ({ id, name: id, pricing: { prompt: "0", completion: "0" }, supported_parameters: [], supported_voices: voices, architecture: { output_modalities: ["speech"] } })
+const FREE_PLAIN = [
+  plainFree("fish-audio/s3-pro:free", null),
+  plainFree("fish-audio/s2.1-pro-free:free", null),
+  plainFree("heygen/heygen-voice-1-turbo:free", ["nadine", "tabitha", "bram", "gareth"]),
+  plainFree("fish-audio/s2-pro", null),
+]
+const FREE_RICH = [
+  entry("fish-audio/s2.1-pro", { voice: { type: "unknown" }, response_format: { type: "enum", values: ["mp3", "pcm"] }, speed: { type: "range", min: 0.5, max: 2 }, instructions: { type: "unknown" } }),
+  entry("fish-audio/s2-pro", { voice: { type: "unknown" }, response_format: { type: "enum", values: ["mp3", "pcm"] } }),
+  entry("heygen/heygen-voice-1-turbo", { voice: { type: "enum", values: ["nadine", "tabitha", "bram", "gareth"] }, response_format: { type: "enum", values: ["pcm"] } }),
+]
+
+describe("OpenRouter speech: the :free variants", () => {
+  it("names the model a variant copies", () => {
+    expect(siblingIds("fish-audio/s2.1-pro-free:free")).toEqual(["fish-audio/s2.1-pro-free", "fish-audio/s2.1-pro"])
+    expect(siblingIds("heygen/heygen-voice-1-turbo:free")).toEqual(["heygen/heygen-voice-1-turbo"])
+    expect(siblingIds("fish-audio/s1")).toEqual([])
+  })
+
+  it("merges the plain listing into the rich one: only the missing ids are added, with the sibling's parameters", () => {
+    const merged = mergeSpeechLists(FREE_RICH, FREE_PLAIN)
+    expect(merged.map((raw) => raw.id)).toEqual(["fish-audio/s2.1-pro", "fish-audio/s2-pro", "heygen/heygen-voice-1-turbo", "fish-audio/s3-pro:free", "fish-audio/s2.1-pro-free:free", "heygen/heygen-voice-1-turbo:free"])
+    expect(merged[1]).toBe(FREE_RICH[1])
+    const heygen = mapOpenRouterAudioModel(merged[5], "audio")!
+    expect(heygen).toMatchObject({ id: "heygen/heygen-voice-1-turbo:free", nativeFormats: ["pcm"], voiceDefault: "nadine", price: { unit: "free", usd: 0 } })
+    expect(heygen.voices.map((voice) => voice.id)).toContain("gareth")
+    expect(mapOpenRouterAudioModel(merged[4], "audio")).toMatchObject({ nativeFormats: ["mp3", "pcm"], instructions: true, speed: { min: 0.5, max: 2 }, price: { unit: "free", usd: 0 } })
+    // No sibling at all (s3-pro): the table of defaults for the vendor decides, and the model is still there.
+    expect(mapOpenRouterAudioModel(merged[3], "audio")).toMatchObject({ id: "fish-audio/s3-pro:free", voices: [], nativeFormats: ["mp3", "pcm"], price: { unit: "free", usd: 0 } })
+  })
+
+  it("lists them from the adapter, with both listings read", async () => {
+    const { fetch, calls } = mockFetch((call) => ({ json: { data: call.url.includes("/audio/speech/models") ? FREE_RICH : FREE_PLAIN } }))
+    const models = await createOpenRouterAdapter({ fetch }).listModels(KEY, "audio")
+    expect(calls.map((call) => call.url)).toEqual(["https://openrouter.ai/api/v1/audio/speech/models", "https://openrouter.ai/api/v1/models?output_modalities=speech"])
+    expect(models.map((item) => item.id)).toEqual(expect.arrayContaining(["fish-audio/s3-pro:free", "fish-audio/s2.1-pro-free:free", "heygen/heygen-voice-1-turbo:free"]))
+    expect(models.filter((item) => item.id === "fish-audio/s2-pro")).toHaveLength(1)
+  })
+
+  it("still lists the rich catalog when the plain listing fails", async () => {
+    const { fetch } = mockFetch((call) => (call.url.includes("/audio/speech/models") ? { json: { data: FREE_RICH } } : { status: 500, json: { error: { message: "down" } } }))
+    expect((await createOpenRouterAdapter({ fetch }).listModels(KEY, "audio")).map((item) => item.id)).toEqual(FREE_RICH.map((raw) => raw.id))
+  })
+
+  it("speaks with a free model: its own id and the voice asked for in the body, mp3 bytes kept as mp3", async () => {
+    const merged = mergeSpeechLists(FREE_RICH, FREE_PLAIN)
+    const fish = mapOpenRouterAudioModel(merged[4], "audio")!
+    expect(planSpeech(fish, speak()).body).toEqual({ model: "fish-audio/s2.1-pro-free:free", input: "Привет", response_format: "mp3" })
+    const heygen = mapOpenRouterAudioModel(merged[5], "audio")!
+    expect(planSpeech(heygen, speak({ voice: "gareth" })).body).toEqual({ model: "heygen/heygen-voice-1-turbo:free", input: "Привет", response_format: "pcm", voice: "gareth" })
   })
 })
 

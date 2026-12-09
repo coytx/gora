@@ -61,6 +61,24 @@ function ClaudeCodeToggle({ provider, anthropicBaseUrl }: { provider: PublicOpen
   </section>
 }
 
+/** Opt-in: the model a turn goes on with when its own model hits a usage limit (agent-kit/fallback.ts). Saved at once. */
+function FallbackModelSection({ provider }: { provider: PublicOpenAICompatibleProvider }) {
+  const t = useT()
+  const state = trpc.openaiCompatible.fallbackModel.useQuery({ id: provider.id }, { staleTime: 30_000 })
+  const set = trpc.openaiCompatible.setFallbackModel.useMutation({ onSuccess: () => void state.refetch() })
+  const current = state.data?.model ?? null
+  const options = [...new Set([...(current ? [current] : []), ...provider.models])]
+  return <section className="space-y-1 rounded-lg border border-hairline p-3">
+    <label className="block space-y-1 text-meta"><span className="text-caption font-medium">{t("providersPage.drawer.fallbackModel")}</span>
+      <Select value={current ? `model:${current}` : "none"} disabled={state.isLoading || set.isPending} onValueChange={value => set.mutate({ id: provider.id, model: value === "none" ? null : value.slice(6) }, { onError: reason => toast.error(reason instanceof Error ? reason.message : t("settingsGeneral.compatible.errors.requestFailed")) })}>
+        <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="none">{t("providersPage.drawer.fallbackModelNone")}</SelectItem>{options.map(id => <SelectItem key={id} value={`model:${id}`}>{id}</SelectItem>)}</SelectContent>
+      </Select>
+    </label>
+    <p className="text-meta text-muted-foreground">{t("providersPage.drawer.fallbackModelHint")}</p>
+  </section>
+}
+
 /** The drawer of an OpenAI-compatible provider: connection, key, which models to offer, default model, on/off, delete. */
 export function CompatibleProviderDrawer({ provider, onClosed }: { provider: PublicOpenAICompatibleProvider; onClosed: () => void }) {
   const t = useT()
@@ -179,6 +197,8 @@ export function CompatibleProviderDrawer({ provider, onClosed }: { provider: Pub
     </fieldset>
 
     {preset?.anthropicBaseUrl && <ClaudeCodeToggle provider={provider} anthropicBaseUrl={preset.anthropicBaseUrl} />}
+
+    {provider.models.length > 1 && <FallbackModelSection provider={provider} />}
 
     <div className="border-t border-hairline pt-3">
       <Button type="button" size="sm" variant="ghost" className="gap-2 text-negative" onClick={() => void destroy()} disabled={remove.isPending}><Trash2 className="size-3.5" />{t("providersPage.drawer.deleteProvider")}</Button>

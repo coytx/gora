@@ -1,0 +1,62 @@
+# SearXNG settings for Gora's WebSearch. Everything not named here is SearXNG's default.
+use_default_settings:
+  engines:
+    # A short list of engines that answer a server's requests and give useful results for coding and general questions.
+    keep_only:
+      - brave
+      - bing
+      - github
+      - stackoverflow
+      - mdn
+      - npm
+      - pypi
+      - arxiv
+
+# These ship switched off in SearXNG; they are the engines that answer a server most reliably.
+engines:
+  - name: brave
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: npm
+    disabled: false
+
+general:
+  debug: false
+  instance_name: "Gora search"
+  enable_metrics: false
+
+search:
+  safe_search: 1
+  autocomplete: ""
+  # JSON is how Gora reads results; html stays so that an operator can look at the instance from inside the network.
+  formats:
+    - html
+    - json
+  default_lang: auto
+
+server:
+  port: 8080
+  bind_address: "0.0.0.0"
+  # SEARXNG_SECRET from the environment replaces this placeholder.
+  secret_key: "replaced-by-SEARXNG_SECRET"
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+ui:
+  static_use_hash: true
+
+outgoing:
+  request_timeout: 5.0
+  max_request_timeout: 10.0
+  pool_connections: 20
+  pool_maxsize: 10
+  enable_http2: true
+
+# No result is fetched or proxied by SearXNG itself beyond the search requests to the engines.
+enabled_plugins:
+  - "Hash plugin"
+  - "Tracker URL remover"
+  - "Open Access DOI rewrite"

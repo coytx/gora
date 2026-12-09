@@ -28,6 +28,15 @@ function envFirstOutputTimeoutMs(): number | undefined {
   return Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
+/**
+ * Connections of the OpenAI-compatible kind that point at a model on this machine or network (noted when the connection is
+ * prepared for a run). Such a model reads its prompt at 25-150 tokens/s on a shared CPU (a live run on the Gora server measured
+ * 25-30 tokens/s under load) and a one-slot server queues requests, so the cloud limit of 5 minutes failed turns that were
+ * only waiting for their prompt to be read: they get the local limit.
+ */
+const localCompatibleProviders = new Set<string>()
+export function noteLocalCompatibleProvider(providerId: string): void { localCompatibleProviders.add(providerId) }
+
 /** What is known of the turn when its watch starts: the size of the prompt Gora sends. */
 export interface FirstOutputHint { promptChars?: number }
 
@@ -64,6 +73,7 @@ export function firstOutputTimeoutFor(provider: string, hint?: FirstOutputHint):
     // A short nudge on a resumed session still makes the model re-read the whole history: never below 5 minutes.
     return Math.min(FIRST_OUTPUT_TIMEOUT_LOCAL_MAX_MS, Math.max(LOCAL_RESUME_FLOOR_MS, scaled))
   }
+  if (localCompatibleProviders.has(provider)) return FIRST_OUTPUT_TIMEOUT_LOCAL_MAX_MS
   if (provider === "opencode" && chars && chars > 0) {
     const scaled = HOSTED_FREE_BASE_MS + Math.ceil((estimateTokens(chars) / HOSTED_FREE_TOKENS_PER_SECOND) * 1000)
     return Math.min(FIRST_OUTPUT_TIMEOUT_HOSTED_MAX_MS, scaled)

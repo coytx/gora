@@ -31,6 +31,11 @@ export const chat = {
     recheckPrompt: "Проверь сайт ещё раз глазами посетителя (телефон и компьютер) по цели: {goal}\n\nЧто осталось, добавь на доску вызовом goal_board (action=set); если не осталось ничего, вызови goal_board с action=all_clear. В чате ответь одной короткой фразой.",
   },
   modelSelector: {
+    badge: {
+      agent: "Агент {percent}%",
+      limited: "Ограниченный агент {percent}%",
+      chatOnly: "Только чат",
+    },
     acp: {
       ownDefault: "Своя модель агента",
       noModels: "Агент пока не назвал свои модели.",
@@ -1003,6 +1008,8 @@ export const chat = {
       tools: "Подключаю инструменты…",
       request: "Жду ответ модели…",
       thinking: "Модель думает…",
+      queued: "Жду очереди: модель занята другой задачей…",
+      queuedAhead: "Жду очереди: впереди {count}, модель занята…",
     },
   },
   tabs: {

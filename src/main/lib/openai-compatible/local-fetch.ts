@@ -8,6 +8,14 @@ import http from "node:http"
 import https from "node:https"
 import { Readable } from "node:stream"
 
+/**
+ * One connection per request. A llama.cpp server closes an idle keep-alive connection after a few seconds; Node's pool reuses it a
+ * moment later, the request dies with ECONNRESET «socket hang up» before any byte (a live run on the Gora server: 4 of 21 tasks, every
+ * retry of the loop hit another dead pooled connection). A fresh connection on a LAN costs nothing next to a prompt read.
+ */
+const httpAgent = new http.Agent({ keepAlive: false })
+const httpsAgent = new https.Agent({ keepAlive: false })
+
 export const localFetch: typeof fetch = (input, init) => new Promise<Response>((resolve, reject) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : (input as Request).url)
   const signal = init?.signal ?? undefined
@@ -21,7 +29,7 @@ export const localFetch: typeof fetch = (input, init) => new Promise<Response>((
   const headerObject: Record<string, string> = {}
   headers.forEach((value, name) => { headerObject[name] = value })
   const transport = url.protocol === "https:" ? https : http
-  const request = transport.request(url, { method: init?.method ?? "GET", headers: headerObject }, (response) => {
+  const request = transport.request(url, { method: init?.method ?? "GET", headers: headerObject, agent: url.protocol === "https:" ? httpsAgent : httpAgent }, (response) => {
     if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400 && init?.redirect === "error") {
       response.resume()
       reject(new TypeError("A local model answered with a redirect"))

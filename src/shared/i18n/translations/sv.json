@@ -13751,5 +13751,16 @@
   "uiMisc.bugReport.keywords": "bug fel problem krasch feedback rapportera",
   "uiMisc.bugReport.sectionTitle": "Felspårning",
   "uiMisc.bugReport.sectionHint": "Hittat ett fel? Öppna ett förifyllt ärende på GitHub.",
-  "shell.globalSearch.groups.commands": "Kommandon"
+  "shell.globalSearch.groups.commands": "Kommandon",
+  "chatTools.usage.stepLimit": "Stoppad vid stegbegränsningen ({count})",
+  "chatTools.usage.stepLimitContinue": "Fortsätt",
+  "chatTools.usage.stepLimitPrompt": "Fortsätt där du slutade och slutför arbetet.",
+  "chatTools.usage.resumable": "Avbrutet av en omstart av servern; det som gjorts är sparat",
+  "chatTools.usage.resumePrompt": "Servern startades om medan du arbetade. Kontrollera läget för det du gjorde (det senaste anropet kan ha avbrutits) och fortsätt där du slutade.",
+  "chatTools.usage.compacted": "Kontext komprimerad ({count})",
+  "settingsGeneral.compatible.agentKit.title": "Full agent för API-modeller",
+  "settingsGeneral.compatible.agentKit.hint": "Modeller från anslutningar arbetar som agenter: kodsökning, filändringar, bakgrundskommandon, webb, hjälpare, MCP, kontextkomprimering. Stäng av för att gå tillbaka till den enkla slingan på 24 steg.",
+  "settingsGeneral.compatible.agentKit.searchOn": "Webbsökning är ansluten.",
+  "settingsGeneral.compatible.agentKit.searchOff": "Webbsökning är inte konfigurerad (valfri SearXNG-tjänst, se deploy/searxng).",
+  "srvMisc.mcp.notStarted": "MCP-servrar startade inte, deras verktyg finns inte denna tur: {servers}"
 }

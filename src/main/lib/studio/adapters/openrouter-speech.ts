@@ -77,6 +77,15 @@ function speechParameters(raw: Json): Json | null {
   return null
 }
 
+/** A `:free` variant, or an entry whose listed prices are all zero, costs nothing. */
+function isFreeEntry(id: string, pricing: unknown): boolean {
+  if (id.endsWith(":free")) return true
+  if (!isRecord(pricing)) return false
+  const prompt = asNumber(pricing.prompt)
+  const completion = asNumber(pricing.completion)
+  return prompt === 0 && (completion === 0 || completion === null)
+}
+
 /** The speech `StudioModel` of one entry of `/audio/speech/models` (or, with less to go on, of `/models?output_modalities=speech`). */
 export function mapSpeechModel(raw: Json, id: string, label: string, description: string | null): StudioModel {
   const params = speechParameters(raw)
@@ -103,7 +112,7 @@ export function mapSpeechModel(raw: Json, id: string, label: string, description
 
   return withStudioModelDefaults({
     provider: "openrouter", id, kind: "audio", label, description,
-    audioKind: "speech", price: openRouterSpeechPrice(raw.pricing), voices, voiceDefault, nativeFormats,
+    audioKind: "speech", price: isFreeEntry(id, raw.pricing) ? { unit: "free", usd: 0 } : openRouterSpeechPrice(raw.pricing), voices, voiceDefault, nativeFormats,
     textMax: table.textMax ?? DEFAULT_TEXT_MAX, speed, instructions, formats: ["mp3", "wav"],
   })
 }

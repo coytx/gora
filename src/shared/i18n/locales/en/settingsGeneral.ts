@@ -111,6 +111,12 @@ export const settingsGeneral: Messages<typeof source> = {
     localServer: "Address of your own speech server",
   },
   compatible: {
+    agentKit: {
+      title: "Full agent for API models",
+      hint: "Models from connections work as agents: code search, file edits, background commands, web, helpers, MCP, context compaction. Turn off to return to the plain 24-step loop.",
+      searchOn: "Web search is connected.",
+      searchOff: "Web search is not set up (an optional SearXNG service, see deploy/searxng).",
+    },
     errors: {
       nameRequired: "Enter a provider name.",
       urlInvalid: "Enter a valid HTTP or HTTPS URL.",
