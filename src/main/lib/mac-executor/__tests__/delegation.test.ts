@@ -329,7 +329,7 @@ describe("local delegation verification (T11)", () => {
       const serialized = JSON.stringify(records)
       for (const secret of ["with space", input.signature, input.nonce, "/workspace"]) expect(serialized).not.toContain(secret)
     } finally {
-      await rm(directory, { recursive: true, force: true })
+      await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
 

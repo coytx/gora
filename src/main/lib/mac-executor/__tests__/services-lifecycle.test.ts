@@ -27,7 +27,7 @@ describe("Mac executor: managed services and the locked screen", () => {
   afterEach(async () => {
     vi.unstubAllGlobals()
     for (const executor of executors.splice(0)) await executor.shutdown()
-    for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true })
+    for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   const calls = { decrypt: 0, connection: 0 }
   const secrets: SecretStore = {

@@ -19,10 +19,10 @@ describe("bounded official bottle inspection", () => {
       expect(await inspectBottleArchive(path, "sample", new AbortController().signal)).toEqual({ containsAgentControl: false })
       await writeFile(path, gzipSync(Buffer.concat([entry("sample/1.0/agent.sh", "gora executor relay"), Buffer.alloc(1024)])))
       expect(await inspectBottleArchive(path, "sample", new AbortController().signal)).toEqual({ containsAgentControl: true })
-    } finally { await rm(dir, { recursive: true, force: true }) }
+    } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
   })
   it.each([entry("../escape", "x"), entry("sample/1.0/bin/link", "", "2", "../../../../outside")])("rejects escaping paths and links", async bytes => {
     const dir = await mkdtemp(join(tmpdir(), "bottle-escape-test-")), path = join(dir, "sample.bottle.tar.gz")
-    try { await writeFile(path, gzipSync(Buffer.concat([bytes, Buffer.alloc(1024)]))); await expect(inspectBottleArchive(path, "sample", new AbortController().signal)).rejects.toThrow() } finally { await rm(dir, { recursive: true, force: true }) }
+    try { await writeFile(path, gzipSync(Buffer.concat([bytes, Buffer.alloc(1024)]))); await expect(inspectBottleArchive(path, "sample", new AbortController().signal)).rejects.toThrow() } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
   })
 })

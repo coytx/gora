@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { ServiceLedger, parseGroupMembers, parseIdentity, type ProcessIdentity, type ServiceLedgerEntry } from "../service-ledger"
 
 const dirs: string[] = []
-afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }) })
+afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
 async function file() { const dir = await mkdtemp(join(tmpdir(), "gora-ledger-")); dirs.push(dir); return join(dir, "services.json") }
 const STARTED = "Fri Nov 27 10:00:00 2026"
 const entry: ServiceLedgerEntry = { pid: 5000, pgid: 5000, started: STARTED, program: "node", name: "dev", command: "npm run dev", cwd: "/Users/o/app" }

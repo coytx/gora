@@ -24,6 +24,6 @@ describe("redacted UI/browser final outcomes", () => {
       expect(records.map(r => [r.commandId, r.event])).toEqual(expect.arrayContaining([["click-success", "cmd.completed"], ["type-failure", "cmd.failed"], ["click-cancel", "cmd.cancelled"], ["browser-failure", "cmd.failed"]]))
       expect(records).toHaveLength(4)
       expect(await readFile(path, "utf8")).not.toMatch(/secret typed|secret pixels|secret\.example|secret url|argumentDigest/)
-    } finally { await rm(directory, { recursive: true, force: true }) }
+    } finally { await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) }
   })
 })

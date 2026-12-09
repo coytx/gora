@@ -41,7 +41,7 @@ function log(filePath: string, options: Partial<ConstructorParameters<typeof Loc
 }
 
 afterEach(async () => {
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })))
+  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })))
 })
 
 describe("LocalExecutorAuditLog", () => {
