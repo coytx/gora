@@ -212,6 +212,7 @@
   "models.chatOverride",
   "models.config",
   "models.setChatOverride",
+  "openaiCompatible.agentBadges",
   "openaiCompatible.list",
   "openaiCompatible.models",
   "passport.answerNeed",
