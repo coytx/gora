@@ -15,13 +15,17 @@ describe("background shells", () => {
 
   it("Bash with run_in_background returns a shell_id at once; the command goes on after the call and BashOutput reads it step by step", async () => {
     const tools = createWorkspaceTools({ cwd, access: "full", kit: true, shellOwner: "chat-1", web: false })
-    const started = await call(tools, "Bash", { command: "echo first; sleep 0.4; echo second; echo oops >&2", run_in_background: true })
+    const started = await call(tools, "Bash", { command: "echo first; sleep 1.5; echo second; echo oops >&2", run_in_background: true })
     expect(started.shell_id).toMatch(/^bash_/)
     expect(started.status).toBe("running")
     // The tool call returned while the command still runs: it outlives the turn that started it.
     expect(runningShells("chat-1")).toHaveLength(1)
-    await new Promise((r) => setTimeout(r, 150))
-    const first = await call(tools, "BashOutput", { bash_id: started.shell_id })
+    let first: any = { stdout: "" }
+    for (let tries = 0; tries < 100 && !String(first.stdout).includes("first"); tries++) {
+      await new Promise((r) => setTimeout(r, 20))
+      const read = await call(tools, "BashOutput", { bash_id: started.shell_id })
+      first = { ...read, stdout: String(first.stdout) + String(read.stdout ?? "") }
+    }
     expect(first.stdout).toContain("first")
     expect(first.status).toBe("running")
     await wait(() => runningShells("chat-1").length === 0)
