@@ -88,7 +88,7 @@ describe("GET /installer/image-info and /installer/image", () => {
   it("sends one image at a time: a second request while one streams gets 429", async () => {
     let release: () => void = () => undefined
     const gate = new Promise<void>((resolve) => { release = resolve })
-    const slow = () => spawn("sh", ["-c", "printf a; sleep 0.4; printf b"], { stdio: ["ignore", "pipe", "ignore"] })
+    const slow = () => spawn("sh", ["-c", "printf a; sleep 1; printf b"], { stdio: ["ignore", "pipe", "ignore"] })
     const handler = createServerImageHandler({ env: { GORA_IMAGE: "gora-server:1" }, inspect: async () => 0, save: slow, log: () => undefined })
     server = createServer((req, res) => { void handler(req, res, new URL(req.url ?? "/", "http://x").pathname, OWNER) })
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve))
@@ -97,8 +97,15 @@ describe("GET /installer/image-info and /installer/image", () => {
       const req = request({ host: "127.0.0.1", port, path: "/installer/image", method: "GET" }, (res) => { res.resume(); res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers })); res.on("error", reject) })
       req.on("error", reject); req.end()
     })
-    const first = get()
-    await new Promise((resolve) => setTimeout(resolve, 150))
+    // Fire the second request only once the first one is streaming (its headers arrived), not after a fixed delay:
+    // on a loaded CI runner the first spawn can take longer than any fixed wait.
+    let streaming: () => void = () => undefined
+    const started = new Promise<void>((resolve) => { streaming = resolve })
+    const first = new Promise<{ status: number }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, path: "/installer/image", method: "GET" }, (res) => { streaming(); res.resume(); res.on("end", () => resolve({ status: res.statusCode ?? 0 })); res.on("error", reject) })
+      req.on("error", reject); req.end()
+    })
+    await started
     expect((await get()).status).toBe(429)
     expect((await first).status).toBe(200)
     await new Promise((resolve) => setTimeout(resolve, 50))
