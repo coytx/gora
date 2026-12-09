@@ -78,6 +78,15 @@ export function checkServerRange(serverVersion: string, manifest: Pick<ReleaseMa
   }
 }
 
+/** Where an update offer comes from: the connected Gora server or the GitHub Releases of the public repository. */
+export type OfferSource = "server" | "github"
+/** The user's choice of source; `auto` asks every available one and takes the highest version. */
+export type UpdateSource = "auto" | OfferSource
+export const UPDATE_SOURCES: readonly UpdateSource[] = ["auto", "server", "github"]
+export function isUpdateSource(value: unknown): value is UpdateSource {
+  return typeof value === "string" && (UPDATE_SOURCES as readonly string[]).includes(value)
+}
+
 export type UpdateDecision =
   | { kind: "update" }
   | { kind: "none"; reason: "same" | "older" | "wrong-product" | "wrong-channel" | "server-too-old" | "server-too-new" }
@@ -91,15 +100,20 @@ export function decideUpdate(input: {
   current: { version: string; build: number }
   product: UpdateProduct
   channel: UpdateChannel
-  serverVersion: string
+  /** The connected server's version; null skips the range check (standalone mode: the update brings its own bundled server). */
+  serverVersion: string | null
   candidate: ReleaseManifest
+  /** Take only a strictly higher version, never «same version, higher build» (the GitHub source: its builds are not comparable with internal ones). */
+  strictVersion?: boolean
 }): UpdateDecision {
   const { candidate } = input
   if (candidate.product !== input.product) return { kind: "none", reason: "wrong-product" }
   if (candidate.channel !== input.channel) return { kind: "none", reason: "wrong-channel" }
-  const range = checkServerRange(input.serverVersion, candidate)
-  if (range !== "ok") return { kind: "none", reason: range }
-  const order = compareReleases(candidate, input.current)
+  if (input.serverVersion !== null) {
+    const range = checkServerRange(input.serverVersion, candidate)
+    if (range !== "ok") return { kind: "none", reason: range }
+  }
+  const order = input.strictVersion ? compareVersions(candidate.version, input.current.version) : compareReleases(candidate, input.current)
   if (order === 0) return { kind: "none", reason: "same" }
   if (order < 0) return { kind: "none", reason: "older" }
   return { kind: "update" }

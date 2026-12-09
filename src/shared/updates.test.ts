@@ -46,6 +46,20 @@ describe("decideUpdate", () => {
   })
 })
 
+describe("decideUpdate for the GitHub source", () => {
+  const base = { current: { version: "0.0.115", build: 1_700_000_000 }, product: "desktop-mac-arm64" as const, channel: "stable" as const }
+  it("strict: a same-version build is not an update, a higher version is, whatever the builds", () => {
+    expect(decideUpdate({ ...base, serverVersion: null, strictVersion: true, candidate: manifest({ version: "0.0.115", build: 1_800_000_000 }) })).toEqual({ kind: "none", reason: "same" })
+    expect(decideUpdate({ ...base, serverVersion: null, candidate: manifest({ version: "0.0.115", build: 1_800_000_000 }) })).toEqual({ kind: "update" })
+    expect(decideUpdate({ ...base, serverVersion: null, strictVersion: true, candidate: manifest({ version: "0.0.116", build: 1 }) })).toEqual({ kind: "update" })
+    expect(decideUpdate({ ...base, serverVersion: null, strictVersion: true, candidate: manifest({ version: "0.0.114", build: 9e12 }) })).toEqual({ kind: "none", reason: "older" })
+  })
+  it("a null server version skips the range check (standalone mode)", () => {
+    expect(decideUpdate({ ...base, serverVersion: null, candidate: manifest({ version: "0.0.116", minServerVersion: "9.0.0" }) })).toEqual({ kind: "update" })
+    expect(decideUpdate({ ...base, serverVersion: "0.0.115", candidate: manifest({ version: "0.0.116", minServerVersion: "9.0.0" }) })).toEqual({ kind: "none", reason: "server-too-old" })
+  })
+})
+
 describe("parseManifest", () => {
   it("accepts a valid manifest in the server's format", () => {
     const m = parseManifest(JSON.stringify(manifest()))

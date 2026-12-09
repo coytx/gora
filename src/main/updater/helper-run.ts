@@ -30,6 +30,8 @@ export interface ScheduleHelperOptions {
   watch?: Partial<WatchPlan> | false
   /** Unix install: version and build the staged app must report in its pre-swap self-test; `false` skips the test. */
   selfTest?: { version: string; build: number; seconds?: number } | false | undefined
+  /** macOS install: the running app is ad-hoc signed (see HelperPlan.adhoc). */
+  adhoc?: boolean | undefined
 }
 
 /** Synchronous on purpose: the app quits right after this returns, so the helper must already be running. Throws on failure. */
@@ -41,6 +43,7 @@ export function scheduleHelper(o: ScheduleHelperOptions): void {
     logPath: join(updatesDir(o.userData), "helper.log"),
     cancelFile: helperCancelPath(o.userData),
     ...(o.kind === "install" ? { reasonFile: helperRollbackReasonPath(o.userData) } : {}),
+    ...(o.adhoc && o.platform === "mac" ? { adhoc: true } : {}),
     ...(o.payload ? { payload: o.payload } : {}), ...(o.stagingDir ? { stagingDir: o.stagingDir } : {}), ...(o.rollback ? { rollback: o.rollback } : {}),
     ...(o.kind === "install" && o.relaunch && o.platform !== "windows" && o.watch !== false
       ? { watch: { pendingFile: pendingPath(o.userData), quitFile: quitMarkerPath(o.userData), reasonFile: helperRollbackReasonPath(o.userData), ...(o.watch || {}) } }

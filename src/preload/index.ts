@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld("desktopApi", {
     install: () => ipcRenderer.invoke("updater:install"),
     rollback: () => ipcRenderer.invoke("updater:rollback"),
     setChannel: (channel: "stable" | "beta" | "server") => ipcRenderer.invoke("updater:set-channel", channel),
+    setSource: (source: "auto" | "server" | "github") => ipcRenderer.invoke("updater:set-source", source),
     setInstallOnQuit: (value: boolean) => ipcRenderer.invoke("updater:set-install-on-quit", value),
     onChanged: (callback: (status: UpdaterStatus) => void) => {
       const handler = (_event: unknown, status: UpdaterStatus) => callback(status)
@@ -382,6 +383,7 @@ export interface DesktopApi {
     install: () => Promise<boolean>
     rollback: () => Promise<boolean>
     setChannel: (channel: UpdateChannel | "server") => Promise<void>
+    setSource: (source: "auto" | "server" | "github") => Promise<void>
     setInstallOnQuit: (value: boolean) => Promise<void>
     onChanged: (callback: (status: UpdaterStatus) => void) => () => void
   }

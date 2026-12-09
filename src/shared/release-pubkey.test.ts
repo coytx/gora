@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process"
 import { describe, expect, it } from "vitest"
-import { PINNED_RELEASE_PUBLIC_KEYS } from "./release-pubkey"
+import { PINNED_GITHUB_RELEASE_KEYS, PINNED_RELEASE_PUBLIC_KEYS, PINNED_SERVER_RELEASE_KEYS } from "./release-pubkey"
+import { GITHUB_RELEASE_PUBLIC_KEY_BASE64 } from "./release-key-github"
 import { RELEASE_PUBLIC_KEY_BASE64 } from "./release-key"
 
 // @ts-expect-error plain ESM script with no type declarations
@@ -12,6 +13,14 @@ describe("the pinned release key", () => {
     expect(isRawEd25519(RELEASE_PUBLIC_KEY_BASE64)).toBe(true)
     expect(Buffer.from(RELEASE_PUBLIC_KEY_BASE64, "base64")).toHaveLength(32)
     expect(pinnedDesktopKey()).toBe(RELEASE_PUBLIC_KEY_BASE64)
+  })
+  it("the GitHub source has its own distinct raw Ed25519 key, separate from the server key", () => {
+    expect(PINNED_SERVER_RELEASE_KEYS).toEqual(PINNED_RELEASE_PUBLIC_KEYS)
+    expect(PINNED_GITHUB_RELEASE_KEYS).toEqual([GITHUB_RELEASE_PUBLIC_KEY_BASE64])
+    expect(isRawEd25519(GITHUB_RELEASE_PUBLIC_KEY_BASE64)).toBe(true)
+    expect(Buffer.from(GITHUB_RELEASE_PUBLIC_KEY_BASE64, "base64")).toHaveLength(32)
+    expect(GITHUB_RELEASE_PUBLIC_KEY_BASE64).not.toBe(RELEASE_PUBLIC_KEY_BASE64)
+    expect(PINNED_GITHUB_RELEASE_KEYS.some((k) => PINNED_SERVER_RELEASE_KEYS.includes(k))).toBe(false)
   })
   it("the publish check refuses another signing key and a mobile pin that differs", () => {
     const pinned = RELEASE_PUBLIC_KEY_BASE64

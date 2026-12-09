@@ -8,11 +8,14 @@ export function UpdateIndicator() {
   const t = useT()
   const status = useUpdaterStatus()
   const actions = useUpdaterActions()
-  if (!status || status.phase !== "ready") return null
-  const label = t("updates.indicator.ready")
+  if (!status) return null
+  // Installs that cannot update in place (a .deb, the Windows portable exe) still hear about a new version: the button opens its release page.
+  const releaseUrl = status.notifyOnly && status.available ? status.available.releaseUrl : null
+  if (status.phase !== "ready" && !releaseUrl) return null
+  const label = releaseUrl ? t("updates.available", { version: status.available!.version, size: "" }) : t("updates.indicator.ready")
   return <Tooltip>
     <TooltipTrigger asChild>
-      <button className="gora-update-indicator" aria-label={label} onClick={() => { void actions.install() }}><RotateCw /></button>
+      <button className="gora-update-indicator" aria-label={label} onClick={() => { if (releaseUrl) actions.openReleasePage(releaseUrl); else void actions.install() }}><RotateCw /></button>
     </TooltipTrigger>
     <TooltipContent side="bottom">{label}</TooltipContent>
   </Tooltip>

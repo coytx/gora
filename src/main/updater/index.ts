@@ -2,8 +2,9 @@
 import { execFile, spawn } from "node:child_process"
 import { app, BrowserWindow, ipcMain } from "electron"
 import { promisify } from "node:util"
-import { PINNED_RELEASE_PUBLIC_KEYS } from "../../shared/release-pubkey"
-import { isUpdateChannel } from "../../shared/updates"
+import { PINNED_GITHUB_RELEASE_KEYS, PINNED_RELEASE_PUBLIC_KEYS } from "../../shared/release-pubkey"
+import { isUpdateChannel, isUpdateSource } from "../../shared/updates"
+import { createGithubFetch } from "./github-fetch"
 import type { ServerConnection } from "../server-connection/connection"
 import { buildMarker, currentBuildNumber } from "./build"
 import { Updater, type UpdaterStatus } from "./updater"
@@ -16,11 +17,24 @@ export const UPDATER_CHANNELS = {
   install: "updater:install",
   rollback: "updater:rollback",
   setChannel: "updater:set-channel",
+  setSource: "updater:set-source",
   setInstallOnQuit: "updater:set-install-on-quit",
   changed: "updater:status-changed",
 } as const
 
 let instance: Updater | null = null
+
+/**
+ * Development only (never in a packaged app): point the GitHub source at another origin, e.g. a local fake of GitHub.
+ * `GORA_GITHUB_WEB_BASE` / `GORA_GITHUB_API_BASE` are origins; requests and redirects to any host are then allowed over http.
+ */
+function githubOverride(): { webBase?: string; apiBase?: string; fetch?: ReturnType<typeof createGithubFetch> } | undefined {
+  if (app.isPackaged) return undefined
+  const webBase = process.env.GORA_GITHUB_WEB_BASE
+  const apiBase = process.env.GORA_GITHUB_API_BASE
+  if (!webBase && !apiBase) return undefined
+  return { ...(webBase ? { webBase } : {}), ...(apiBase ? { apiBase } : {}), fetch: createGithubFetch({ allowHost: () => true, allowInsecure: true }) }
+}
 
 export function getUpdater(): Updater | null {
   return instance
@@ -40,6 +54,9 @@ export function initUpdater(options: { connection: ServerConnection; serverMode:
     appImagePath: process.env.APPIMAGE,
     pid: process.pid,
     publicKeys: process.env.GORA_RELEASE_PUBKEY_OVERRIDE && !app.isPackaged ? [process.env.GORA_RELEASE_PUBKEY_OVERRIDE] : PINNED_RELEASE_PUBLIC_KEYS,
+    githubKeys: process.env.GORA_GITHUB_RELEASE_PUBKEY_OVERRIDE && !app.isPackaged ? [process.env.GORA_GITHUB_RELEASE_PUBKEY_OVERRIDE] : PINNED_GITHUB_RELEASE_KEYS,
+    github: githubOverride(),
+    portable: !!process.env.PORTABLE_EXECUTABLE_FILE,
     query: async (path, input) => {
       const client = connection.getClient()
       if (!client) throw new Error("server is not connected")
@@ -69,6 +86,7 @@ export function initUpdater(options: { connection: ServerConnection; serverMode:
   ipcMain.handle(UPDATER_CHANNELS.install, () => updater.install({ restartNow: true }))
   ipcMain.handle(UPDATER_CHANNELS.rollback, () => updater.rollback())
   ipcMain.handle(UPDATER_CHANNELS.setChannel, (_event, channel: unknown) => { if (channel === "server") updater.setChannel(null); else if (isUpdateChannel(channel)) updater.setChannel(channel) })
+  ipcMain.handle(UPDATER_CHANNELS.setSource, (_event, source: unknown) => { if (isUpdateSource(source)) updater.setSource(source) })
   ipcMain.handle(UPDATER_CHANNELS.setInstallOnQuit, (_event, value: unknown) => updater.setInstallOnQuit(value === true))
 
   connection.onChange((status) => { if (status.status === "connected") updater.reportServerConnected() })

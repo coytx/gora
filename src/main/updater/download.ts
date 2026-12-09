@@ -20,6 +20,8 @@ export interface DownloadOptions {
   size: number
   sha256: string
   signal?: AbortSignal
+  /** Abort when no byte arrives for this long (a stalled connection). Off by default. */
+  idleTimeoutMs?: number
   onProgress?: (received: number, total: number) => void
 }
 
@@ -51,7 +53,7 @@ export async function downloadArtifact(options: DownloadOptions): Promise<void> 
       const reader = response.body.getReader()
       for (;;) {
         if (options.signal?.aborted) throw new DownloadError("aborted", "download cancelled")
-        const { done, value } = await reader.read()
+        const { done, value } = await readWithIdleTimeout(reader, options.idleTimeoutMs)
         if (done) break
         received += value.byteLength
         if (received > size) throw new DownloadError("size", "download is larger than the manifest says")
@@ -71,6 +73,19 @@ export async function downloadArtifact(options: DownloadOptions): Promise<void> 
   }
   await rename(part, dest)
   options.onProgress?.(size, size)
+}
+
+async function readWithIdleTimeout(reader: ReadableStreamDefaultReader<Uint8Array>, idleMs: number | undefined): Promise<ReadableStreamReadResult<Uint8Array>> {
+  if (!idleMs) return reader.read()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new DownloadError("http", `no data for ${Math.round(idleMs / 1000)} s`)); void reader.cancel().catch(() => {}) }, idleMs) }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
 }
 
 export async function sha256File(path: string): Promise<string> {

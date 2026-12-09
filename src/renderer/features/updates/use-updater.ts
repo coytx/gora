@@ -21,6 +21,8 @@ export function useUpdaterActions() {
     install: useCallback(() => window.desktopApi?.updater?.install(), []),
     rollback: useCallback(() => window.desktopApi?.updater?.rollback(), []),
     setChannel: useCallback((channel: "stable" | "beta" | "server") => window.desktopApi?.updater?.setChannel(channel), []),
+    setSource: useCallback((source: "auto" | "server" | "github") => window.desktopApi?.updater?.setSource(source), []),
+    openReleasePage: useCallback((url: string) => { if (/^https:\/\/github\.com\//.test(url)) void window.desktopApi?.openExternal(url) }, []),
     setInstallOnQuit: useCallback((value: boolean) => window.desktopApi?.updater?.setInstallOnQuit(value), []),
   }
 }

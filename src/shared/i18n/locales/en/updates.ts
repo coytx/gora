@@ -8,7 +8,7 @@ export const updates: Messages<typeof source> = {
   },
   section: {
     title: "Updates",
-    description: "New versions come from your Gora server and are checked by signature. Nothing is downloaded from the internet.",
+    description: "New versions come from GitHub Releases or from your Gora server (you choose below) and are checked by signature before anything is installed.",
   },
   current: "Installed: {version}, build {build}",
   channel: {
@@ -18,6 +18,20 @@ export const updates: Messages<typeof source> = {
     stable: "Stable",
     beta: "Beta",
   },
+  source: {
+    label: "Update source",
+    hint: "Auto asks GitHub and your Gora server and takes the newest version. «Gora server» does not contact GitHub.",
+    auto: "Auto",
+    server: "Gora server",
+    github: "GitHub",
+  },
+  availableFrom: "Source: {source}",
+  sourceName: {
+    server: "Gora server",
+    github: "GitHub Releases",
+  },
+  releasePage: "Open release page",
+  manualOnly: "This installation cannot update itself. Download the new version from the release page.",
   check: "Check for updates",
   checking: "Checking…",
   lastChecked: "Checked: {time}",
@@ -25,13 +39,17 @@ export const updates: Messages<typeof source> = {
   result: {
     "up-to-date": "You are on the latest version",
     available: "A new version is available",
-    "no-releases": "The server has no updates yet",
+    "no-releases": "No updates have been published yet",
     "server-too-old": "Update the server first: the new app version needs a newer server.",
     "server-too-new": "The new app version does not work with your server",
     unreachable: "The server is unreachable",
     "bad-signature": "The update's signature did not verify. It was rejected.",
     invalid: "The update could not be prepared",
     blocked: "This build did not run properly before and is no longer offered",
+    "rate-limited": "GitHub is limiting requests right now. Gora will try again later.",
+    "server-unknown": "The version of the connected server is not known yet, so the update cannot be checked for compatibility.",
+    "github-unreachable": "GitHub is unreachable",
+    "not-server-mode": "The Gora server is chosen as the source, but the app is not connected to a server",
   },
   available: "Version {version}, {size}",
   notes: "What's new",
@@ -53,7 +71,5 @@ export const updates: Messages<typeof source> = {
   disabled: {
     "not-packaged": "Updates work only in the installed app",
     "unsupported-platform": "There are no updates for this system yet",
-    "unsupported-install": "This installation does not update itself",
-    "not-server-mode": "Updates come from the server: connect the app to a server",
   },
 }

@@ -1,7 +1,8 @@
 /** Persistent updater state: `<userData>/updates/state.json` and `install-pending.json`. Small JSON, atomic writes. */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { isUpdateChannel, type ReleaseNotes, type UpdateChannel } from "../../shared/updates"
+import { isUpdateChannel, isUpdateSource, type OfferSource, type ReleaseNotes, type UpdateChannel, type UpdateSource } from "../../shared/updates"
+import { emptyGithubCache, type GithubCache } from "./github-source"
 
 export interface StagedUpdate {
   version: string
@@ -13,6 +14,10 @@ export interface StagedUpdate {
   payload: string
   sha256: string
   verifiedAt: number
+  /** Where the build came from; state files of older versions have none (they were all from the server). */
+  source?: OfferSource
+  /** The release page of a GitHub build (built from the signed version). */
+  releaseUrl?: string | null
 }
 
 export interface RollbackCopy {
@@ -33,6 +38,12 @@ export interface UpdaterPersisted {
   /** Builds that failed their health check or were rolled back by the owner: never offered again. */
   blockedBuilds: number[]
   lastRollbackReason: string | null
+  /** Which sources are asked: `auto` asks every available one and takes the highest version. */
+  source: UpdateSource
+  /** The GitHub source's ETag, rate-limit backoff and picked tags. */
+  github: GithubCache
+  /** The last server version the connected server reported; lets the GitHub source check the range while the server is unreachable. */
+  lastServerVersion: string | null
   /** Installs of a build that did not take effect and proved nothing about it (no reason, a transient step); at 3 the build is blocked. */
   failedInstalls: number[]
 }
@@ -57,7 +68,7 @@ export interface InstallPending {
 }
 
 export function defaultPersisted(): UpdaterPersisted {
-  return { channel: null, installOnQuit: true, lastCheckAt: null, lastCheckResult: null, lastError: null, staged: null, rollback: null, blockedBuilds: [], lastRollbackReason: null, failedInstalls: [] }
+  return { channel: null, installOnQuit: true, lastCheckAt: null, lastCheckResult: null, lastError: null, staged: null, rollback: null, blockedBuilds: [], lastRollbackReason: null, failedInstalls: [], source: "auto", github: emptyGithubCache(), lastServerVersion: null }
 }
 
 export function updatesDir(userData: string): string {
@@ -95,6 +106,20 @@ export function loadPersisted(userData: string): UpdaterPersisted {
     blockedBuilds: Array.isArray(r.blockedBuilds) ? r.blockedBuilds.filter((n): n is number => typeof n === "number") : [],
     lastRollbackReason: typeof r.lastRollbackReason === "string" ? r.lastRollbackReason : null,
     failedInstalls: Array.isArray(r.failedInstalls) ? r.failedInstalls.filter((n): n is number => typeof n === "number") : [],
+    source: isUpdateSource(r.source) ? r.source : "auto",
+    github: loadGithubCache(r.github),
+    lastServerVersion: typeof r.lastServerVersion === "string" ? r.lastServerVersion : null,
+  }
+}
+
+function loadGithubCache(value: unknown): GithubCache {
+  const base = emptyGithubCache()
+  if (!value || typeof value !== "object") return base
+  const v = value as Partial<GithubCache>
+  return {
+    listEtag: typeof v.listEtag === "string" ? v.listEtag : null,
+    listTags: Array.isArray(v.listTags) ? v.listTags.filter((t): t is string => typeof t === "string").slice(0, 3) : [],
+    backoffUntil: typeof v.backoffUntil === "number" ? v.backoffUntil : 0,
   }
 }
 

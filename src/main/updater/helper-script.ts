@@ -61,6 +61,13 @@ export interface HelperPlan {
    * whether the build is bad (refused, self-test) or not (the app never quit, a move failed).
    */
   reasonFile?: string
+  /**
+   * macOS install only: the running app was ad-hoc signed when the update was staged (the public GitHub builds). An ad-hoc
+   * designated requirement is the cdhash of that one build and can never match the next build's, so the requirement
+   * comparison is replaced by: the new bundle is ad-hoc too, has no Team ID and the same identifier as the installed app.
+   * Decided by the app, never recomputed in shell from the candidate.
+   */
+  adhoc?: boolean
 }
 
 export interface SelfTestPlan {
@@ -155,10 +162,7 @@ exit 0
   // directory): signature intact, and the same identifier, Team ID and designated requirement as the installed app.
   const check = mac
     ? `if ! /usr/bin/codesign --verify --deep --strict "$INCOMING" 2>>"$LOG"; then log "new bundle failed codesign verification"; reason "${REASON_REFUSED} the new bundle failed codesign verification"; rm -rf "$INCOMING"; relaunch; exit 1; fi
-dr() { /usr/bin/codesign -d -r- "$1" 2>&1 | sed -n 's/^designated => //p' | head -n 1; }
-ident() { /usr/bin/codesign -dv --verbose=4 "$1" 2>&1 | grep -E '^(Identifier|TeamIdentifier)=' | sort; }
-NEW_DR="$(dr "$INCOMING")"
-if [ -z "$NEW_DR" ] || [ "$NEW_DR" != "$(dr "$CURRENT")" ] || [ "$(ident "$INCOMING")" != "$(ident "$CURRENT")" ]; then log "new bundle's identifier, Team ID or designated requirement differs from the installed app, not installing"; reason "${REASON_REFUSED} the new bundle's identifier, Team ID or designated requirement differs from the installed app"; rm -rf "$INCOMING"; relaunch; exit 1; fi
+${plan.adhoc ? ADHOC_CHECK : DR_CHECK}
 `
     : ""
   return `${head}PAYLOAD=${payload}
@@ -322,3 +326,20 @@ export function helperFileName(platform: HelperPlatform, kind: HelperKind): stri
 export function buildHelper(plan: HelperPlan): string {
   return plan.platform === "windows" ? buildWindowsHelper(plan) : buildUnixHelper(plan)
 }
+
+/** Requirement check for Developer-ID / local-identity apps: same designated requirement, identifier and Team ID. */
+const DR_CHECK = `dr() { /usr/bin/codesign -d -r- "$1" 2>&1 | sed -n 's/^designated => //p' | head -n 1; }
+ident() { /usr/bin/codesign -dv --verbose=4 "$1" 2>&1 | grep -E '^(Identifier|TeamIdentifier)=' | sort; }
+NEW_DR="$(dr "$INCOMING")"
+if [ -z "$NEW_DR" ] || [ "$NEW_DR" != "$(dr "$CURRENT")" ] || [ "$(ident "$INCOMING")" != "$(ident "$CURRENT")" ]; then log "new bundle's identifier, Team ID or designated requirement differs from the installed app, not installing"; reason "${REASON_REFUSED} the new bundle's identifier, Team ID or designated requirement differs from the installed app"; rm -rf "$INCOMING"; relaunch; exit 1; fi`
+
+/** Ad-hoc check (see HelperPlan.adhoc): ad-hoc seal, no Team ID, same identifier as the installed app. */
+const ADHOC_CHECK = `info() { /usr/bin/codesign -dv --verbose=4 "$1" 2>&1; }
+field() { sed -n "s/^$1=//p" | head -n 1; }
+NEW_INFO="$(info "$INCOMING")"
+if ! printf '%s\\n' "$NEW_INFO" | grep -qx 'Signature=adhoc'; then log "new bundle is not ad-hoc signed but the installed app is, not installing"; reason "${REASON_REFUSED} the new bundle is not ad-hoc signed like the installed app"; rm -rf "$INCOMING"; relaunch; exit 1; fi
+NEW_TEAM="$(printf '%s\\n' "$NEW_INFO" | field TeamIdentifier)"
+if [ -n "$NEW_TEAM" ] && [ "$NEW_TEAM" != "not set" ]; then log "new ad-hoc bundle carries a Team ID, not installing"; reason "${REASON_REFUSED} the new ad-hoc bundle carries a Team ID"; rm -rf "$INCOMING"; relaunch; exit 1; fi
+NEW_ID="$(printf '%s\\n' "$NEW_INFO" | field Identifier)"
+OLD_ID="$(info "$CURRENT" | field Identifier)"
+if [ -z "$NEW_ID" ] || [ "$NEW_ID" != "$OLD_ID" ]; then log "new bundle's identifier differs from the installed app, not installing"; reason "${REASON_REFUSED} the new bundle's identifier differs from the installed app"; rm -rf "$INCOMING"; relaunch; exit 1; fi`

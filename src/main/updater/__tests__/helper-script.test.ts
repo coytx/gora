@@ -257,5 +257,19 @@ describe("the watch after a relaunching install (the helper owns the safety net)
     expect(mac).toContain("codesign -d -r-")
     expect(mac.indexOf("designated requirement differs")).toBeLessThan(mac.indexOf('mv "$CURRENT" "$ROLLBACK"'))
   })
+
+  it("an ad-hoc install (the public GitHub builds) checks the ad-hoc seal, Team ID and identifier instead of the cdhash requirement", async () => {
+    const s = await setup()
+    const adhoc = buildUnixHelper(plan(s, { platform: "mac", adhoc: true, current: "/Applications/It's Gora.app" }))
+    await writeFile(s.script, adhoc)
+    expect(spawnSync("/bin/sh", ["-n", s.script]).status).toBe(0)
+    expect(adhoc).toContain("Signature=adhoc")
+    expect(adhoc).toContain("TeamIdentifier")
+    expect(adhoc).not.toContain("designated =>")
+    expect(adhoc.indexOf("Signature=adhoc")).toBeLessThan(adhoc.indexOf('mv "$CURRENT" "$ROLLBACK"'))
+    // Without the flag the strict requirement comparison stays.
+    expect(buildUnixHelper(plan(s, { platform: "mac" }))).toContain("designated =>")
+    expect(buildUnixHelper(plan(s, { platform: "mac" }))).not.toContain("Signature=adhoc")
+  })
 })
 

@@ -1,4 +1,5 @@
 import { RELEASE_PUBLIC_KEY_BASE64 } from "./release-key"
+import { GITHUB_RELEASE_PUBLIC_KEY_BASE64 } from "./release-key-github"
 
 /**
  * Release public keys pinned in the desktop app. An update is installed only when its manifest signature
@@ -12,3 +13,10 @@ import { RELEASE_PUBLIC_KEY_BASE64 } from "./release-key"
  * published. A client with no pinned key must refuse every update.
  */
 export const PINNED_RELEASE_PUBLIC_KEYS: readonly string[] = [RELEASE_PUBLIC_KEY_BASE64]
+/** The Gora server source verifies only against this list (the server's own release key). */
+export const PINNED_SERVER_RELEASE_KEYS: readonly string[] = PINNED_RELEASE_PUBLIC_KEYS
+/**
+ * The GitHub source verifies only against this list: the dedicated key CI signs GitHub Release manifests with
+ * (`release-key-github.ts`). A manifest signed by the server key is NOT accepted from GitHub, and the other way round.
+ */
+export const PINNED_GITHUB_RELEASE_KEYS: readonly string[] = [GITHUB_RELEASE_PUBLIC_KEY_BASE64]

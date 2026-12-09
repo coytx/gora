@@ -13,6 +13,16 @@ name: Release
 #            variables AZURE_SIGN_ENDPOINT, AZURE_SIGN_ACCOUNT, AZURE_SIGN_PROFILE, AZURE_SIGN_PUBLISHER;
 #            SignPath: SIGNPATH_API_TOKEN and the repository variables SIGNPATH_ORGANIZATION_ID,
 #            SIGNPATH_PROJECT_SLUG, SIGNPATH_SIGNING_POLICY_SLUG (signs the installers after the build)
+#
+# Auto-update: besides the installers the release carries, per desktop product, a signed update manifest
+# (gora-update-<product>.json and .sig, stable names). Installed apps read them from
+# https://github.com/coytx/gora/releases/latest/download/ and verify the signature against the public key pinned in the app
+# (src/shared/release-key-github.ts). The private key is the secret GORA_RELEASE_GH_KEY (PKCS8 PEM, Ed25519); it is used in one
+# step of the final job only and never reaches the build jobs. Without that secret the builds are still published, but without
+# manifests, so installed apps do not offer the release. Anyone who can push a tag or edit this workflow can sign updates for every
+# user: protect tags v*, require review of this file, and consider an `environment:` with required approval.
+# The Windows installer is left out of the manifests until the repository variable GORA_UPDATE_ENABLE_WINDOWS=true is set (the silent install is untested on a real Windows machine and keeps no rollback copy).
+# Signing: put GORA_RELEASE_GH_KEY into the secrets of the "release" environment (Settings > Environments), with required reviewers and a v* tag rule.
 # Each Mac architecture is built on a runner of its own CPU (arm64 on macos-latest, Intel on macos-15-intel), so the
 # native modules (better-sqlite3, node-pty) are compiled for the right one, and scripts/release/check-native-arch.sh
 # fails the job if any native file in a packaged app is for another CPU. The Intel build once shipped arm64 natives.
@@ -41,6 +51,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      # One build number for every platform of this run (unix seconds). It is baked into the apps and written into the
+      # update manifests, so the app's self-test after an update can tell the new build from the old one.
+      build: ${{ steps.v.outputs.build }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: v
@@ -48,6 +61,7 @@ jobs:
         run: |
           pkg="$(node -p "require('./package.json').version")"
           echo "version=$pkg" >> "$GITHUB_OUTPUT"
+          echo "build=$(date +%s)" >> "$GITHUB_OUTPUT"
           if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${pkg}" ]; then
             echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${pkg}. Installer file names carry the package version, so bump package.json (and CHANGELOG.md) first, or tag v${pkg}."
             exit 1
@@ -124,6 +138,9 @@ jobs:
           esac
 
       - name: Build the app
+        env:
+          GORA_RELEASE_BUILD: "1"
+          GORA_BUILD_NUMBER: ${{ needs.version.outputs.build }}
         run: npx electron-vite build
 
       # ---- macOS (this job builds one architecture: matrix.arch) -------------------------------------------------
@@ -246,6 +263,10 @@ jobs:
     needs: [version, build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    # The signing key (GORA_RELEASE_GH_KEY) belongs in the secrets of this environment, and the environment should carry
+    # required reviewers and a deployment rule limited to v* tags: then nobody who merely pushes a tag or edits this
+    # workflow on a branch can read the key. (GitHub creates the environment on first use.)
+    environment: release
     permissions:
       contents: write
     steps:
@@ -264,17 +285,41 @@ jobs:
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
-          # The CHANGELOG section of this version, then the install notes (unsigned builds, Gatekeeper, SmartScreen).
+          # The CHANGELOG section of this version (changelog.md, also the notes of the update manifests), then the install
+          # notes (unsigned builds, Gatekeeper, SmartScreen) for the release page (notes.md).
           awk -v v="$VERSION" '
             /^## \[/ { if (on) exit; if (index($0, "## [" v "]") == 1) { on = 1; next } }
             on { print }
-          ' CHANGELOG.md > notes.md
-          if [ ! -s notes.md ]; then
+          ' CHANGELOG.md > changelog.md
+          if [ ! -s changelog.md ]; then
             echo "::warning::CHANGELOG.md has no section for ${VERSION}; the release notes will be the install notes only"
-            echo "Gora ${VERSION}. See CHANGELOG.md." > notes.md
+            echo "Gora ${VERSION}. See CHANGELOG.md." > changelog.md
           fi
+          cp changelog.md notes.md
           printf '\n' >> notes.md
           cat .github/release-install-notes.md >> notes.md
+      # Signed update manifests for the in-app updater. Runs after the checksums and the notes, before the upload.
+      - name: Update manifests (signed)
+        env:
+          GORA_RELEASE_GH_KEY: ${{ secrets.GORA_RELEASE_GH_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD: ${{ needs.version.outputs.build }}
+          ENABLE_WINDOWS: ${{ vars.GORA_UPDATE_ENABLE_WINDOWS }}
+        run: |
+          if [ -z "$GORA_RELEASE_GH_KEY" ]; then
+            echo "::notice::GORA_RELEASE_GH_KEY is not set: this release has NO update manifests, so installed apps will not auto-update to it. The builds are published anyway."
+            exit 0
+          fi
+          # The Windows silent install has not been run on a real Windows machine yet (and keeps no rollback copy):
+          # no Windows manifest until the repository variable GORA_UPDATE_ENABLE_WINDOWS is set to true.
+          skip="desktop-win-x64"
+          if [ "$ENABLE_WINDOWS" = "true" ]; then skip=""; fi
+          node scripts/release/github-manifests.mjs --assets assets --version "$VERSION" --build "$BUILD" --notes changelog.md \
+            --min-server "$(cat scripts/release/min-server-version.txt)" --commit "$GITHUB_SHA" ${skip:+--skip "$skip"}
+          (cd assets && sha256sum gora-update-* >> SHA256SUMS)
+          ls -l assets/gora-update-*
+      # A new release is created as a draft, the assets are uploaded, and only then is it published, so that
+      # releases/latest never points at a release whose manifests are not there yet (installed apps would see a 404).
       - name: Create or update the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -284,7 +329,20 @@ jobs:
           case "$TAG" in *-*) flags+=(--prerelease);; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Gora ${TAG#v}" --notes-file notes.md
-            gh release upload "$TAG" assets/* --clobber
           else
-            gh release create "$TAG" assets/* --title "Gora ${TAG#v}" --notes-file notes.md --verify-tag "${flags[@]}"
+            gh release create "$TAG" --draft --title "Gora ${TAG#v}" --notes-file notes.md --verify-tag "${flags[@]}"
           fi
+          # Builds first, then each manifest signature, then the manifest itself (a client that reads a manifest finds its
+          # signature already there). A rerun that stopped half way leaves a draft: it is published here either way.
+          others=(); sigs=(); manifests=()
+          for f in assets/*; do
+            case "$f" in
+              assets/gora-update-*.sig) sigs+=("$f");;
+              assets/gora-update-*.json) manifests+=("$f");;
+              *) others+=("$f");;
+            esac
+          done
+          gh release upload "$TAG" "${others[@]}" --clobber
+          if [ "${#sigs[@]}" -gt 0 ]; then gh release upload "$TAG" "${sigs[@]}" --clobber; fi
+          if [ "${#manifests[@]}" -gt 0 ]; then gh release upload "$TAG" "${manifests[@]}" --clobber; fi
+          gh release edit "$TAG" --draft=false

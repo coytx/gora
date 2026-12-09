@@ -208,12 +208,14 @@ describe("check and download", () => {
     expect(status.lastCheckResult).toBe("server-too-new")
     expect(status.available).toBeNull()
   })
-  it("is disabled outside a packaged server-mode app on a supported install", async () => {
+  it("is disabled only outside a packaged app on a supported platform; other installs are notify-only", async () => {
     const e = await env()
     expect(e.make({ isPackaged: false }).disabledReason).toBe("not-packaged")
-    expect(e.make({ serverMode: false }).disabledReason).toBe("not-server-mode")
+    expect(e.make({ serverMode: false }).disabledReason).toBeNull()
     expect(e.make({ arch: "arm64" }).disabledReason).toBe("unsupported-platform")
-    expect(e.make({ appImagePath: undefined }).disabledReason).toBe("unsupported-install")
+    expect(e.make({ appImagePath: undefined }).disabledReason).toBeNull()
+    expect(e.make({ appImagePath: undefined }).getStatus().notifyOnly).toBe(true)
+    expect(e.make().getStatus().notifyOnly).toBe(false)
     expect((await e.make({ isPackaged: false }).check({ manual: true })).phase).toBe("disabled")
   })
 })
