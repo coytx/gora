@@ -81,6 +81,15 @@ function makeRig(options: RigOptions = {}) {
 
 const ctx = { chatId: "chat1" }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+/** Delivery is async (file import, DB): wait for the n-th note instead of guessing a delay, then one more tick so a duplicate would show. */
+async function notesPosted(r: { notes: unknown[] }, n: number, timeoutMs = 10_000): Promise<void> {
+  const start = Date.now()
+  while (r.notes.length < n) {
+    if (Date.now() - start > timeoutMs) throw new Error(`Timed out waiting for ${n} note(s); got ${r.notes.length}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+  await settle()
+}
 
 describe("agent image generation: the spend guard", () => {
   it("a cheap call runs at once, is waited for, and returns the saved file with markdown; no note is posted for it", async () => {
@@ -205,7 +214,7 @@ describe("agent generation: the approval request", () => {
     await r.finishOk(id, { costUsd: 0.08 })
     r.agent.onSettled(id) // the hook firing twice (restart, race) must not post twice
     await r.agent.reconcile()
-    await settle()
+    await notesPosted(r, 1)
     expect(r.notes).toHaveLength(1)
     const note = r.notes[0]!
     expect(note.subChatId).toBe("sub-chat1")
@@ -263,7 +272,7 @@ describe("agent jobs: completion", () => {
     expect(await r.agent.job(ctx, { id })).toMatchObject({ ok: true, status: "queued" })
     env.store.update(id, { status: "running" })
     await r.finishOk(id, { costUsd: 0.4 })
-    await settle()
+    await notesPosted(r, 1)
     expect(r.notes).toHaveLength(1)
     const studio = readStudioAgentNote(r.notes[0]!.message.metadata)!
     expect(studio).toMatchObject({ kind: "video", status: "done", costUsd: 0.4, modelLabel: "Video One" })
@@ -282,7 +291,7 @@ describe("agent jobs: completion", () => {
     expect(calls).toBeGreaterThan(100)
     expect(pending).toMatchObject({ ok: true, pending: true, jobId: expect.any(String) })
     await r.finishOk(pending.jobId as string)
-    await settle()
+    await notesPosted(r, 1)
     expect(r.notes).toHaveLength(1)
     expect(readStudioAgentNote(r.notes[0]!.message.metadata)).toMatchObject({ status: "done" })
   })
@@ -291,7 +300,7 @@ describe("agent jobs: completion", () => {
     const r = makeRig({ guard: { approveAboveUsd: 5, monthlyCapUsd: 20 } })
     const { jobId } = (await r.agent.generateVideo(ctx, { prompt: "x", model: "openrouter:vendor/video-1", duration: 4 })) as unknown as { jobId: string }
     r.finishFailed(jobId, 0.4)
-    await settle()
+    await notesPosted(r, 1)
     expect(r.notes).toHaveLength(1)
     expect(readServiceJobNote(r.notes[0]!.message.metadata)).toMatchObject({ status: "failed", reason: "download-failed" })
     expect(readStudioAgentNote(r.notes[0]!.message.metadata)).toMatchObject({ status: "failed", code: "download-failed", costUsd: 0.4 })
@@ -375,7 +384,7 @@ describe("agent jobs: open clients are told", () => {
     let atEnd: { notes: number; live: number } | null = null
     r.changed.mockImplementation((_chat: string, _sub: string, active: boolean) => { if (!active) atEnd = { notes: r.notes.length, live: r.agent.activeSubChats().length } })
     await r.finishOk(id, { costUsd: 1.6 })
-    await settle()
+    await notesPosted(r, 1)
     expect(r.notes).toHaveLength(1)
     expect(atEnd).toEqual({ notes: 1, live: 0 })
     expect(r.changed.mock.calls).toEqual([["chat1", "sub-chat1", true], ["chat1", "sub-chat1", false]])
@@ -520,7 +529,7 @@ describe("agent generation: concurrency and the money in flight", () => {
     const result = await r.agent.generateImage(ctx, { prompt: "fox" }, stop.signal)
     expect(result).toMatchObject({ ok: true, pending: true })
     await r.finishOk(r.generationIds()[0]!)
-    await settle()
+    await notesPosted(r, 1)
     expect(r.notes).toHaveLength(1)
   })
 

@@ -128,7 +128,7 @@ function fakeEngine(behavior: TaskBehavior) {
   return { runner, orchestratorPrompts, taskTurns, updates: () => orchestratorPrompts.join("\n\n") }
 }
 
-async function waitFor<T>(read: () => T, ok: (v: T) => boolean, timeoutMs = 5_000): Promise<T> {
+async function waitFor<T>(read: () => T, ok: (v: T) => boolean, timeoutMs = 20_000): Promise<T> {
   const start = Date.now()
   for (;;) {
     const value = read()

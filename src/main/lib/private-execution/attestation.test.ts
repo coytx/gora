@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { realpathSync } from "node:fs"
 import {
   chmod,
   mkdir,
@@ -21,6 +22,16 @@ import {
   probePrivatePersistenceBoundary,
 } from "./attestation"
 import type { PrivateInvocation, PrivateProviderAdapter } from "./contracts"
+
+// Canonical (non-symlink) root-owned executables. /usr/bin/true is itself a
+// symlink into a multicall binary on newer distros (Ubuntu 26.04 rust
+// coreutils), and the attestation rightly refuses a launch path that is an
+// alias, so the fixtures must use the canonical path. The second one must be a
+// different file than the first (true and false share one binary there).
+const SYSTEM_TRUE = realpathSync("/usr/bin/true")
+const SYSTEM_OTHER = ["/usr/bin/false", "/bin/sh", "/usr/bin/env", "/usr/bin/cat"]
+  .map((path) => realpathSync(path))
+  .find((path) => path !== SYSTEM_TRUE) as string
 
 const hooks = vi.hoisted(() => ({
   /** Runs after each realpath of the scanner, to change links mid-scan. */
@@ -61,12 +72,12 @@ async function fixture(providerId: "claude-code" | "codex" = "claude-code") {
         ? "codex-exec-ephemeral"
         : "claude-no-session-persistence",
     nativeLogRoots: [native],
-    ...(providerId === "codex" ? { executablePath: "/usr/bin/true" } : {}),
+    ...(providerId === "codex" ? { executablePath: SYSTEM_TRUE } : {}),
     fingerprint: async () =>
       createHash("sha256")
         .update(
           providerId === "codex"
-            ? await readFile("/usr/bin/true")
+            ? await readFile(SYSTEM_TRUE)
             : "fixture-executable",
         )
         .update("fixture-account-and-policy")
@@ -118,7 +129,7 @@ async function latest(f: Awaited<ReturnType<typeof fixture>>) {
 }
 async function arg0(
   f: Awaited<ReturnType<typeof fixture>>,
-  target = "/usr/bin/true",
+  target = SYSTEM_TRUE,
   name = "apply_patch",
   directory = "codex-arg0fixture",
 ) {
@@ -395,7 +406,7 @@ describe("private Codex standard arg0 executable aliases", () => {
       "codex-linux-sandbox",
       "codex-execve-wrapper",
     ])
-      await arg0(f, "/usr/bin/true", name)
+      await arg0(f, SYSTEM_TRUE, name)
     expect(isVerifiedPrivateAttestation(await f.attest())).toBe(true)
     expect(f.calls()).toBe(1)
   })
@@ -416,7 +427,7 @@ describe("private Codex standard arg0 executable aliases", () => {
       const f = await fixture("codex")
       await arg0(
         f,
-        kind === "target" ? "/usr/bin/false" : "/usr/bin/true",
+        kind === "target" ? SYSTEM_OTHER : SYSTEM_TRUE,
         kind === "basename" ? "other" : "apply_patch",
         kind === "path" ? "other" : "codex-arg0fixture",
       )
@@ -431,7 +442,7 @@ describe("private Codex standard arg0 executable aliases", () => {
       helper = join(directory, "apply_patch")
     f.invoke(async () => {
       await unlink(helper)
-      await symlink("/usr/bin/false", helper)
+      await symlink(SYSTEM_OTHER, helper)
     })
     await expect(f.attest()).rejects.toThrow("PRIVATE_CANARY_SCAN_SYMLINK")
     expect(f.calls()).toBe(1)
@@ -451,7 +462,7 @@ describe("private Codex standard arg0 executable aliases", () => {
   it("refuses an executable selected through a mutable alias despite an immutable target", async () => {
     const f = await fixture("codex"),
       alias = join(f.root, "executable-alias")
-    await symlink("/usr/bin/true", alias)
+    await symlink(SYSTEM_TRUE, alias)
     Object.assign(f.adapter, { executablePath: alias })
     await arg0(f)
     await expect(f.attest()).rejects.toThrow("PRIVATE_CANARY_SCAN_SYMLINK")

@@ -127,6 +127,8 @@ beforeEach(() => {
   spy.hooks.length = 0
   spy.client.length = 0
   spy.queries["projects.list"] = { data: [project], isLoading: false, isError: false, error: null }
+  // The shell waits for the device role (access.me) before it bootstraps Home or shows the provider screen.
+  spy.queries["runtimeTarget.access.me"] = { data: { isOwner: true }, isLoading: false, isError: false, error: null }
   appStore.set(selectedProjectAtom, project)
   resetRuntimeTargetForTests()
   snap.value = { ready: true, state: null }
