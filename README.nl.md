@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Zelf gehoste orchestrator voor AI-codeeragents.</b><br>
 Eén verzoek wordt een plan. Claude Code, Codex, Kimi en lokale modellen voeren het parallel uit op je eigen server. Je beantwoordt hun vragen vanaf je telefoon en maakt alles ongedaan wat je niet bevalt.</p>
@@ -167,6 +167,58 @@ De server plant, start agenten, houdt hun runs gaande terwijl je laptop slaapt e
 
 Gora praat alleen met diensten die jij instelt: agentaanbieders en modeleindpunten met je eigen sleutels, je server en optionele openbare CDN's als je die inschakelt. De AI raakt je computer alleen aan via tools die jij toestaat.
 
+## FAQ
+
+### Wat gebeurt er als twee agents hetzelfde bestand aanraken?
+
+Gora probeert te voorkomen dat ze dat tegelijk doen. Wanneer de hoofdagent een taak aanmaakt, geeft hij de paden op die de taak mag wijzigen (`scopePaths`). Overlapt een nieuwe schrijvende taak met een actieve (hetzelfde bestand, of een pad binnen de map van de ander), dan zet Gora hem automatisch achter de eerdere, en hij start zelf zodra die klaar is. Planningstaken die alleen lezen worden nooit opgehouden, en een taak die op jouw antwoord wacht blokkeert niemand.
+
+De grenzen: dit werkt op de paden die de hoofdagent heeft opgegeven, op bestands- en mapniveau, niet per regel. Gora kijkt niet wat een agent werkelijk bewerkt, dus een niet-opgegeven wijziging wordt hier niet opgemerkt. Het is ook geen globale planner: een nieuwe taak wordt vergeleken met de al actieve taken in dezelfde projectchat. Wordt een plan door te brede paden bijna sequentieel, dan meldt Gora dat aan de hoofdagent, die de paden moet versmallen of gedeelde bestanden in één taak moet onderbrengen.
+
+### En als hetzelfde bestand toch op twee plekken verandert?
+
+Het conflict komt boven wanneer afgerond werk in de hoofdbranch wordt samengevoegd. Gora voegt per project één taak tegelijk samen, in de volgorde waarin ze klaar zijn. Geeft een merge een conflict, dan wordt die afgebroken (de hoofdbranch blijft onaangeroerd) en wordt de agent van de taak één keer gevraagd de huidige hoofdbranch in zijn kopie te mergen, elke overlap op te lossen met behoud van beide bedoelingen, zijn controles opnieuw te draaien en opnieuw klaar te melden. Daarna voegt Gora het werk zelf opnieuw samen. Een mens is niet nodig; lukt het de agent niet, dan toont de kaart de conflicterende bestanden en wordt de hoofdchat op de hoogte gesteld.
+
+### Wie controleert het werk voordat het op main landt? Wordt het gecombineerde resultaat getest?
+
+Elke taakagent draait zijn eigen controles in zijn eigen worktree voordat hij klaar meldt (typecheck, tests, wat het project in `.gora/checks.yaml` definieert). De controles lopen via een register dat de invoer een vingerafdruk geeft: een geslaagde controle wordt niet herhaald zolang de invoer niet verandert, en een mislukking wordt nooit gecachet.
+
+Het testen van het gecombineerde resultaat van meerdere taken vóór de automatische merge (een merge-wachtrij die je tests draait op de som van de wijzigingen en incompatibele API's vangt) komt in een van de komende updates. Tot dan kan een merge die tekstueel schoon maar inhoudelijk incompatibel is op main belanden. Wat er nu is: de hoofdagent moet na de helpers zelf de controles draaien en de integratie herstellen; taken met `dependsOn` starten met het afgeronde werk van hun voorgangers al samengevoegd; elke automatische merge is een eigen commit met een knop "Ongedaan maken". Een project kan ook op handmatige modus worden gezet, waarbij je elk resultaat zelf bekijkt en accepteert.
+
+### En migraties en gedeelde bestanden die "van niemand" zijn?
+
+Er is geen aparte migratievergrendeling. Dezelfde mechanismen gelden: geef de migratiemap op in de scope van de taak die er eigenaar van is, en taken die haar ook opgeven komen erachter in de wachtrij. Breekt je eigen wijziging een test of fixture buiten je scope (bijvoorbeeld een controle op de "laatste migratie"), dan moet de agent dat met de kleinst mogelijke aanpassing herstellen en in zijn rapport vermelden in plaats van te stoppen om te vragen. Vragen over geld, verwijderen, publiceren, inloggegevens en alles wat onomkeerbaar is gaan nog steeds naar jou.
+
+### Moet ik handmatig rebasen?
+
+Nee. Afgerond werk wordt automatisch in de hoofdbranch gemerged (merge, geen rebase), als een eigen commit die "Ongedaan maken" exact terugdraait. Heeft je hoofdmap niet-opgeslagen wijzigingen, dan merget Gora ernaast en raakt nooit de bestanden aan die je bewerkt; verandert het werk precies die bestanden, dan wacht het tot je opslaat. Alleen projecten in handmatige modus vragen dat je op accepteren klikt.
+
+### Delen worktrees poorten en databases?
+
+Bestanden niet: elke taak heeft zijn eigen git-worktree. De runtime is voorlopig nog gedeeld: agents op een server gebruiken een rootless Docker-daemon en publiceren testpoorten uit één bereik (standaard 20000-20999). Een eigen poortblok en een wegwerpdatabase per taak komen in toekomstige updates. Agents moeten hun compose-projecten een naam geven, geheugenlimieten instellen, geen vaste poorten gebruiken en hun containers afsluiten als ze klaar zijn. Zware jobs lopen via een gedeelde wachtrij zodat ze het geheugen niet opslokken, containers kunnen het label `gora.task` dragen en worden verwijderd wanneer hun taak eindigt, en een opruimer stopt containers die ouder zijn dan 24 uur.
+
+### Hoe voorkom je in het algemeen dat worktrees elkaar in de weg zitten?
+
+Een eigen worktree en branch per taak, gescheiden scopes, automatische volgorde bij overlap, helpers die in andermans map geen git draaien of pakketten installeren, één merge tegelijk per project en resourcelimieten voor de processen van agents. Al het andere is het werk van de hoofdagent bij het opdelen van de taken.
+
+### Klopt het dat "wachtrijen lastiger zijn dan parallellisme"? Ben ik de halve dag kwijt aan conflicten?
+
+De wachtrij is inderdaad het lastige deel, en Gora dekt het gewone geval: overlap van opgegeven scopes wordt een volgorde. Hoe goed dat werkt hangt af van hoe het werk is opgedeeld, daarom moet de hoofdagent veel kleine taken met gescheiden paden verkiezen, `dependsOn` alleen gebruiken als een taak echt de uitkomst van zijn voorganger leest (een afhankelijke taak wacht op de hele keten) en eerst een gedeelde contracttaak doen. In de praktijk gaan conflicten terug naar de agent die ze veroorzaakte, niet naar jou.
+
+### Waar draaien de agents? Moet ik de server in de gaten houden?
+
+Op een server van jezelf (Linux, Docker). Het installatieprogramma zet de Gora-server op, en een optioneel hostscript richt een rootless Docker-daemon voor de agents in, met geheugen- en CPU-plafonds en de genoemde opruimer. Vóór een serverupdate gaat Gora in drain-modus: lopende taken slaan hun werk op in een WIP-commit en pauzeren, er start niets nieuws, en na de herstart gaan de taken vanzelf verder. De telefoon-app en de desktop verbinden weer met dezelfde server.
+
+### Zijn de installers ondertekend? Is zelf hosten veilig?
+
+Gedeeltelijk. De updates zelf worden geverifieerd: elke release bevat een met Ed25519 ondertekend manifest, de app controleert de handtekening met een ingebouwde sleutel en daarna de sha256 en grootte van de download voordat er iets wordt geïnstalleerd. De installers zijn nog niet ondertekend met Apple- of Windows-certificaten. macOS-builds uit de CI zijn ad-hoc ondertekend (zonder Apple Developer ID), dus Gatekeeper vraagt je de eerste start te bevestigen. Windows-builds zijn niet ondertekend en SmartScreen waarschuwt; automatische updates op Windows staan standaard uit en zijn niet getest op een echte Windows-machine. De server draait als container: pin de image op digest in het installatieprogramma en controleer de `SHA256SUMS` van een release als je die handmatig downloadt. Het ondertekenen van de installers met Apple- en Windows-certificaten en het ondertekenen van de serverimage komen in toekomstige updates.
+
+### Mythes
+
+**"De halve dag gaat op aan conflicten."** Conflicten worden automatisch opgelost door de agent die de taak bezit, en pas nadat Gora taken met overlappende opgegeven scopes al in een volgorde heeft gezet. Logische conflicten die een tekstuele merge niet ziet, worden gedekt door de merge-wachtrij die het gecombineerde resultaat test, gepland voor de komende updates; tot dan is het antwoord "Ongedaan maken" en een betere opdeling, geen handmatige rebase.
+
+**"Multi-agent is lege praat als je niet tegelijk één bestand kunt bewerken."** Gora probeert helemaal niet twee agents tegelijk in hetzelfde bestand te laten schrijven. Het zet ze in een wachtrij, wat goedkoper en veiliger is dan twee live bewerkingen samenvoegen: parallel gaat het werk aan onafhankelijke bestanden, en gedeelde bestanden gaan na elkaar.
+
 ## Roadmap
 
 | Wanneer | Wat |
@@ -174,6 +226,9 @@ Gora praat alleen met diensten die jij instelt: agentaanbieders en modeleindpunt
 | Voor 2026-12-12 | Kant-en-klare Android-APK in Releases |
 | Daarna | Ondertekende en genotariseerde macOS-builds; ondertekende Windows-installer |
 | Daarna | Serverimage gepubliceerd bij elke release-tag |
+| Daarna | Merge-wachtrij die de gecombineerde wijzigingen test vóór de automatische merge |
+| Daarna | Eigen poortblok en wegwerpdatabase per taak |
+| Daarna | Ondertekende serverimage |
 
 Details in [ROADMAP.md](ROADMAP.md).
 

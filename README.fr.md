@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Orchestrateur auto-hébergé pour agents de programmation IA.</b><br>
 Une demande devient un plan. Claude Code, Codex, Kimi et des modèles locaux l'exécutent en parallèle sur votre serveur. Vous répondez à leurs questions depuis votre téléphone et annulez tout ce qui ne vous plaît pas.</p>
@@ -167,6 +167,58 @@ Le serveur planifie, lance les agents, maintient leurs exécutions pendant que v
 
 Gora ne contacte que les services que vous configurez : fournisseurs d'agents et points d'accès de modèles avec vos propres clés, votre serveur, et des CDN publics facultatifs si vous les activez. L'IA ne touche votre ordinateur qu'à travers les outils que vous autorisez.
 
+## FAQ
+
+### Que se passe-t-il quand deux agents touchent le même fichier ?
+
+Gora essaie de les empêcher de le faire en même temps. Quand l'agent principal crée une tâche, il indique les chemins qu'elle peut modifier (`scopePaths`). Si une nouvelle tâche d'écriture chevauche une tâche active (même fichier, ou chemin à l'intérieur du dossier de l'autre), Gora la place automatiquement après la précédente, et elle démarre toute seule quand celle-ci est terminée. Les tâches de plan en lecture seule ne sont jamais retardées, et une tâche en attente de votre réponse ne bloque personne.
+
+Les limites : cela fonctionne sur les chemins déclarés par l'agent principal, au niveau des fichiers et dossiers, pas des lignes. Gora ne surveille pas ce qu'un agent modifie réellement ; une modification non déclarée n'est donc pas détectée ici. Ce n'est pas non plus un ordonnanceur global : une nouvelle tâche est comparée aux tâches déjà actives du même chat de projet. Si, à cause de chemins trop larges, un plan devient presque séquentiel, Gora le signale à l'agent principal, qui doit resserrer les chemins ou regrouper les fichiers partagés dans une seule tâche.
+
+### Et si le même fichier est quand même modifié à deux endroits ?
+
+Le conflit apparaît quand le travail terminé est fusionné dans la branche principale. Gora fusionne une tâche à la fois par projet, dans l'ordre de fin. Si la fusion entre en conflit, elle est annulée (la branche principale reste intacte) et l'agent de la tâche est prié une fois de fusionner la branche principale actuelle dans sa copie, de résoudre chaque chevauchement en respectant l'intention des deux côtés, de relancer ses vérifications et de rendre compte à nouveau. Gora refusionne ensuite le travail d'elle-même. Aucun humain n'est nécessaire ; si l'agent n'y arrive pas, la carte affiche les fichiers en conflit et le chat principal est prévenu.
+
+### Qui vérifie le travail avant qu'il n'arrive sur main ? Le résultat combiné est-il testé ?
+
+Chaque agent exécute ses propres vérifications dans son worktree avant de déclarer avoir terminé (typecheck, tests, ce que le projet définit dans `.gora/checks.yaml`). Les vérifications passent par un registre qui calcule l'empreinte des entrées : une vérification réussie n'est pas relancée tant que ses entrées ne changent pas, et un échec n'est jamais mis en cache.
+
+Tester le résultat combiné de plusieurs tâches avant la fusion automatique (une file de fusion qui exécute vos tests sur la somme des changements et détecte les API incompatibles) arrivera dans l'une des prochaines mises à jour. En attendant, une fusion propre sur le texte mais incompatible sur le fond peut atteindre main. Ce qui existe à la place : l'agent principal doit, après les assistants, lancer lui-même les vérifications et réparer l'intégration ; les tâches avec `dependsOn` démarrent avec le travail terminé de leurs prédécesseurs déjà fusionné ; chaque fusion automatique est un commit à part avec un bouton « Annuler ». Un projet peut aussi passer en mode manuel, où vous relisez et acceptez chaque résultat vous-même.
+
+### Et les migrations et les fichiers partagés qui n'appartiennent à personne ?
+
+Il n'y a pas de verrou spécifique pour les migrations. Les mêmes mécanismes s'appliquent : déclarez le dossier des migrations dans le périmètre de la tâche qui en est responsable, et les tâches qui le déclarent aussi se placent derrière elle. Si votre propre changement casse un test ou une fixture hors de votre périmètre (par exemple une assertion sur la « dernière migration »), l'agent doit le corriger par la plus petite modification possible et la lister dans son rapport plutôt que de s'arrêter pour demander. Les questions sur l'argent, la suppression, la publication, les identifiants et tout ce qui est irréversible vous reviennent toujours.
+
+### Faut-il rebaser à la main ?
+
+Non. Le travail terminé est fusionné (merge, pas rebase) dans la branche principale automatiquement, avec un commit de fusion que « Annuler » inverse exactement. Si votre dossier principal contient des modifications non enregistrées, Gora fusionne à côté et ne touche jamais aux fichiers que vous éditez ; si le travail change justement ces fichiers, il attend que vous enregistriez. Seuls les projets en mode manuel exigent que vous cliquiez sur accepter.
+
+### Les worktrees partagent-ils les ports et les bases de données ?
+
+Les fichiers, non : chaque tâche a son propre worktree git. L'exécution reste partagée pour l'instant : les agents sur un serveur utilisent un démon Docker rootless et publient des ports de test dans une seule plage (20000-20999 par défaut). Un bloc de ports et une base de données jetable par tâche arriveront dans de futures mises à jour. Les agents doivent nommer leurs projets compose, fixer des limites de mémoire, éviter les ports fixes et arrêter leurs conteneurs en fin de test. Les tâches lourdes passent par une file partagée pour ne pas épuiser la mémoire, les conteneurs peuvent porter l'étiquette `gora.task` et sont supprimés à la fin de leur tâche, et un nettoyeur arrête les conteneurs de plus de 24 heures.
+
+### Comment éviter, en général, que les worktrees se marchent dessus ?
+
+Un worktree et une branche par tâche, des périmètres disjoints, un ordre automatique en cas de chevauchement, des assistants qui n'exécutent pas git ni n'installent de paquets dans le dossier d'un autre, une fusion à la fois par projet et des limites de ressources pour les processus des agents. Le reste relève de l'agent principal lorsqu'il découpe le travail.
+
+### Est-il vrai que « la file est plus difficile que le parallélisme » ? Vais-je passer la moitié de la journée sur les conflits ?
+
+La file est bien la partie difficile, et Gora couvre le cas courant : un chevauchement de périmètres déclarés devient un ordre. Le résultat dépend de la qualité du découpage ; l'agent principal doit donc préférer de nombreuses petites tâches aux chemins disjoints, n'utiliser `dependsOn` que lorsqu'une tâche lit réellement le résultat de sa prédécesseure (une tâche dépendante attend toute la chaîne) et commencer par une tâche de contrat partagé. En pratique, les conflits retournent à l'agent qui les a causés, pas à vous.
+
+### Où tournent les agents ? Dois-je surveiller le serveur ?
+
+Sur un serveur qui vous appartient (Linux, Docker). L'installateur met en place le serveur Gora, et un script d'hôte facultatif prépare un démon Docker rootless pour les agents, avec des plafonds de mémoire et de CPU et le nettoyeur mentionné. Avant une mise à jour du serveur, Gora passe en mode drain : les tâches en cours sauvegardent leur travail dans un commit WIP et se mettent en pause, rien de nouveau ne démarre, et les tâches reprennent d'elles-mêmes après le redémarrage. L'application mobile et le bureau se reconnectent au même serveur.
+
+### Les installateurs sont-ils signés ? L'auto-hébergement est-il sûr ?
+
+En partie. Les mises à jour elles-mêmes sont vérifiées : chaque version porte un manifeste signé en Ed25519 ; l'application contrôle la signature avec une clé intégrée, puis le sha256 et la taille du téléchargement, avant d'installer quoi que ce soit. Les installateurs, eux, ne sont pas encore signés avec des certificats Apple ou Windows. Les builds macOS issus de la CI sont signés ad hoc (sans Apple Developer ID), donc Gatekeeper vous demandera de confirmer le premier lancement. Les builds Windows ne sont pas signés et SmartScreen vous avertira ; les mises à jour automatiques sous Windows sont désactivées par défaut et n'ont pas été testées sur une vraie machine Windows. Le serveur tourne en conteneur : épinglez l'image par digest dans l'installateur et vérifiez le `SHA256SUMS` d'une version si vous la téléchargez à la main. La signature des installateurs avec des certificats Apple et Windows et la signature de l'image du serveur arriveront dans de futures mises à jour.
+
+### Mythes
+
+**« La moitié de la journée part en résolution de conflits. »** Les conflits sont résolus automatiquement par l'agent propriétaire de la tâche, et seulement après que Gora a déjà mis en ordre les tâches dont les périmètres déclarés se chevauchent. Les conflits logiques qu'une fusion textuelle ne voit pas seront couverts par la file de fusion qui teste le résultat combiné, prévue dans les prochaines mises à jour ; d'ici là, la réponse est « Annuler » et un meilleur découpage, pas un rebase manuel.
+
+**« Le multi-agent, c'est du vent si l'on ne peut pas éditer un même fichier en même temps. »** Gora n'essaie pas de laisser deux agents écrire dans le même fichier simultanément. Elle les met en file, ce qui est moins coûteux et plus sûr que de fusionner deux modifications en direct : le travail en parallèle porte sur des fichiers indépendants, et les fichiers partagés passent l'un après l'autre.
+
 ## Feuille de route
 
 | Quand | Quoi |
@@ -174,6 +226,9 @@ Gora ne contacte que les services que vous configurez : fournisseurs d'agents et
 | D'ici le 2026-12-12 | APK Android précompilé dans Releases |
 | Ensuite | Builds macOS signés et notarisés ; installateur Windows signé |
 | Ensuite | Image serveur publiée à chaque tag de release |
+| Ensuite | File de fusion qui teste les changements combinés avant la fusion automatique |
+| Ensuite | Bloc de ports dédié et base de données jetable par tâche |
+| Ensuite | Image du serveur signée |
 
 Détails dans [ROADMAP.md](ROADMAP.md).
 

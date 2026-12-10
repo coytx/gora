@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Оркестратор ШІ-агентів для розробки на вашому сервері.</b><br>
 Один запит перетворюється на план. Claude Code, Codex, Kimi та локальні моделі виконують його паралельно на вашому сервері. Ви відповідаєте на їхні запитання з телефона й скасовуєте все, що не сподобалося.</p>

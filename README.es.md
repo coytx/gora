@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Orquestador autoalojado para agentes de programación con IA.</b><br>
 Una petición se convierte en un plan. Claude Code, Codex, Kimi y modelos locales lo ejecutan en paralelo en tu servidor. Respondes a sus preguntas desde el móvil y deshaces lo que no te guste.</p>
@@ -167,6 +167,58 @@ El servidor planifica, lanza agentes, mantiene sus ejecuciones mientras tu port�
 
 Gora solo habla con los servicios que tú configuras: proveedores de agentes y endpoints de modelos con tus propias claves, tu servidor y, si lo activas, CDN públicas opcionales. La IA toca tu ordenador solo mediante las herramientas que concedes.
 
+## FAQ
+
+### ¿Qué pasa si dos agentes tocan el mismo archivo?
+
+Gora intenta evitar que lo hagan a la vez. Cuando el agente principal crea una tarea, indica las rutas que puede modificar (`scopePaths`). Si una nueva tarea de escritura se solapa con una activa (el mismo archivo, o una ruta dentro de la carpeta de la otra), Gora la pone automáticamente detrás de la anterior y arranca sola cuando esa termina. Las tareas de plan de solo lectura nunca se retrasan, y una tarea parada esperando tu respuesta no bloquea a nadie.
+
+Los límites: funciona con las rutas que declaró el agente principal, a nivel de archivo y carpeta, no de línea. Gora no vigila lo que un agente edita realmente, así que una edición no declarada no se detecta aquí. Tampoco es un planificador global: una tarea nueva se compara con las tareas ya activas del mismo chat de proyecto. Si por rutas demasiado amplias el plan queda casi en serie, Gora se lo indica al agente principal, que debe acotar las rutas o reunir los archivos compartidos en una sola tarea.
+
+### ¿Y si el mismo archivo cambia igualmente en dos sitios?
+
+El conflicto aparece al incorporar el trabajo terminado a la rama principal. Gora incorpora una tarea cada vez por proyecto, en el orden en que terminan. Si la fusión entra en conflicto, se aborta (la rama principal queda intacta) y se pide una vez al agente de la propia tarea que fusione la rama principal actual en su copia, resuelva cada solapamiento respetando la intención de ambos lados, vuelva a ejecutar sus comprobaciones e informe de nuevo. Después Gora la incorpora otra vez por sí misma. No hace falta una persona; si el agente no lo consigue, la tarjeta muestra los archivos en conflicto y se avisa al chat principal.
+
+### ¿Quién comprueba el trabajo antes de que llegue a main? ¿Se prueba el resultado combinado?
+
+Cada agente ejecuta sus propias comprobaciones en su worktree antes de informar de que ha terminado (typecheck, tests, lo que el proyecto defina en `.gora/checks.yaml`). Las comprobaciones pasan por un registro que calcula una huella de las entradas: una comprobación superada no se repite mientras sus entradas no cambien, y un fallo nunca se guarda en caché.
+
+Probar el resultado combinado de varias tareas antes de la fusión automática (una cola de fusión que ejecuta tus tests sobre la suma de los cambios y detecta APIs incompatibles) llegará en una de las próximas actualizaciones. De momento, una fusión limpia en el texto pero incompatible en el significado puede llegar a main. Lo que hay mientras tanto: al agente principal se le indica que, tras los ayudantes, ejecute él mismo las comprobaciones y arregle la integración; las tareas con `dependsOn` arrancan con el trabajo terminado de sus predecesoras ya fusionado; cada incorporación automática es un commit propio con un botón «Deshacer». Además, un proyecto puede pasar a modo manual, donde revisas y aceptas cada resultado tú mismo.
+
+### ¿Y las migraciones y los archivos compartidos que «no son de nadie»?
+
+No hay un bloqueo específico de migraciones. Valen los mismos mecanismos: declara la carpeta de migraciones en el alcance de la tarea que es su dueña, y las tareas que también la declaren se pondrán en cola detrás. Si tu propio cambio rompe un test o un fixture fuera de tu alcance (por ejemplo una aserción de «última migración»), al agente se le indica que lo arregle con la edición mínima y lo anote en su informe, en lugar de detenerse a preguntar. Las preguntas sobre dinero, borrado, publicación, credenciales o cualquier cosa irreversible siguen llegándote a ti.
+
+### ¿Hay que hacer rebase a mano?
+
+No. El trabajo terminado se fusiona (merge, no rebase) en la rama principal automáticamente, con un commit de fusión que «Deshacer» revierte exactamente. Si tu carpeta principal tiene ediciones sin guardar, Gora fusiona a su lado y nunca toca los archivos que estás editando; si el trabajo cambia justo esos archivos, espera a que guardes. Solo los proyectos en modo manual requieren que pulses aceptar.
+
+### ¿Los worktrees comparten puertos y bases de datos?
+
+Los archivos no: cada tarea tiene su propio worktree de git. El entorno de ejecución sigue siendo compartido por ahora: los agentes en un servidor usan un demonio de Docker sin root y publican puertos de prueba de un único rango (20000-20999 por defecto). Un bloque de puertos propio y una base de datos desechable por tarea llegarán en futuras actualizaciones. A los agentes se les indica que nombren sus proyectos de compose, pongan límites de memoria, no usen puertos fijos y apaguen sus contenedores al terminar. Los trabajos pesados pasan por una cola compartida para no agotar la memoria, los contenedores pueden llevar la etiqueta `gora.task` y se eliminan cuando termina su tarea, y un limpiador detiene los contenedores de más de 24 horas.
+
+### ¿Cómo se evita en general que los worktrees se pisen?
+
+Un worktree y una rama por tarea, alcances separados, orden automático cuando se solapan, ayudantes que no ejecutan git ni instalan paquetes en carpetas ajenas, una incorporación a la vez por proyecto y límites de recursos para los procesos de los agentes. Todo lo demás es trabajo del agente principal al dividir las tareas.
+
+### ¿Es verdad que «la cola es más difícil que el paralelismo»? ¿Pasaré medio día resolviendo conflictos?
+
+La cola es la parte difícil, y Gora cubre el caso habitual: un solapamiento de alcances declarados se convierte en orden. Lo bien que funcione depende de cómo se divida el trabajo, por eso al agente principal se le indica que prefiera muchas tareas pequeñas con rutas separadas, que use `dependsOn` solo cuando una tarea realmente lee el resultado de su predecesora (una dependiente espera a toda la cadena) y que haga primero una tarea de contrato compartido. En la práctica los conflictos vuelven al agente que los causó, no a ti.
+
+### ¿Dónde se ejecutan los agentes? ¿Tengo que cuidar el servidor?
+
+En un servidor tuyo (Linux, Docker). El instalador configura el servidor de Gora, y un script opcional del host prepara un demonio de Docker sin root para los agentes, con techos de memoria y CPU y el limpiador mencionado. Antes de actualizar el servidor, Gora entra en modo drain: las tareas en curso guardan su trabajo en un commit WIP y se pausan, no arranca nada nuevo, y tras el reinicio las tareas continúan solas. La app del móvil y el escritorio se reconectan al mismo servidor.
+
+### ¿Están firmados los instaladores? ¿Es seguro el autoalojamiento?
+
+En parte. Las actualizaciones en sí se verifican: cada versión lleva un manifiesto firmado con Ed25519, la app comprueba la firma con una clave incorporada y luego el sha256 y el tamaño de la descarga antes de instalar nada. Lo que aún no está firmado con certificados de Apple ni de Windows son los instaladores. Las compilaciones de macOS de la CI llevan firma ad-hoc (sin Apple Developer ID), por lo que Gatekeeper te pedirá confirmar el primer arranque. Las de Windows no están firmadas y SmartScreen avisará; las actualizaciones automáticas en Windows están desactivadas por defecto y no se han probado en un Windows real. El servidor se ejecuta como contenedor: fija la imagen por digest en el instalador y verifica el `SHA256SUMS` de una versión si la descargas a mano. La firma de los instaladores con certificados de Apple y Windows y la firma de la imagen del servidor llegarán en futuras actualizaciones.
+
+### Mitos
+
+**«Medio día se va en resolver conflictos».** Los conflictos los resuelve el agente dueño de la tarea, automáticamente, y solo después de que Gora haya puesto en orden las tareas con alcances solapados. Los conflictos lógicos que una fusión de texto no ve los cubrirá la cola de fusión que prueba el resultado combinado, prevista para las próximas actualizaciones; hasta entonces la respuesta es «Deshacer» y una mejor división, no un rebase manual.
+
+**«Multiagente es humo si no se puede editar un archivo a la vez».** Gora ni siquiera intenta que dos agentes escriban en el mismo archivo a la vez. Los pone en cola, que es más barato y seguro que fusionar dos ediciones en vivo: en paralelo va el trabajo sobre archivos independientes, y los archivos compartidos van uno tras otro.
+
 ## Hoja de ruta
 
 | Cuándo | Qué |
@@ -174,6 +226,9 @@ Gora solo habla con los servicios que tú configuras: proveedores de agentes y e
 | Antes del 2026-12-12 | APK de Android ya compilado en Releases |
 | Después | Compilaciones de macOS firmadas y notarizadas; instalador de Windows firmado |
 | Después | Imagen del servidor publicada en cada tag de release |
+| Después | Cola de fusión que prueba los cambios combinados antes de la fusión automática |
+| Después | Bloque de puertos propio y base de datos desechable por tarea |
+| Después | Imagen del servidor firmada |
 
 Detalles en [ROADMAP.md](ROADMAP.md).
 

@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Orchestratore self-hosted per agenti di programmazione IA.</b><br>
 Una richiesta diventa un piano. Claude Code, Codex, Kimi e modelli locali lo eseguono in parallelo sul tuo server. Rispondi alle loro domande dal telefono e annulli tutto ciò che non ti piace.</p>
@@ -167,6 +167,58 @@ Il server pianifica, avvia gli agenti, mantiene in corso le loro esecuzioni ment
 
 Gora parla solo con i servizi che configuri tu: fornitori di agenti ed endpoint di modelli con le tue chiavi, il tuo server e, se li attivi, CDN pubbliche facoltative. L'IA tocca il tuo computer solo tramite gli strumenti che concedi.
 
+## FAQ
+
+### Cosa succede se due agenti toccano lo stesso file?
+
+Gora cerca di impedire che lo facciano contemporaneamente. Quando l'agente principale crea un'attività, indica i percorsi che può modificare (`scopePaths`). Se una nuova attività di scrittura si sovrappone a una attiva (stesso file, o un percorso dentro la cartella dell'altra), Gora la mette automaticamente dopo la precedente, e parte da sola quando quella finisce. Le attività di piano in sola lettura non vengono mai ritardate, e un'attività ferma in attesa della tua risposta non blocca nessuno.
+
+I limiti: funziona sui percorsi dichiarati dall'agente principale, a livello di file e cartelle, non di riga. Gora non osserva ciò che un agente modifica davvero, quindi una modifica non dichiarata qui non viene rilevata. Inoltre non è uno scheduler globale: una nuova attività viene confrontata con le attività già attive della stessa chat di progetto. Se per via di percorsi troppo ampi un piano diventa quasi sequenziale, Gora lo segnala all'agente principale, che deve restringere i percorsi o riunire i file condivisi in un'unica attività.
+
+### E se lo stesso file cambia comunque in due punti?
+
+Il conflitto emerge quando il lavoro finito viene unito al ramo principale. Gora unisce un'attività alla volta per progetto, nell'ordine di completamento. Se l'unione va in conflitto, viene annullata (il ramo principale resta intatto) e all'agente dell'attività si chiede una volta di unire il ramo principale attuale nella sua copia, risolvere ogni sovrapposizione rispettando l'intento di entrambe le parti, rieseguire i controlli e segnalare di nuovo il completamento. Poi Gora lo unisce di nuovo da sola. Non serve una persona; se l'agente non ci riesce, la scheda mostra i file in conflitto e la chat principale viene avvisata.
+
+### Chi controlla il lavoro prima che arrivi su main? Il risultato combinato viene testato?
+
+Ogni agente esegue i propri controlli nel proprio worktree prima di dichiarare di aver finito (typecheck, test, qualunque cosa il progetto definisca in `.gora/checks.yaml`). I controlli passano per un registro che calcola l'impronta degli input: un controllo superato non viene ripetuto finché i suoi input non cambiano, e un fallimento non viene mai messo in cache.
+
+Testare il risultato combinato di più attività prima dell'unione automatica (una coda di merge che esegue i tuoi test sulla somma delle modifiche e individua API incompatibili) arriverà in uno dei prossimi aggiornamenti. Per ora un'unione pulita nel testo ma incompatibile nel significato può arrivare su main. Nel frattempo c'è questo: all'agente principale viene detto di eseguire lui stesso i controlli dopo gli aiutanti e di sistemare l'integrazione; le attività con `dependsOn` partono con il lavoro finito dei predecessori già unito; ogni unione automatica è un commit a sé con un pulsante «Annulla». Un progetto può inoltre passare alla modalità manuale, in cui rivedi e accetti ogni risultato tu stesso.
+
+### E le migrazioni e i file condivisi che «non sono di nessuno»?
+
+Non esiste un blocco dedicato alle migrazioni. Valgono gli stessi meccanismi: dichiara la cartella delle migrazioni nell'ambito dell'attività che ne è responsabile, e le attività che la dichiarano a loro volta si mettono in coda dietro di essa. Se la tua stessa modifica rompe un test o una fixture fuori dal tuo ambito (per esempio un'asserzione sull'«ultima migrazione»), all'agente viene detto di correggerlo con la modifica minima e di elencarla nel rapporto invece di fermarsi a chiedere. Le domande su denaro, cancellazioni, pubblicazione, credenziali e tutto ciò che è irreversibile continuano ad arrivare a te.
+
+### Serve un rebase a mano?
+
+No. Il lavoro finito viene unito (merge, non rebase) al ramo principale automaticamente, con un commit di merge che «Annulla» ripristina esattamente. Se la tua cartella principale ha modifiche non salvate, Gora unisce accanto a esse e non tocca mai i file che stai modificando; se il lavoro cambia proprio quei file, aspetta che tu salvi. Solo i progetti in modalità manuale richiedono che tu prema accetta.
+
+### I worktree condividono porte e database?
+
+I file no: ogni attività ha il proprio worktree git. L'ambiente di esecuzione per ora resta condiviso: gli agenti su un server usano un demone Docker rootless e pubblicano le porte di test da un unico intervallo (20000-20999 per impostazione predefinita). Un blocco di porte proprio e un database usa e getta per ogni attività arriveranno in aggiornamenti futuri. Agli agenti viene detto di dare un nome ai progetti compose, impostare limiti di memoria, evitare porte fisse e spegnere i container al termine. I lavori pesanti passano per una coda condivisa per non esaurire la memoria, i container possono portare l'etichetta `gora.task` e vengono rimossi quando finisce la loro attività, e un addetto alla pulizia ferma i container più vecchi di 24 ore.
+
+### In generale, come si evita che i worktree si pestino i piedi?
+
+Un worktree e un ramo per attività, ambiti disgiunti, ordine automatico in caso di sovrapposizione, aiutanti che non eseguono git né installano pacchetti nella cartella di altri, un'unione alla volta per progetto e limiti di risorse per i processi degli agenti. Tutto il resto è compito dell'agente principale quando divide il lavoro.
+
+### È vero che «la coda è più difficile del parallelismo»? Passerò mezza giornata a risolvere conflitti?
+
+La coda è davvero la parte difficile, e Gora copre il caso comune: una sovrapposizione di ambiti dichiarati diventa un ordine. Quanto funzioni bene dipende da come si divide il lavoro; per questo all'agente principale viene detto di preferire molte piccole attività con percorsi disgiunti, di usare `dependsOn` solo quando un'attività legge davvero il risultato della precedente (una dipendente aspetta tutta la catena) e di fare prima un'attività di contratto condiviso. In pratica i conflitti tornano all'agente che li ha causati, non a te.
+
+### Dove girano gli agenti? Devo badare al server?
+
+Su un server tuo (Linux, Docker). L'installer configura il server Gora, e uno script opzionale per l'host prepara un demone Docker rootless per gli agenti, con limiti di memoria e CPU e l'addetto alla pulizia citato sopra. Prima di aggiornare il server, Gora entra in modalità drain: le attività in corso salvano il lavoro in un commit WIP e vanno in pausa, non parte nulla di nuovo, e dopo il riavvio le attività riprendono da sole. L'app sul telefono e il desktop si riconnettono allo stesso server.
+
+### Gli installer sono firmati? L'auto-hosting è sicuro?
+
+In parte. Gli aggiornamenti in sé sono verificati: ogni release porta un manifesto firmato con Ed25519, l'app controlla la firma con una chiave incorporata e poi sha256 e dimensione del download prima di installare qualsiasi cosa. Gli installer, invece, non sono ancora firmati con certificati Apple o Windows. Le build macOS dalla CI hanno firma ad-hoc (senza Apple Developer ID), quindi Gatekeeper ti chiederà di confermare il primo avvio. Le build Windows non sono firmate e SmartScreen avviserà; gli aggiornamenti automatici su Windows sono disattivati per impostazione predefinita e non sono stati provati su un vero Windows. Il server gira come container: fissa l'immagine per digest nell'installer e verifica il `SHA256SUMS` di una release se la scarichi a mano. La firma degli installer con certificati Apple e Windows e la firma dell'immagine del server arriveranno in aggiornamenti futuri.
+
+### Miti
+
+**«Mezza giornata se ne va in conflitti.»** I conflitti li risolve l'agente proprietario dell'attività, automaticamente, e solo dopo che Gora ha già messo in ordine le attività con ambiti dichiarati sovrapposti. I conflitti logici che un merge testuale non vede saranno coperti dalla coda di merge che testa il risultato combinato, prevista nei prossimi aggiornamenti; fino ad allora la risposta è «Annulla» e una divisione migliore, non un rebase manuale.
+
+**«Il multi-agente è fumo se non si può modificare un file contemporaneamente.»** Gora non cerca nemmeno di far scrivere due agenti sullo stesso file nello stesso momento. Li mette in coda, il che è più economico e sicuro che unire due modifiche in corso: in parallelo va il lavoro sui file indipendenti, e i file condivisi vanno uno dopo l'altro.
+
 ## Roadmap
 
 | Quando | Cosa |
@@ -174,6 +226,9 @@ Gora parla solo con i servizi che configuri tu: fornitori di agenti ed endpoint 
 | Entro il 2026-12-12 | APK Android precompilato in Releases |
 | Poi | Build macOS firmate e notarizzate; installer Windows firmato |
 | Poi | Immagine del server pubblicata a ogni tag di release |
+| Poi | Coda di merge che testa le modifiche combinate prima dell'unione automatica |
+| Poi | Blocco di porte dedicato e database usa e getta per ogni attività |
+| Poi | Immagine del server firmata |
 
 Dettagli in [ROADMAP.md](ROADMAP.md).
 

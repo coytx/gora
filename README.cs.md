@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Vlastní orchestrátor AI programovacích agentů.</b><br>
 Jeden požadavek se změní na plán. Claude Code, Codex, Kimi a lokální modely ho provedou paralelně na vašem serveru. Na jejich otázky odpovídáte z telefonu a cokoli, co se vám nelíbí, vrátíte zpět.</p>
@@ -167,6 +167,58 @@ Server plánuje, spouští agenty, udržuje jejich běhy, zatímco notebook spí
 
 Gora komunikuje jen se službami, které nastavíte: poskytovatelé agentů a endpointy modelů s vašimi klíči, váš server a případně veřejné CDN, pokud je zapnete. AI se vašeho počítače dotýká jen přes nástroje, které povolíte.
 
+## FAQ
+
+### Co se stane, když dva agenti sáhnou na stejný soubor?
+
+Gora se snaží zabránit tomu, aby to dělali současně. Když hlavní agent vytvoří úkol, uvede cesty, které smí úkol měnit (`scopePaths`). Pokud se nový zapisující úkol překrývá s aktivním (stejný soubor nebo cesta uvnitř cizí složky), Gora ho automaticky zařadí za dřívější a ten se sám spustí, jakmile předchozí skončí. Plánovací úkoly jen pro čtení se nikdy nezdržují a úkol čekající na vaši odpověď nikoho neblokuje.
+
+Omezení: funguje to na cestách, které hlavní agent uvedl, na úrovni souborů a složek, ne řádků. Gora nesleduje, co agent skutečně upravuje, takže neuvedená úprava se tady nezachytí. Není to ani globální plánovač: nový úkol se porovnává jen s úkoly, které už jsou aktivní ve stejném projektovém chatu. Pokud se kvůli příliš širokým cestám plán stane téměř sekvenčním, Gora to hlavnímu agentovi oznámí a ten má cesty zúžit nebo sdílené soubory přesunout do jednoho úkolu.
+
+### A když se stejný soubor přesto změní na dvou místech?
+
+Konflikt se projeví při začleňování hotové práce do hlavní větve. Gora začleňuje v rámci projektu po jednom úkolu, v pořadí dokončení. Pokud merge skončí konfliktem, je zrušen (hlavní větev zůstane nedotčená) a agent daného úkolu je jednou požádán, aby do své kopie sloučil aktuální hlavní větev, vyřešil každý překryv se zachováním záměru obou stran, znovu spustil kontroly a znovu ohlásil dokončení. Poté Gora práci začlení znovu sama. Člověk není potřeba; pokud to agent nezvládne, karta ukáže konfliktní soubory a hlavní chat dostane upozornění.
+
+### Kdo práci zkontroluje, než skončí na main? Testuje se společný výsledek?
+
+Každý agent úkolu spouští své vlastní kontroly ve svém worktree, než ohlásí hotovo (typecheck, testy, cokoli projekt definuje v `.gora/checks.yaml`). Kontroly procházejí registrem, který vytváří otisk vstupů: úspěšná kontrola se neopakuje, dokud se její vstupy nezmění, a selhání se nikdy neukládá do mezipaměti.
+
+Testování společného výsledku více úkolů před automatickým mergem (fronta mergů, která spouští vaše testy nad součtem změn a zachytí nekompatibilní API) přijde v jedné z nejbližších aktualizací. Zatím se může merge čistý textově, ale nekompatibilní významově, dostat na main. Co je k dispozici místo toho: hlavní agent má po pomocnících sám spustit kontroly a opravit integraci; úkoly s `dependsOn` začínají s už začleněnou hotovou prací předchůdců; každé automatické začlenění je samostatný commit s tlačítkem „Vrátit zpět“. Projekt lze také přepnout do ručního režimu, kde každý výsledek sami prohlížíte a přijímáte.
+
+### A co migrace a sdílené soubory, které „nikomu nepatří“?
+
+Samostatný zámek na migrace neexistuje. Platí stejné mechanismy: uveďte složku s migracemi v rozsahu úkolu, který ji vlastní, a úkoly, které ji uvedou také, se zařadí do fronty za něj. Pokud vaše vlastní změna rozbije test nebo fixture mimo váš rozsah (například kontrolu „poslední migrace“), má agent opravu provést nejmenší možnou úpravou a uvést ji v hlášení, místo aby se zastavil a ptal. Otázky na peníze, mazání, publikaci, přístupové údaje a cokoli nevratného stále jdou k vám.
+
+### Musím dělat rebase ručně?
+
+Ne. Hotová práce se do hlavní větve začleňuje automaticky (merge, ne rebase), jako samostatný commit, který „Vrátit zpět“ přesně odvolá. Pokud má vaše hlavní složka neuložené úpravy, Gora provede merge vedle nich a nikdy se nedotkne souborů, které právě upravujete; pokud práce mění právě tyto soubory, počká, až uložíte. Jen projekty v ručním režimu vyžadují, abyste klikli na přijmout.
+
+### Sdílejí worktree porty a databáze?
+
+Soubory ne: každý úkol má vlastní git worktree. Běhové prostředí je zatím sdílené: agenti na serveru používají rootless Docker daemon a publikují testovací porty z jednoho rozsahu (ve výchozím stavu 20000–20999). Vlastní blok portů a jednorázová databáze pro každý úkol přijdou v budoucích aktualizacích. Agenti mají pojmenovávat compose projekty, nastavovat limity paměti, nepoužívat pevné porty a po skončení kontejnery vypnout. Těžké úlohy procházejí sdílenou frontou, aby nevyčerpaly paměť, kontejnery mohou nést štítek `gora.task` a po skončení úkolu se odstraní, a úklidový proces zastavuje kontejnery starší než 24 hodin.
+
+### Jak obecně zabránit tomu, aby si worktree překážely?
+
+Samostatný worktree a větev pro každý úkol, oddělené rozsahy, automatické řazení při překryvu, pomocníci, kteří v cizí složce nespouštějí git ani neinstalují balíčky, jedno začlenění najednou na projekt a limity zdrojů pro procesy agentů. Zbytek je práce hlavního agenta při rozdělování úkolů.
+
+### Je pravda, že „fronta je těžší než paralelismus“? Strávím půl dne řešením konfliktů?
+
+Fronta je skutečně ta těžká část a Gora pokrývá běžný případ: překryv uvedených rozsahů se změní na pořadí. Jak dobře to funguje, závisí na rozdělení práce, proto má hlavní agent upřednostňovat mnoho malých úkolů s oddělenými cestami, `dependsOn` používat jen tehdy, když úkol opravdu čte výsledek předchůdce (závislý úkol čeká na celý řetězec), a nejdřív udělat společný úkol s kontraktem. V praxi se konflikty vracejí agentovi, který je způsobil, ne vám.
+
+### Kde agenti běží? Musím server hlídat?
+
+Na vašem vlastním serveru (Linux, Docker). Instalátor nastaví server Gora a volitelný skript hostitele připraví rootless Docker daemon pro agenty, se stropy paměti a CPU a zmíněným úklidovým procesem. Před aktualizací serveru Gora přejde do režimu drain: běžící úkoly uloží práci do WIP commitu a pozastaví se, nic nového nezačne a po restartu úkoly pokračují samy. Mobilní aplikace i desktop se znovu připojí ke stejnému serveru.
+
+### Jsou instalátory podepsané? Je vlastní hostování bezpečné?
+
+Částečně. Samotné aktualizace se ověřují: každé vydání má manifest podepsaný Ed25519, aplikace ověří podpis vestavěným klíčem a poté sha256 a velikost stažení, než cokoli nainstaluje. Instalátory ale zatím nejsou podepsané certifikáty Apple ani Windows. Buildy pro macOS z CI jsou podepsané ad hoc (bez Apple Developer ID), takže Gatekeeper vás při prvním spuštění požádá o potvrzení. Buildy pro Windows nejsou podepsané a SmartScreen upozorní; automatické aktualizace ve Windows jsou ve výchozím stavu vypnuté a nebyly testovány na skutečném Windows. Server běží jako kontejner: připněte image podle digestu v instalátoru a při ručním stahování vydání zkontrolujte jeho `SHA256SUMS`. Podepisování instalátorů certifikáty Apple a Windows a podepisování image serveru přijde v budoucích aktualizacích.
+
+### Mýty
+
+**„Půl dne zmizí v konfliktech.“** Konflikty řeší automaticky agent, kterému úkol patří, a to až poté, co Gora už seřadila úkoly s překrývajícími se uvedenými rozsahy. Logické konflikty, které textový merge nevidí, pokryje fronta mergů testující společný výsledek, plánovaná v nejbližších aktualizacích; do té doby je odpovědí „Vrátit zpět“ a lepší rozdělení, ne ruční rebase.
+
+**„Multiagentnost je prázdné povídání, když nelze upravovat jeden soubor současně.“** Gora se ani nesnaží nechat dva agenty psát do jednoho souboru najednou. Řadí je do fronty, což je levnější a bezpečnější než slučování dvou živých úprav: paralelně běží práce na nezávislých souborech a sdílené soubory jdou jeden po druhém.
+
 ## Plán vývoje
 
 | Kdy | Co |
@@ -174,6 +226,9 @@ Gora komunikuje jen se službami, které nastavíte: poskytovatelé agentů a en
 | Do 2026-12-12 | Hotové APK pro Android v Releases |
 | Dále | Podepsaná a notarizovaná sestavení pro macOS; podepsaný instalátor pro Windows |
 | Dále | Obraz serveru zveřejněný u každého release tagu |
+| Dále | Fronta mergů, která před automatickým mergem otestuje společné změny |
+| Dále | Vlastní blok portů a jednorázová databáze pro každý úkol |
+| Dále | Podepsaný image serveru |
 
 Podrobnosti v [ROADMAP.md](ROADMAP.md).
 

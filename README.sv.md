@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Självhostad orkestrerare för AI-kodningsagenter.</b><br>
 En begäran blir en plan. Claude Code, Codex, Kimi och lokala modeller kör den parallellt på din server. Du svarar på deras frågor från telefonen och ångrar allt du inte gillar.</p>

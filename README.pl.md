@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Własny orkiestrator agentów programistycznych AI.</b><br>
 Jedna prośba staje się planem. Claude Code, Codex, Kimi i modele lokalne wykonują go równolegle na Twoim serwerze. Odpowiadasz na ich pytania z telefonu i cofasz wszystko, co Ci się nie podoba.</p>
@@ -167,6 +167,58 @@ Serwer planuje, uruchamia agentów, podtrzymuje ich przebiegi, gdy laptop śpi, 
 
 Gora komunikuje się tylko z usługami, które skonfigurujesz: dostawcami agentów i endpointami modeli z Twoimi kluczami, Twoim serwerem oraz opcjonalnymi publicznymi CDN, jeśli je włączysz. AI dotyka Twojego komputera tylko przez narzędzia, które udostępnisz.
 
+## FAQ
+
+### Co się stanie, gdy dwóch agentów dotknie tego samego pliku?
+
+Gora stara się nie dopuścić do tego, by robili to jednocześnie. Gdy główny agent tworzy zadanie, wskazuje ścieżki, które zadanie może zmieniać (`scopePaths`). Jeśli nowe zadanie piszące nakłada się na aktywne (ten sam plik albo ścieżka wewnątrz cudzego katalogu), Gora automatycznie ustawia je po wcześniejszym i rusza ono samo, gdy tamto się skończy. Zadania planistyczne tylko do odczytu nigdy nie są wstrzymywane, a zadanie czekające na Twoją odpowiedź nikogo nie blokuje.
+
+Ograniczenia: działa to na ścieżkach zadeklarowanych przez głównego agenta, na poziomie plików i katalogów, nie linii. Gora nie śledzi, co agent faktycznie edytuje, więc niezadeklarowana zmiana nie zostanie tu wykryta. To też nie jest globalny harmonogram: nowe zadanie porównuje się z już aktywnymi zadaniami tego samego czatu projektu. Jeśli przez zbyt szerokie ścieżki plan staje się niemal sekwencyjny, Gora informuje o tym głównego agenta, który ma zawęzić ścieżki albo zebrać wspólne pliki w jednym zadaniu.
+
+### A jeśli ten sam plik i tak zmieni się w dwóch miejscach?
+
+Konflikt wychodzi przy włączaniu gotowej pracy do głównej gałęzi. Gora włącza po jednym zadaniu naraz na projekt, w kolejności ukończenia. Jeśli merge kończy się konfliktem, jest przerywany (główna gałąź zostaje nietknięta), a agenta zadania prosi się raz o zmergowanie bieżącej głównej gałęzi do swojej kopii, rozwiązanie każdego nakładania się z zachowaniem intencji obu stron, ponowne uruchomienie kontroli i ponowne zgłoszenie ukończenia. Potem Gora sama włącza pracę jeszcze raz. Człowiek nie jest potrzebny; jeśli agent sobie nie poradzi, karta pokazuje konfliktujące pliki, a główny czat dostaje powiadomienie.
+
+### Kto sprawdza pracę, zanim trafi do main? Czy łączny wynik jest testowany?
+
+Każdy agent zadania uruchamia własne kontrole w swoim worktree, zanim zgłosi ukończenie (typecheck, testy, cokolwiek projekt zdefiniował w `.gora/checks.yaml`). Kontrole przechodzą przez rejestr, który tworzy odcisk wejść: zaliczona kontrola nie jest powtarzana, dopóki jej wejścia się nie zmienią, a porażka nigdy nie trafia do pamięci podręcznej.
+
+Testowanie łącznego wyniku wielu zadań przed automatycznym mergem (kolejka merge, która uruchamia Twoje testy na sumie zmian i wyłapuje niezgodne API) pojawi się w jednej z najbliższych aktualizacji. Na razie merge czysty tekstowo, ale niezgodny znaczeniowo, może trafić do main. Co jest w zamian: główny agent ma po pomocnikach sam uruchomić kontrole i naprawić integrację; zadania z `dependsOn` startują z już włączoną gotową pracą poprzedników; każde automatyczne włączenie to osobny commit z przyciskiem „Cofnij”. Projekt można też przełączyć na tryb ręczny, w którym sam przeglądasz i akceptujesz każdy wynik.
+
+### A migracje i wspólne pliki, które „są niczyje”?
+
+Osobnej blokady migracji nie ma. Działają te same mechanizmy: zadeklaruj katalog migracji w zakresie zadania, które nim zarządza, a zadania, które też go deklarują, ustawią się za nim w kolejce. Jeśli Twoja własna zmiana psuje test lub fixture poza Twoim zakresem (np. asercję „ostatniej migracji”), agent ma to naprawić najmniejszą możliwą zmianą i wymienić w raporcie, zamiast zatrzymywać się z pytaniem. Pytania o pieniądze, usuwanie, publikację, dane dostępowe i wszystko nieodwracalne nadal trafiają do Ciebie.
+
+### Czy trzeba robić rebase ręcznie?
+
+Nie. Gotowa praca jest automatycznie włączana do głównej gałęzi (merge, nie rebase), jako osobny commit, który „Cofnij” wycofuje dokładnie. Jeśli w głównym katalogu masz niezapisane zmiany, Gora robi merge obok nich i nigdy nie dotyka plików, które edytujesz; jeśli praca zmienia właśnie te pliki, czeka, aż zapiszesz. Tylko projekty w trybie ręcznym wymagają kliknięcia „przyjmij”.
+
+### Czy worktree współdzielą porty i bazy danych?
+
+Pliki nie: każde zadanie ma własny worktree gita. Środowisko uruchomieniowe na razie jest wspólne: agenci na serwerze używają demona Docker w trybie rootless i publikują porty testowe z jednego zakresu (domyślnie 20000-20999). Własny blok portów i jednorazowa baza danych na zadanie pojawią się w przyszłych aktualizacjach. Agenci mają nazywać projekty compose, ustawiać limity pamięci, nie zajmować stałych portów i wyłączać kontenery po zakończeniu. Ciężkie zadania idą przez wspólną kolejkę, by nie zjadły pamięci, kontenery mogą nosić etykietę `gora.task` i są usuwane po zakończeniu zadania, a sprzątacz zatrzymuje kontenery starsze niż 24 godziny.
+
+### Jak w ogóle nie dopuścić, by worktree sobie przeszkadzały?
+
+Osobny worktree i gałąź na zadanie, rozłączne zakresy, automatyczna kolejność przy nakładaniu się, pomocnicy, którzy nie uruchamiają gita ani nie instalują pakietów w cudzym katalogu, jedno włączenie naraz na projekt i limity zasobów dla procesów agentów. Reszta należy do głównego agenta przy dzieleniu pracy.
+
+### Czy to prawda, że „kolejkowanie jest trudniejsze niż równoległość”? Czy pół dnia pójdzie na konflikty?
+
+Kolejkowanie rzeczywiście jest trudną częścią, a Gora obsługuje typowy przypadek: nakładanie się zadeklarowanych zakresów staje się kolejnością. Jak dobrze to działa, zależy od podziału pracy, dlatego główny agent ma preferować wiele małych zadań o rozłącznych ścieżkach, używać `dependsOn` tylko gdy zadanie naprawdę czyta wynik poprzednika (zadanie zależne czeka na cały łańcuch) i najpierw wykonać wspólne zadanie kontraktowe. W praktyce konflikty wracają do agenta, który je spowodował, a nie do Ciebie.
+
+### Gdzie działają agenci? Czy muszę niańczyć serwer?
+
+Na Twoim własnym serwerze (Linux, Docker). Instalator stawia serwer Gora, a opcjonalny skrypt hosta przygotowuje demona Docker w trybie rootless dla agentów, z limitami pamięci i CPU oraz wspomnianym sprzątaczem. Przed aktualizacją serwera Gora przechodzi w tryb drain: działające zadania zapisują pracę w commicie WIP i się wstrzymują, nic nowego nie startuje, a po restarcie zadania wznawiają się same. Aplikacja na telefonie i desktop łączą się ponownie z tym samym serwerem.
+
+### Czy instalatory są podpisane? Czy self-hosting jest bezpieczny?
+
+Częściowo. Same aktualizacje są weryfikowane: każde wydanie ma manifest podpisany Ed25519, aplikacja sprawdza podpis wbudowanym kluczem, a potem sha256 i rozmiar pobrania, zanim cokolwiek zainstaluje. Instalatory nie są jeszcze podpisane certyfikatami Apple ani Windows. Buildy macOS z CI są podpisane ad hoc (bez Apple Developer ID), więc Gatekeeper poprosi o potwierdzenie pierwszego uruchomienia. Buildy Windows nie są podpisane i SmartScreen ostrzeże; automatyczne aktualizacje w Windows są domyślnie wyłączone i nie były testowane na prawdziwym Windows. Serwer działa jako kontener: przypnij obraz po digest w instalatorze i sprawdź `SHA256SUMS` wydania, jeśli pobierasz je ręcznie. Podpisywanie instalatorów certyfikatami Apple i Windows oraz podpisywanie obrazu serwera pojawią się w przyszłych aktualizacjach.
+
+### Mity
+
+**„Pół dnia idzie na rozwiązywanie konfliktów.”** Konflikty rozwiązuje automatycznie agent odpowiedzialny za zadanie, i to dopiero po tym, jak Gora ustawiła już w kolejce zadania o nakładających się zadeklarowanych zakresach. Konflikty logiczne, których merge tekstowy nie widzi, pokryje kolejka merge testująca łączny wynik, planowana w najbliższych aktualizacjach; do tego czasu odpowiedzią jest „Cofnij” i lepszy podział, a nie ręczny rebase.
+
+**„Multi-agent to puste gadanie, jeśli nie da się edytować jednego pliku naraz.”** Gora nawet nie próbuje pozwolić dwóm agentom pisać do tego samego pliku jednocześnie. Ustawia ich w kolejce, co jest tańsze i bezpieczniejsze niż scalanie dwóch żywych edycji: równolegle idzie praca nad niezależnymi plikami, a pliki wspólne – jeden po drugim.
+
 ## Plan rozwoju
 
 | Kiedy | Co |
@@ -174,6 +226,9 @@ Gora komunikuje się tylko z usługami, które skonfigurujesz: dostawcami agent�
 | Do 2026-12-12 | Gotowy APK na Androida w Releases |
 | Dalej | Podpisane i notaryzowane wersje na macOS; podpisany instalator Windows |
 | Dalej | Obraz serwera publikowany przy każdym tagu wydania |
+| Dalej | Kolejka merge testująca łączne zmiany przed automatycznym mergem |
+| Dalej | Własny blok portów i jednorazowa baza danych na zadanie |
+| Dalej | Podpisany obraz serwera |
 
 Szczegóły w [ROADMAP.md](ROADMAP.md).
 

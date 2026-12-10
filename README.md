@@ -1,4 +1,4 @@
-<h1 align="center"><img src="docs/assets/golem-hero.png" width="72" alt=""><br>Gora</h1>
+<h1 align="center"><img src="docs/assets/gora-logo.png" width="72" alt=""><br>Gora</h1>
 
 <p align="center"><b>Self-hosted orchestrator for AI coding agents.</b><br>
 One request becomes a plan. Claude Code, Codex, Kimi and local models run it in parallel on your server. You answer their questions from your phone and undo anything you don't like.</p>
@@ -167,6 +167,58 @@ The server plans, starts agents, keeps their runs going while your laptop sleeps
 
 Gora talks only to services you configure: agent providers and model endpoints with your own keys, your server, and optional public CDNs if you enable them. The AI touches your computer only through tools you grant.
 
+## FAQ
+
+### What happens when two agents touch the same file?
+
+Gora tries to keep them from doing it at the same time. When the main agent creates a task it lists the paths the task may change (`scopePaths`). If a new writing task overlaps an active one (same file, or one path inside the other's folder), Gora orders it after the earlier task automatically, and it starts by itself when that one is done. Read-only plan tasks are never held back, and a task parked on a question for you does not block anyone.
+
+The limits: this works on the paths the main agent declared, at file and folder level, not line level. It does not watch what an agent actually edits, so an undeclared edit is not caught here. It is also not a global scheduler: it orders a new task against the tasks already active in the same project chat. If a plan ends up mostly serial because of broad paths, Gora tells the main agent, which is told to narrow the paths or move the shared files into one task.
+
+### And if the same file still changes in two places?
+
+The conflict surfaces when finished work is merged into the main branch. Gora merges one task at a time per project, in the order they finished. If a merge conflicts, it is aborted (your main branch is left untouched) and the task's own agent is asked once to merge the current main branch into its copy, resolve every overlap keeping both intents, re-run its checks and report done again. Gora then merges it again by itself. A human is not required; if the agent cannot fix it, the card shows the conflicting files and the main chat is told.
+
+### Who checks the work before it lands on main? Do you test the combined result?
+
+Each task agent runs its own checks in its own worktree before reporting done (typecheck, tests, whatever the project defines in `.gora/checks.yaml`). The checks go through a ledger that fingerprints the inputs, so a passing check is not repeated until its inputs change, and a failure is never cached.
+
+Testing the combined result of several tasks before an automatic merge (a merge queue that runs your tests on the sum of the changes and catches incompatible APIs) is coming in one of the next updates. For now, a merge that is textually clean but semantically incompatible can reach main. What exists instead: the main agent is told to run the checks and fix the integration itself after helpers finish; tasks that build on another one (`dependsOn`) start with the prerequisite's finished work already merged into their worktree; and every automatic merge is its own commit with an Undo button. A project can also switch to manual mode, where you review and accept each result yourself.
+
+### What about migrations and shared files that "belong" to nobody?
+
+There is no special migration lock. The same mechanisms apply: declare the migrations folder in the scope of the task that owns it, and tasks that declare it too are queued behind it. If your own change breaks a test or fixture outside your scope (for example a "last migration" assertion), the task agent is told to fix it with the smallest edit and list it in its report instead of stopping to ask. Questions about money, deleting, publishing, credentials or anything irreversible still go to you.
+
+### Do merges need a rebase by hand?
+
+No. Finished work is merged (not rebased) into the main branch automatically, with a merge commit that "Undo" reverts exactly. If your main folder has unsaved edits, Gora merges beside them in a temporary state and never touches the files you are editing; if the work changes those very files, it waits until you save. Only projects set to manual mode need you to press accept.
+
+### Do worktrees share ports and databases?
+
+Files, no: each task has its own git worktree. The runtime is still shared for now: agents on a server use a rootless Docker daemon and publish test ports from one range (20000-20999 by default). A port block and a throwaway database per task are coming in future updates. Agents are told to name their compose projects, set memory limits, avoid fixed ports and shut their containers down when they finish. Heavy jobs go through a shared queue so they do not exhaust memory, containers can carry a `gora.task` label so they are removed when their task ends, and a reaper stops containers older than 24 hours.
+
+### How do you keep worktrees from stepping on each other in general?
+
+Separate worktree and branch per task, disjoint scope paths, automatic ordering when scopes overlap, helpers that never run git or install packages in someone else's folder, one merge at a time per project, and resource limits for the processes agents start. Anything beyond that is the main agent's job when it splits the work.
+
+### Is "queueing is harder than parallelism" true? Will I spend half the day resolving conflicts?
+
+Queueing is the hard part, and Gora handles the common case only: declared scope overlap becomes ordering. How well it works depends on how well the work is split, and the main agent is told to prefer many small tasks with disjoint paths, to use `dependsOn` only when a task really reads its predecessor's output (a dependent waits for the whole chain), and to do a shared contract task first. In practice conflicts go back to the agent that caused them, not to you.
+
+### Where do the agents run? Do I need to babysit the server?
+
+On a server you own (Linux, Docker). The installer sets up the Gora server, and an optional host script sets up a rootless Docker daemon for agents with memory and CPU ceilings and the reaper above. When you update the server, Gora enters a drain mode first: running tasks save their work in a WIP commit and pause, nothing new starts, and the tasks continue by themselves after the restart. The phone app and desktop reconnect to the same server.
+
+### Are the installers signed? Is self-hosting safe?
+
+Partly. Updates themselves are verified: every release carries a manifest signed with Ed25519, and the app checks that signature against a key built into it, then the sha256 and size of the download, before installing anything. The installers are not signed with Apple or Windows certificates yet. macOS builds from CI are ad-hoc signed (no Apple Developer ID), so Gatekeeper will ask you to confirm the first launch. Windows builds are unsigned and SmartScreen will warn; automatic updates on Windows are off by default and have not been tested on a real Windows machine. The server runs as a container: pin the image by digest in the installer, and verify the `SHA256SUMS` of a release if you download it by hand. Signing the installers with Apple and Windows certificates, and signing the server image, are coming in future updates.
+
+### Myths
+
+**"Half the day goes to resolving conflicts."** Conflicts are resolved by the agent that owns the task, automatically, and only after Gora has already ordered tasks with overlapping declared paths. Logical conflicts that a textual merge cannot see will be caught by the merge queue that tests the combined changes, coming in the next updates; until then the answer is Undo and a better split, not manual rebasing.
+
+**"Multi-agent is empty talk if two agents cannot edit one file at once."** Gora does not try to let two agents write one file at once. It queues them, which is cheaper and safer than merging two live edits: parallel work is for independent files, and shared files go one after another.
+
 ## Roadmap
 
 | When | What |
@@ -174,6 +226,9 @@ Gora talks only to services you configure: agent providers and model endpoints w
 | By 2026-12-12 | Prebuilt Android APK in Releases |
 | Next | Signed and notarised macOS builds; signed Windows installer |
 | Next | Server image published on every release tag |
+| Next | Merge queue that tests the combined changes before auto-merge |
+| Next | Per-task port block and throwaway database |
+| Next | Signed server image |
 
 Details in [ROADMAP.md](ROADMAP.md).
 
