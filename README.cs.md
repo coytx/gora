@@ -241,7 +241,7 @@ Pull requesty jsou vítány. Přečtěte si [CONTRIBUTING.md](CONTRIBUTING.md); 
 - **GNU AGPL-3.0-only** ([LICENSE](LICENSE)): zdarma k použití, studiu, úpravám a sdílení. Pokud Goru distribuujete nebo necháte jiné používat upravenou verzi přes síť, nabídněte jim zdrojový kód pod AGPL.
 - **Komerční licence** ([COMMERCIAL.md](COMMERCIAL.md)): pro proprietární úpravy, vložení do uzavřeného produktu nebo nabízení Gory jako služby bez sdílení zdrojového kódu. Kontakt: [partners@dopnex.com](mailto:partners@dopnex.com).
 
-Části Gory vycházejí z projektu 1Code od 21st.dev pod licencí Apache-2.0; upozornění jsou v [NOTICE](NOTICE). Komponenty třetích stran si ponechávají vlastní licence. Názvy a značky Gora a golem patří Coytx & Dopnex. Gora není spojena s Anthropic, OpenAI, Moonshot AI, Cursor ani jinou firmou, jejíž produkt může připojit; všechny názvy patří jejich majitelům.
+Části Gory vycházejí z projektu 1Code od 21st.dev pod licencí Apache-2.0; upozornění jsou v [NOTICE](NOTICE). Komponenty třetích stran si ponechávají vlastní licence. Názvy a značky Gora a značka hada patří Coytx & Dopnex. Gora není spojena s Anthropic, OpenAI, Moonshot AI, Cursor ani jinou firmou, jejíž produkt může připojit; všechny názvy patří jejich majitelům.
 
 ---
 

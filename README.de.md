@@ -241,7 +241,7 @@ Pull Requests sind willkommen. Lesen Sie [CONTRIBUTING.md](CONTRIBUTING.md); ext
 - **GNU AGPL-3.0-only** ([LICENSE](LICENSE)): frei nutzbar, studierbar, veränderbar und weitergebbar. Wenn Sie Gora weitergeben oder anderen eine veränderte Version über ein Netzwerk zur Verfügung stellen, bieten Sie ihnen den Quellcode unter der AGPL an.
 - **Kommerzielle Lizenz** ([COMMERCIAL.md](COMMERCIAL.md)): für proprietäre Änderungen, die Einbettung in ein geschlossenes Produkt oder das Angebot von Gora als Dienst ohne Offenlegung des Quellcodes. Kontakt: [partners@dopnex.com](mailto:partners@dopnex.com).
 
-Teile von Gora stammen vom Apache-2.0-Projekt 1Code von 21st.dev; Hinweise stehen in [NOTICE](NOTICE). Komponenten Dritter behalten ihre eigenen Lizenzen. Die Namen und Marken Gora und der Golem gehören Coytx & Dopnex. Gora ist nicht mit Anthropic, OpenAI, Moonshot AI, Cursor oder anderen Unternehmen verbunden, deren Produkte angebunden werden können; alle Namen gehören ihren Inhabern.
+Teile von Gora stammen vom Apache-2.0-Projekt 1Code von 21st.dev; Hinweise stehen in [NOTICE](NOTICE). Komponenten Dritter behalten ihre eigenen Lizenzen. Die Namen und Marken Gora und die Schlangenmarke gehören Coytx & Dopnex. Gora ist nicht mit Anthropic, OpenAI, Moonshot AI, Cursor oder anderen Unternehmen verbunden, deren Produkte angebunden werden können; alle Namen gehören ihren Inhabern.
 
 ---
 

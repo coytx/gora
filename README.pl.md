@@ -241,7 +241,7 @@ Pull requesty są mile widziane. Przeczytaj [CONTRIBUTING.md](CONTRIBUTING.md); 
 - **GNU AGPL-3.0-only** ([LICENSE](LICENSE)): można swobodnie używać, badać, modyfikować i udostępniać. Jeśli rozpowszechniasz Gorę lub pozwalasz innym korzystać ze zmodyfikowanej wersji przez sieć, udostępnij im swój kod źródłowy na licencji AGPL.
 - **Licencja komercyjna** ([COMMERCIAL.md](COMMERCIAL.md)): dla zastrzeżonych modyfikacji, osadzenia w zamkniętym produkcie lub oferowania Gory jako usługi bez udostępniania kodu. Kontakt: [partners@dopnex.com](mailto:partners@dopnex.com).
 
-Części Gory pochodzą z projektu 1Code (21st.dev) na licencji Apache-2.0; informacje w [NOTICE](NOTICE). Komponenty zewnętrzne zachowują własne licencje. Nazwy i znaki Gora oraz golem należą do Coytx & Dopnex. Gora nie jest powiązana z Anthropic, OpenAI, Moonshot AI, Cursor ani żadną inną firmą, której produkty może łączyć; wszystkie nazwy należą do ich właścicieli.
+Części Gory pochodzą z projektu 1Code (21st.dev) na licencji Apache-2.0; informacje w [NOTICE](NOTICE). Komponenty zewnętrzne zachowują własne licencje. Nazwy i znaki Gora oraz znak węża należą do Coytx & Dopnex. Gora nie jest powiązana z Anthropic, OpenAI, Moonshot AI, Cursor ani żadną inną firmą, której produkty może łączyć; wszystkie nazwy należą do ich właścicieli.
 
 ---
 
