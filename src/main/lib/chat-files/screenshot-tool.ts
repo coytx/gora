@@ -117,14 +117,24 @@ function isLoopbackHostname(hostname: string): boolean {
   return host === "localhost" || host.endsWith(".localhost") || isLoopbackAddress(host)
 }
 
+/** A name that does not resolve this fast is refused: a stuck DNS lookup must not hold a tool call (the stall watchdog then sees a hung agent). */
+export const HOST_RESOLVE_TIMEOUT_MS = 5_000
+
+/** Race `work` against a deadline; the timer never outlives the race. */
+function withDeadline<T>(work: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<T>((resolve) => { timer = setTimeout(() => resolve(onTimeout()), ms) })
+  return Promise.race([work, late]).finally(() => clearTimeout(timer))
+}
+
 /** Loopback hosts and hosts that resolve only to public addresses may be fetched. */
-export async function isAllowedHost(hostname: string, resolver: HostResolver = defaultResolver): Promise<boolean> {
+export async function isAllowedHost(hostname: string, resolver: HostResolver = defaultResolver, timeoutMs = HOST_RESOLVE_TIMEOUT_MS): Promise<boolean> {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase()
   if (!host) return false
   if (host === "localhost" || host.endsWith(".localhost")) return true
   if (isIP(host)) return isLoopbackAddress(host) || isPublicAddress(host)
   try {
-    const addresses = await resolver(host)
+    const addresses = await withDeadline(resolver(host), timeoutMs, () => [] as string[])
     return addresses.length > 0 && addresses.every(isPublicAddress)
   } catch {
     return false
@@ -409,6 +419,9 @@ export interface ScreenshotDeps {
   files: ChatFiles
   capture: (request: CaptureRequest) => Promise<Buffer>
   resolver?: HostResolver
+  /** Deadlines (tests only): the whole call, and one host name lookup. */
+  callTimeoutMs?: number
+  hostTimeoutMs?: number
   /** The owner's open Gora window takes the picture (the chat's own version, or a localhost address) when this server has no browser. */
   desktop?: (input: { chatId: string; url: string | null; width: number }) => Promise<AgentSnapOutcome>
 }
@@ -426,8 +439,19 @@ function defaultDeps(): ScreenshotDeps {
   }
 }
 
-/** Take the screenshot and return `send_file`'s markdown for it; never throws. */
+/** The whole tool call (host checks, the browser, the owner's window, the file import) ends within this, whatever hangs. */
+export const SCREENSHOT_CALL_TIMEOUT_MS = 90_000
+
+/** Take the screenshot and return `send_file`'s markdown for it; never throws and never hangs (an outer deadline kills the browser). */
 export async function runScreenshotTool(rawArgs: unknown, context: { chatId: string }, deps: ScreenshotDeps = defaultDeps()): Promise<Record<string, unknown>> {
+  const limit = deps.callTimeoutMs ?? SCREENSHOT_CALL_TIMEOUT_MS
+  const abort = new AbortController()
+  const timedOut = { ok: false, error: `Screenshot timed out after ${Math.round(limit / 1000)} s (the page, the network or the browser did not answer). Try again, or check that the page opens.` } as Record<string, unknown>
+  const work = runScreenshotToolInner(rawArgs, context, deps, abort.signal).catch((error): Record<string, unknown> => ({ ok: false, error: `Screenshot failed: ${error instanceof Error ? error.message : String(error)}` }))
+  return withDeadline(work, limit, () => { abort.abort(); return timedOut })
+}
+
+async function runScreenshotToolInner(rawArgs: unknown, context: { chatId: string }, deps: ScreenshotDeps, signal: AbortSignal): Promise<Record<string, unknown>> {
   const parsed = screenshotInput.safeParse(rawArgs ?? {})
   if (!parsed.success) return { ok: false, error: parsed.error.issues.map((issue) => `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ") }
   const args = parsed.data
@@ -435,7 +459,7 @@ export async function runScreenshotTool(rawArgs: unknown, context: { chatId: str
   if (sources.length > 1) return { ok: false, error: "Give only one of url, html or path (none: this chat's own version of the site)." }
   const { files } = deps
   const resolver = deps.resolver
-  const isAllowedUrlHost = (hostname: string) => isAllowedHost(hostname, resolver)
+  const isAllowedUrlHost = (hostname: string) => isAllowedHost(hostname, resolver, deps.hostTimeoutMs)
   let target: CaptureRequest["target"]
   let allowFile: CaptureRequest["allowFile"] = () => false
   let png: Buffer | undefined
@@ -467,7 +491,7 @@ export async function runScreenshotTool(rawArgs: unknown, context: { chatId: str
   }
   if (!png) {
     try {
-      png = await deps.capture({ target, width: viewport.width, height: viewport.height, fullPage: args.fullPage === true, allowFile, isAllowedUrlHost })
+      png = await deps.capture({ target, width: viewport.width, height: viewport.height, fullPage: args.fullPage === true, allowFile, isAllowedUrlHost, signal })
     } catch (error) {
       // No browser here: a localhost page is photographed by the owner's open Gora window instead
       const local = target.kind === "url" && isLoopbackHostname(new URL(target.url).hostname)

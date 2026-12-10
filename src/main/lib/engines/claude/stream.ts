@@ -410,7 +410,10 @@ async function streamClaudeQuery(ctx: ClaudeStreamInput): Promise<ClaudeStreamRe
           if (msgAny.type === "result") {
             completedSuccessfully = msgAny.subtype === "success"
             // The real result ends the prompt: the SDK closes stdin then, as it does for a plain prompt.
-            held.release()
+            // With a background job still live the prompt stays open until the tail ends: stdin is what the
+            // hook callbacks and tool permissions of the job (a Workflow's agents) are answered over, and a
+            // closed stdin makes the CLI cancel every tool they call.
+            if (liveTasks.size === 0) held.release()
             heldPreamble = null
             replayingPreamble = false
           }
@@ -475,9 +478,11 @@ async function streamClaudeQuery(ctx: ClaudeStreamInput): Promise<ClaudeStreamRe
           // the process says later belongs to the tail (background-tail.ts), not to this turn.
           if (msgAny.type === "result" && liveTasks.size > 0) {
             log.info(`turn ended with ${liveTasks.size} background task(s) still running; the CLI process stays alive`)
-            tail = { iterator, pending: iterator.next(), liveTasks, nestedTaskIds }
+            tail = { iterator, pending: iterator.next(), liveTasks, nestedTaskIds, release: held.release }
             break
           }
+          // The background work ended while the result was forwarded: nothing keeps stdin open any more.
+          if (msgAny.type === "result") held.release()
         }
         if (messageCount === 0) log.error("stream yielded no messages - model not responding")
       } catch (streamError) {
@@ -510,8 +515,11 @@ async function streamClaudeQuery(ctx: ClaudeStreamInput): Promise<ClaudeStreamRe
       }
     } finally {
       clearTimeout(preambleTimer)
-      abortSignal.removeEventListener("abort", held.release)
-      held.release()
+      // A handed-over tail releases the prompt itself when it ends (the abort listener stays for that).
+      if (!tail) {
+        abortSignal.removeEventListener("abort", held.release)
+        held.release()
+      }
     }
 
     if (policyRetryNeeded) {

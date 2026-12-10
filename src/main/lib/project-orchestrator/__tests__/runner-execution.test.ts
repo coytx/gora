@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const state = vi.hoisted(() => ({ tasks: [] as any[], rows: [] as any[], cancel: vi.fn(), updates: [] as any[], waiting: new Map<string, (value: any) => void>(), silent: new Set<string>(), activeRunId: null as string | null, treeActivity: null as number | null, liveCallAge: null as number | null }))
+const state = vi.hoisted(() => ({ tasks: [] as any[], rows: [] as any[], cancel: vi.fn(), updates: [] as any[], waiting: new Map<string, (value: any) => void>(), silent: new Set<string>(), activeRunId: null as string | null, treeActivity: null as number | null, liveCallAge: null as number | null, overdue: false }))
 vi.mock("../../db", () => ({ chats: {}, projects: {}, subChats: {}, getDatabase: vi.fn() }))
 vi.mock("../../runs/registry", () => ({ getRunRegistry: () => ({
   cancel: state.cancel, whenFinished: (id: string) => new Promise(resolve => state.waiting.set(id, resolve)),
@@ -8,6 +8,8 @@ vi.mock("../../runs/registry", () => ({ getRunRegistry: () => ({
   activeForSubChat: () => (state.activeRunId ? { id: state.activeRunId } : null),
   latestActivityForSubChat: () => state.treeActivity,
   oldestLiveToolCallAge: () => state.liveCallAge,
+  liveToolCallOverdue: () => state.overdue,
+  liveToolCallOverdueForRuns: () => state.overdue,
 }) }))
 vi.mock("../git", () => ({ getTaskChangedFiles: vi.fn(), snapshotTaskBaseline: vi.fn(async () => null), isInsideGitRepo: () => false }))
 vi.mock("../repository", () => ({
@@ -33,6 +35,7 @@ beforeEach(() => {
   state.activeRunId = null
   state.treeActivity = null
   state.liveCallAge = null
+  state.overdue = false
 })
 
 /**
@@ -70,6 +73,16 @@ describe("the task stall check", () => {
     state.liveCallAge = 50 * 60_000
     expect(silentFor(60)).toHaveBeenCalledTimes(1)
     expect(state.updates).toEqual([{ status: "stalled" }])
+  })
+  it("does not trust a tool call that outlived the grace of its own tool (a hung screenshot is not a build)", () => {
+    state.liveCallAge = 12 * 60_000
+    state.overdue = true
+    expect(silentFor(30)).toHaveBeenCalledTimes(1)
+    expect(state.updates).toEqual([{ status: "stalled" }])
+    state.updates = []
+    state.overdue = false
+    expect(silentFor(30)).not.toHaveBeenCalled()
+    expect(state.updates).toEqual([])
   })
   it("announces it once the subagents are silent too", () => {
     state.treeActivity = Date.now() - 12 * 60_000

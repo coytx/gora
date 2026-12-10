@@ -49,8 +49,8 @@ import { isLessonSubChat } from "../../voice/english-lesson"
 import { waitForAttempt } from "../../voice/pronunciation-log"
 import { replaceSubChatMessagesCas } from "../../workspace-intelligence/sub-chat-messages"
 import { childQuestionScope, clearPendingApprovals, createCanUseTool, createChildCanUseTool } from "./approvals"
-import { getProjectToolRole, taskReportedInRun } from "../../project-orchestrator/tools"
-import { awaitClaudeTailWake, backgroundFollowUpPrompt, hasLiveClaudeTail, taskTailWaitMs, watchClaudeTail, type BackgroundTaskNotice, type ClaudeStreamTail } from "./background-tail"
+import { getProjectToolRole, taskReportedInRun, taskWaitsForBackgroundJob } from "../../project-orchestrator/tools"
+import { awaitClaudeTailWake, backgroundFollowUpPrompt, hasLiveClaudeTail, notifyBackgroundFollowUpStarted, noteBackgroundExit, taskTailWaitMs, watchClaudeTail, type BackgroundTaskNotice, type ClaudeStreamTail } from "./background-tail"
 import { claudeThinkingOptions, prepareIsolatedConfigDir } from "./config"
 import { resolveClaudeTurnMcpServers } from "./mcp"
 import { buildClaudePrompt } from "./prompt"
@@ -324,9 +324,12 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
     // other chat gets its answer, its slot and its queued task updates now (below).
     let reported: BackgroundTaskNotice[] | null = null
     let waitExpired = false
-    if (tail && !abortController.signal.aborted && getProjectToolRole(input.chatId) === "task") {
+    // A task that reported `waiting` for its own background job keeps the process alive and ends its run: the job's end
+    // starts a follow-up turn (as in any chat) and wakes the parked task; it is not held open here, and nothing is stopped.
+    if (tail && !abortController.signal.aborted && getProjectToolRole(input.chatId) === "task" && !taskWaitsForBackgroundJob(input.chatId, run.runId)) {
       const held = tail
       tail = null
+      const jobs = [...held.liveTasks].map(([id, job]) => job.description ?? id)
       // A task that has already reported in this run has nothing left to wait for; any other waits a
       // bounded time, then the process is stopped and the turn is judged as it stands.
       const maxWaitMs = taskReportedInRun(input.chatId, run.runId) ? 0 : taskTailWaitMs()
@@ -344,6 +347,10 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
       }
       // Out of time: the stopped jobs are not news for a follow-up turn; the run ends and finishTask judges it.
       if (waitExpired) reported = null
+      // Jobs were running when the turn ended and it brought no report: the runner reads this as a wait, not «done without a report».
+      if (!taskReportedInRun(input.chatId, run.runId) && (waitExpired || reported)) {
+        noteBackgroundExit(input.subChatId, { jobs: jobs.length ? jobs : (reported ?? []).map((notice) => notice.description ?? notice.taskId), expired: waitExpired, followUp: Boolean(reported) })
+      }
     }
 
     // ── Persistence ────────────────────────────────────────────────────────
@@ -445,6 +452,7 @@ function startBackgroundFollowUp(turn: EngineTurn<ClaudeTurnInput, PreparedClaud
     }
     if (!started) throw new Error("the chat stayed busy")
     log.info(`background follow-up turn started run=${started.runId.slice(-8)}`)
+    notifyBackgroundFollowUpStarted({ chatId: input.chatId, subChatId: input.subChatId, runId: started.runId })
   })().catch((error) => log.warn("background follow-up turn was not started:", error instanceof Error ? error.message : error))
 }
 

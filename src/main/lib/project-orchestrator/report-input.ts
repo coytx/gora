@@ -83,6 +83,8 @@ const STATUS_WORDS: Array<[RegExp, ReportStatus]> = [
 export function normalizeReportStatus(raw: unknown): ReportStatus {
   const value = text(raw)
   if (value === "completed" || value === "partial" || value === "blocked" || value === "waiting") return value
+  // «review»: the result is ready for the owner's look; it is a waiting report with wake.owner (normalizeTaskReportInput sets it).
+  if (value && /^(?:review|ready[ _-]?for[ _-]?review|awaiting[ _-]?review|owner[ _-]?review)$/i.test(value)) return "waiting"
   if (value) for (const [pattern, status] of STATUS_WORDS) if (pattern.test(value)) return status
   return "partial"
 }
@@ -110,6 +112,8 @@ export function normalizeVerification(raw: unknown): Array<Record<string, string
   return out.length ? out.slice(0, 50) : undefined
 }
 
+const isReviewStatus = (raw: unknown): boolean => /^(?:review|ready[ _-]?for[ _-]?review|awaiting[ _-]?review|owner[ _-]?review)$/i.test(text(raw) ?? "")
+
 /** `wake` of a waiting report: ids, minutes, a file, a pid; anything unreadable is dropped. */
 export function normalizeWake(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== "object") return undefined
@@ -123,6 +127,9 @@ export function normalizeWake(raw: unknown): Record<string, unknown> | undefined
   if (Number.isFinite(afterMinutes) && afterMinutes >= 1) wake.afterMinutes = Math.min(Math.round(afterMinutes), 24 * 60)
   if (Number.isFinite(untilPid) && untilPid >= 1) wake.untilPid = Math.round(untilPid)
   if (untilFile) wake.untilFile = clip(untilFile, 500)
+  if (input.subagents === true) wake.subagents = true
+  if (input.backgroundJob === true || input.background === true) wake.backgroundJob = true
+  if (input.owner === true) wake.owner = true
   return Object.keys(wake).length ? wake : undefined
 }
 
@@ -136,7 +143,7 @@ export function normalizeTaskReportInput(raw: unknown): Record<string, unknown> 
     filesChanged: list(input.filesChanged)?.map(item => clip(item, 500)).slice(0, 500),
     tests: tests(input.tests)?.slice(0, 50),
     nextSteps: list(input.nextSteps)?.map(item => clip(item, 1_000)).slice(0, 50),
-    wake: normalizeWake(input.wake),
+    wake: isReviewStatus(input.status) ? { ...(normalizeWake(input.wake) ?? {}), owner: true } : normalizeWake(input.wake),
     verification: normalizeVerification(input.verification),
   }
 }

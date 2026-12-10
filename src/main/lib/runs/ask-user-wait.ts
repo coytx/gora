@@ -56,3 +56,13 @@ export const ASK_USER_CONTINUE_MESSAGE =
 export const ASK_USER_STOP_MESSAGE =
   "The owner has not answered this question yet. This turn ends here and the question stays open: " +
   "the owner's answer will arrive as their next message. Do not act on a guess."
+
+/** A question the broker routes (a project task's) holds its tool call this long at most; after that the turn ends or goes on with the agent's default. */
+export const ASK_USER_ROUTED_WAIT_CAP_MS = 30 * 60_000
+
+/** What the model is told when the owner did not answer in time and the agent's own safe default is applied. */
+export function askUserProceedMessage(defaultAnswer: string): string {
+  // i18n-ignore: message for the model
+  return `The user did not answer in time; proceed with your own default: ${defaultAnswer}. ` +
+    "Record this assumption in your final task_report (under \"Assumptions\") so it can be changed. Do not stop and do not ask again."
+}

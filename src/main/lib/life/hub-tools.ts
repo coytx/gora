@@ -112,7 +112,7 @@ export function hubToolDefinitions(context: WorkspaceAgentToolContext): HubToolD
   const tools: HubToolDefinition[] = [
     { name: "documents", description: HUB_DOCUMENTS_DESCRIPTION, shape: documentToolShape, handler: (args) => hubDocuments(args as Record<string, unknown>) },
     { name: HUB_GORA_TOOL_NAME, description: hubGoraToolDescription(), shape: hubGoraToolShape, handler: createHubGoraToolHandler(context.sourceChatId) },
-    { name: HUB_PROJECT_TOOL_NAME, description: HUB_PROJECT_TOOL_DESCRIPTION, shape: hubProjectToolShape, handler: createHubProjectToolHandler(context.sourceChatId) },
+    { name: HUB_PROJECT_TOOL_NAME, description: HUB_PROJECT_TOOL_DESCRIPTION, shape: hubProjectToolShape, handler: createHubProjectToolHandler(context.sourceChatId, undefined, context.subChatId ?? null) },
     { name: SKILLS_TOOL_NAME, description: SKILLS_TOOL_DESCRIPTION, shape: skillsToolShape, handler: createSkillsToolHandler(context) },
     ...LIFE_TOOLS.map((tool) => ({ name: tool.name, description: tool.description, shape: tool.shape, handler: tool.handler })),
     { name: WEATHER_TOOL_NAME, description: WEATHER_TOOL_DESCRIPTION, shape: weatherToolShape, handler: createWeatherToolHandler(context.deviceContext) },

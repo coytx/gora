@@ -63,6 +63,10 @@ export interface TaskWakeConditions {
   untilFile?: string
   /** A process id that must have exited. */
   untilPid?: number
+  /** The task's own sub-agents (children it started) have all finished. */
+  subagents?: boolean
+  /** The task's own background job(s) have finished: no live background process and no run of its chat is left. */
+  backgroundJob?: boolean
 }
 
 /** A task's own declaration that it is waiting on something (a lock, a deploy it observes, a long command). */

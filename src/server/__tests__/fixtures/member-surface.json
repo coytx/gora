@@ -362,6 +362,7 @@
   "subagents.runActivity",
   "subagents.runPlan",
   "subagents.taskRuns",
+  "subagents.workflowAgents",
   "terminal.ack",
   "terminal.clearScrollback",
   "terminal.createOrAttach",

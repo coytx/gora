@@ -428,8 +428,16 @@ function parseAcpMcpToolDescriptor(rawToolName: string): AcpMcpToolDescriptor | 
     return descriptorFrom(GORA_LIFE_SERVER, name)
   }
 
+  // ── Pattern 3: OpenCode's «<server>_<tool>» for the in-process AI SDK tools server ──
+  const sdkTool = OPENCODE_SDK_TOOL.exec(name)
+  if (sdkTool) return descriptorFrom(OPENCODE_SDK_SERVER, sdkTool[1]!)
+
   return null
 }
+
+/** OpenCode names a tool of Gora's in-process server «acp-ai-sdk-tools_<tool>» («acp-ai-sdk-tools_generate_speech»). */
+const OPENCODE_SDK_SERVER = "acp-ai-sdk-tools"
+const OPENCODE_SDK_TOOL = /^acp-ai-sdk-tools_(.+)$/
 
 /** Extract the logical tool name from a message part. */
 function getPartToolName(part: AnyRecord): string | null {
@@ -464,6 +472,7 @@ function isAcpMcpCandidate(rawToolName: string | null, part: AnyRecord): boolean
   if (!rawToolName) return false
   if (rawToolName.startsWith("MCP:") || rawToolName.startsWith("mcp__")) return true
   if (GORA_LIFE_TOOL_NAMES.has(rawToolName)) return true
+  if (OPENCODE_SDK_TOOL.test(rawToolName)) return true
   if (
     rawToolName === "acp.acp_provider_agent_dynamic_tool" ||
     rawToolName === "acp_provider_agent_dynamic_tool"

@@ -232,3 +232,22 @@ describe("acp-mcp-tool-normalizer", () => {
     expect(message.parts[2]?.type).toBe("tool-Thought")
   })
 })
+
+describe("OpenCode names for the in-process AI SDK tools server", () => {
+  it("normalises a stuck-in-call speech part with the raw wrapper input to the mcp__ name", () => {
+    const part = normalizeAcpMcpToolPart({
+      type: "tool-acp-ai-sdk-tools_generate_speech",
+      toolCallId: "c1",
+      state: "call",
+      input: { toolCallId: "c1", toolName: "acp-ai-sdk-tools_generate_speech", args: { text: "hi" } },
+    }) as Record<string, unknown>
+    expect(part.type).toBe("tool-mcp__acp-ai-sdk-tools__generate_speech")
+    expect(part.input).toEqual({ text: "hi" })
+  })
+
+  it("does the same for any tool of that server, and leaves other hyphenated servers alone", () => {
+    expect((normalizeAcpMcpToolPart({ type: "tool-acp-ai-sdk-tools_Task", toolCallId: "c2", input: { x: 1 } }) as { type: string }).type).toBe("tool-mcp__acp-ai-sdk-tools__Task")
+    const other = { type: "tool-some-other_tool", toolCallId: "c3", input: { x: 1 } }
+    expect(normalizeAcpMcpToolPart(other)).toBe(other)
+  })
+})

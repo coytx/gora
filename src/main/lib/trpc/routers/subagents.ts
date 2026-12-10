@@ -6,6 +6,8 @@ import { join } from "node:path"
 import { promisify } from "node:util"
 import simpleGit from "simple-git"
 import { z } from "zod"
+import { eq } from "drizzle-orm"
+import { getDatabase, subChats } from "../../db"
 import { createWorktree, stageAllAndCommit, worktreeExists } from "../../git/worktree"
 import type { UIMessageChunk } from "../../claude"
 import {
@@ -23,6 +25,9 @@ import { isOpenAICompatibleProviderId } from "../../../../shared/openai-compatib
 import { createLogger } from "../../log"
 import { publicProcedure, router } from "../index"
 import { assertDevicePath } from "../../device-file-scope"
+import { hasAnyLiveClaudeTail } from "../../engines/claude/background-tail"
+import { claudeConfigDirFor } from "../../engines/claude/config"
+import { readWorkflowAgents } from "../../subagents/workflow-agents"
 import { withoutHubChats } from "../device-hub-filter"
 import {
   isTerminalSubagentStatus,
@@ -489,6 +494,30 @@ export const subagentsRouter = router({
       return withoutHubChats(ctx, registry.listSubagentRuns(input.chatIds, input.limit), (record) => record.chatId)
         .map((record) => toBackgroundRun(record, registry.getInput(record.id), subagentActivityRegistry.get(record.id)))
         .filter((run) => since === null || run.finishedAt === null || run.finishedAt > since)
+    }),
+
+  /**
+   * The inner agents of the Claude `Workflow` runs of a chat's sub-chats (they have no run row: read from the CLI's
+   * session files) and whether a CLI process of the chat is still alive in the background. Read only.
+   */
+  workflowAgents: publicProcedure
+    .input(z.object({ chatId: z.string() }))
+    .query(async ({ input, ctx }) => {
+      if (withoutHubChats(ctx, [input.chatId], (id) => id).length === 0) return { agents: [], processAlive: false }
+      const db = getDatabase()
+      const subChatRows = db.select({ id: subChats.id }).from(subChats).where(eq(subChats.chatId, input.chatId)).all()
+      const active = new Set(getRunRegistry().listActive().filter((run) => run.chatId === input.chatId).map((run) => run.subChatId))
+      // `processAlive` is a live CLI tail only: another run of the chat says nothing about a shell's own process
+      let processAlive = false
+      const perSubChat = await Promise.all(subChatRows.map((row) => {
+        const tail = hasAnyLiveClaudeTail(row.id)
+        processAlive ||= tail
+        // The turn counts as a sign of life too, but the workflow must also have written recently (see readWorkflowAgents)
+        return readWorkflowAgents(claudeConfigDirFor(row.id), { alive: tail || active.has(row.id) })
+      }))
+      const agents = perSubChat.flat()
+      agents.sort((a, b) => b.startedAt - a.startedAt)
+      return { agents: agents.slice(0, 60), processAlive }
     }),
 
   /**

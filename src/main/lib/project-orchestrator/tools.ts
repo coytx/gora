@@ -62,12 +62,15 @@ import { waitingFromReport } from "./waiting"
 import { describeTaskActions } from "./task-policy"
 import { taskActionState } from "./task-control"
 import { fallbackNote, isUsableEntry, pickFallback } from "../subagents/routing"
-import { gateTaskEngine, gateWanted } from "./engine-gate"
+import { explicitOnlyProblem, gateTaskEngine, gateWanted } from "./engine-gate"
+import { defaultTaskEffort, TASK_SIZES } from "./task-effort-default"
 import { applyEffortCeiling } from "../subagents/routing-policy"
 import { getEffectiveRoutingPolicy } from "../subagents/routing-store"
 import { ROUTING_REQUIREMENTS } from "../../../shared/model-profiles"
 import { advisoryLimitNote, limitedProviderError, modelIdEffort, presentEngineCatalog, resolveTaskEngine } from "./engine-catalog"
 import { formatTaskEngine } from "./brief"
+import { briefLint } from "./time-budget"
+import { isNoticeReport } from "./question-risk"
 import { compactIntegration, compactTask, LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT, listRow } from "./task-compact"
 import { parseModelId } from "./model-catalog"
 import { TASK_EFFORT_MAX_LENGTH, ULTRA_EFFORT, ultraTaskEffort } from "../../../shared/task-effort"
@@ -113,6 +116,8 @@ const taskSpecSchema = z.object({
   agent: z.string().max(80).optional().describe("A system agent (slug or id from \"# System agents\") to run this task as: its prompt and skills apply and its engine, model and effort are the defaults (provider/model/effort here override them)."),
   model: z.string().max(200).optional(),
   effort: z.string().max(TASK_EFFORT_MAX_LENGTH).optional(),
+  size: z.enum(TASK_SIZES).optional().describe("Size of the work: small (a few lines, a copy or style tweak, one bug) runs at effort medium, normal (a feature) at high, hard (tricky logic, concurrency, security) at xhigh. Used only when no effort is named and the owner's Settings set none; omit it for the engine's own default."),
+  ownerRequested: z.boolean().optional().describe("Set true ONLY when the owner explicitly asked in chat for the engine you name, and it is marked slow/unreliable (explicit only) in action=providers. Never set it on your own judgment."),
   taskKind: z.string().min(1).max(40).optional().describe("Kind of work (explore, implement, refactor, review, test, debug, research, docs, design, bulk). With no provider, the engine is chosen for it by the owner's routing rules and the models' profiles."),
   requires: z.array(z.enum(ROUTING_REQUIREMENTS)).max(4).optional().describe("What the engine must be able to do (tools, vision, long-context, readonly)."),
   mode: z.enum(["plan", "agent"]).optional(),
@@ -162,6 +167,8 @@ export const projectTasksToolShape = {
     .max(TASK_EFFORT_MAX_LENGTH)
     .optional()
     .describe("create, retry, send: reasoning level, one of the efforts action=providers lists for that model (Claude: low|medium|high|xhigh|max; Codex: its id suffixes; Kimi: its thinking values), or \"ultra\" where the model lists ultra (native: Claude ultracode, a Codex [ultra] id; fan-out: the model's level plus a guide to split the work over Task subagents). \"ultra:<level>\" runs ultra at that level (Claude, fan-out models). Pass the level here, not as a [suffix] of a Claude or Kimi model. Omit for the default."),
+  size: z.enum(TASK_SIZES).optional().describe("create: Size of the work: small (a few lines, a copy or style tweak, one bug) runs at effort medium, normal (a feature) at high, hard (tricky logic, concurrency, security) at xhigh. Used only when no effort is named and the owner's Settings set none; omit it for the engine's own default."),
+  ownerRequested: z.boolean().optional().describe("create, retry, reassign, send: Set true ONLY when the owner explicitly asked in chat for the engine you name, and it is marked slow/unreliable (explicit only) in action=providers. Never set it on your own judgment."),
   taskKind: z.string().min(1).max(40).optional().describe("create: kind of work (explore, implement, refactor, review, test, debug, research, docs, design, bulk). With no provider, the engine is chosen for it by the owner's routing rules and the models' profiles (action=providers and subagent_recommend show them)."),
   requires: z.array(z.enum(ROUTING_REQUIREMENTS)).max(4).optional().describe("create: what the engine must be able to do (tools, vision, long-context, readonly)."),
   mode: z.enum(["plan", "agent"]).optional().describe("create: agent (default) edits code; plan is read-only."),
@@ -221,7 +228,7 @@ type ProjectTasksInput = z.infer<typeof projectTasksInputSchema>
  * with -32602. `normalizeTaskReportInput` reads what they wrote.
  */
 export const taskReportToolShape = {
-  status: z.string().describe("completed | partial | blocked | waiting. waiting: you are not finished and nothing blocks you, you only have to wait (other tasks, a long background run, a delay): give wake, end your turn, Gora wakes you with a message. Never end a turn with ScheduleWakeup or a bare \"I am waiting\" instead."),
+  status: z.string().describe("completed | partial | blocked | waiting. waiting: you are not finished and nothing blocks you, you only have to wait (other tasks, a long background run, a delay): give wake, end your turn, Gora wakes you with a message. Never end a turn with ScheduleWakeup or a bare \"I am waiting\" instead. When the work is finished and only the owner has to look at it, that is not a wait: report completed with the result (and screenshots), or waiting with wake {owner: true}; never a long afterMinutes timer."),
   summary: z.string().min(1).describe("What was done and the outcome, or what blocks you."),
   filesChanged: z.union([z.array(z.string()), z.string()]).optional(),
   tests: z
@@ -252,7 +259,10 @@ export const taskReportToolShape = {
     afterMinutes: z.number().optional().describe("Wake after this many minutes (at most 1440)."),
     untilFile: z.string().optional().describe("Wake when this file exists (a relative path is read in your working folder)."),
     untilPid: z.number().optional().describe("Wake when this process id has exited (a host pid; not one inside a docker/sandbox)."),
-  }).passthrough().optional().describe("status waiting only: when Gora wakes you; the first condition that holds wakes you. With none, you are woken after 24 hours."),
+    subagents: z.boolean().optional().describe("Wake when every sub-agent you started has finished (use this instead of a blind afterMinutes wait)."),
+    backgroundJob: z.boolean().optional().describe("Wake when your background job (a run_in_background shell, Monitor, workflow) has finished. Your background process is kept alive while you wait, and its end wakes you."),
+    owner: z.boolean().optional().describe("The result is ready and only the owner has to look at it: the main chat is told at once and the owner is reminded. Use this (or status completed with screenshots) instead of a long afterMinutes timer."),
+  }).passthrough().optional().describe("status waiting only: when Gora wakes you; the first condition that holds wakes you. With no condition you are woken after 24 hours."),
 }
 
 export interface ProjectToolContext {
@@ -495,6 +505,7 @@ async function prepareTaskSpec(
       const gate = gateTaskEngine({
         projectId: getProjectChat(projectChatId, db)?.projectId ?? null, taskKind: spec.taskKind, requires: spec.requires, catalog: all, policy: routingPolicy,
         explicit: spec.provider ? { provider: spec.provider, model: spec.model ?? null, effort: spec.effort ?? null } : undefined,
+        ownerRequested: spec.ownerRequested,
         defaults: spec.provider ? [] : [
           ...(configuredProvider ? [{ provider: configuredProvider, model: configured!.modelId ?? null, effort: configuredEffort, source: "the owner's default for new project tasks" }] : []),
           ...(preferMain && mainEngine!.provider !== configuredProvider ? [{ provider: mainEngine!.provider, model: mainEngine!.model, source: "this main chat's own engine" }] : []),
@@ -523,6 +534,21 @@ async function prepareTaskSpec(
   // A provider at its usage limit starts nothing (the run would die in seconds).
   const refusal = await limitedRefusal(provider, catalog)
   if (refusal) return fail(String(refusal.error), { limited: refusal.limited })
+  // An engine the AI names that is marked slow/unreliable is refused unless the owner asked for it (the gate above only runs
+  // under a routing policy; this holds without one).
+  if ((spec.provider || spec.model) && !spec.ownerRequested) {
+    const problem = explicitOnlyProblem(catalog, provider, requestedModel)
+    if (problem) return fail(problem)
+  }
+  // No level named and none in Settings: the one the size of the work calls for (small edits do not need a high level).
+  let derivedEffort: string | null = null
+  if (!requestedEffort) {
+    const wanted = defaultTaskEffort(spec.size, spec.taskKind)
+    if (wanted) {
+      const ceiled = applyEffortCeiling(wanted, routingPolicy)
+      requestedEffort = derivedEffort = ceiled.effort
+    }
+  }
   let model: string | null = requestedModel
   let effort: string | null = requestedEffort
   const notes: string[] = [...(movedNote ? [movedNote] : []), ...gateNotes, ...hubNotes]
@@ -531,6 +557,12 @@ async function prepareTaskSpec(
   if (catalog) {
     let choice = resolveTaskEngine({ provider, model: requestedModel, effort: requestedEffort }, catalog)
     // A Settings level the model no longer has: its default instead of a refused create.
+    if (!choice.ok && derivedEffort) {
+      choice = resolveTaskEngine({ provider, model: requestedModel, effort: null }, catalog)
+      if (choice.ok) choice.notes.push(`The size-based level "${derivedEffort}" is not offered for this model; it runs at its default.`)
+    } else if (derivedEffort && choice.ok && choice.effort) {
+      choice.notes.push(`Effort ${choice.effort} chosen from the task's size${spec.size ? ` (${spec.size})` : ` (kind ${spec.taskKind})`}; pass effort to override.`)
+    }
     if (!choice.ok && !spec.effort && configuredEffort) {
       choice = resolveTaskEngine({ provider, model: requestedModel, effort: null }, catalog)
       if (choice.ok) choice.notes.push(`The Settings level "${configuredEffort}" is not offered for this model; it runs at its default.`)
@@ -562,6 +594,8 @@ async function prepareTaskSpec(
     : configuredProvider
       ? " (owner's default for new project tasks)"
       : " (this main chat's own engine: no available default for new project tasks in Settings → Models; pass provider to choose)"
+  const lint = briefLint(spec)
+  if (lint) notes.push(lint)
   if (agent) notes.push(`Runs as the system agent "${agent.name}" (${agent.slug}).`)
   return { kind: "ready", key, spec, provider, model, effort, notes, source: agent ? `${source} · agent ${agent.slug}` : source, agent }
 }
@@ -792,6 +826,7 @@ async function prepareEngineChange(
       const sameModelProvider = (input.provider ?? current.provider) === current.provider
       const gate = gateTaskEngine({
         projectId: task.projectId, catalog: all, policy,
+        ownerRequested: input.ownerRequested,
         explicit: input.provider !== undefined || input.model !== undefined || input.effort !== undefined
           ? { provider: input.provider ?? current.provider, model: input.model ?? (sameModelProvider ? current.model : null), effort: input.effort ?? null }
           : undefined,
@@ -810,6 +845,10 @@ async function prepareEngineChange(
   const provider = named.provider ?? current.provider
   const sameProvider = provider === current.provider
   const catalog = await loadCatalogFor(provider)
+  if ((input.provider !== undefined || input.model !== undefined) && !input.ownerRequested) {
+    const problem = explicitOnlyProblem(catalog, provider, named.model ?? (sameProvider ? current.model : null))
+    if (problem) return { ok: false as const, failure: { ok: false, error: problem } }
+  }
   const refusal = await limitedRefusal(provider, catalog)
   if (refusal) return { ok: false as const, failure: refusal }
   // Nothing named: the task's own engine, as it is. Anything named is checked like a create.
@@ -883,6 +922,7 @@ export async function runProjectTasksTool(
             scopePaths: input.scopePaths, provider: input.provider, agent: input.agent, model: input.model, effort: input.effort,
             mode: input.mode, useWorktree: input.useWorktree, baseBranch: input.baseBranch, branchName: input.branchName, idempotencyKey: input.idempotencyKey, dependsOn: input.dependsOn,
             wakeOnDone: input.wakeOnDone, taskKind: input.taskKind, requires: input.requires,
+            size: input.size, ownerRequested: input.ownerRequested,
           }]
       return createTasks(batch ? applyBatchDefaults(specs, input) : specs, batch, projectChat, context, db)
     }
@@ -1148,7 +1188,8 @@ export async function runTaskReportTool(
   else clearTaskWaiting(task.id)
   // A blocked report is a question for the project's main agent (or the owner, when the hard rules say it is theirs):
   // the broker keeps it, routes it with a deadline, and the answer reaches the task as its next message.
-  if (report.status === "blocked") {
+  // A «paused for a server update» or «WIP committed» notice is information, not a question: it opens none.
+  if (report.status === "blocked" && !isNoticeReport(report.summary)) {
     try {
       questionBroker.open({
         taskId: task.id, subChatId: context.subChatId ?? task.taskSubChatId, runId: reportRunId ?? null, source: "report",
@@ -1208,6 +1249,16 @@ export function taskReportedInRun(chatId: string, runId: string): boolean {
   try {
     const report = getTaskByChat(chatId)?.report
     return Boolean(report && !report.generated && report.runId === runId)
+  } catch {
+    return false
+  }
+}
+
+/** True when the task of this chat reported `waiting` in this run for its own background job (its process is then kept alive). */
+export function taskWaitsForBackgroundJob(chatId: string, runId: string): boolean {
+  try {
+    const report = getTaskByChat(chatId)?.report
+    return Boolean(report && !report.generated && report.runId === runId && report.status === "waiting" && report.wake?.backgroundJob)
   } catch {
     return false
   }

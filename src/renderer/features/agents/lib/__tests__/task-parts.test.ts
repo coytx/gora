@@ -27,4 +27,13 @@ describe("task parts", () => {
     expect(normalizeManagedTaskPart(documents)).toBe(documents)
     expect(normalizeManagedTaskPart({ type: "tool-mcp.acp-ai-sdk-tools.Task", state: "input-streaming" })).toEqual({ type: "tool-Task", state: "input-streaming" })
   })
+
+  it("reads Kimi's tool-Agent and a proxy-wrapped tool-Task as the Task card", () => {
+    const args = { description: "Check the mobile layout", subagent_type: "explore" }
+    expect(normalizeManagedTaskPart({ type: "tool-Agent", toolCallId: "4:tool_1", input: args })).toMatchObject({ type: "tool-Task", input: args })
+    const wrapped = { type: "tool-Task", toolCallId: "t2", input: { toolCallId: "t2", toolName: "Subagent task", args } }
+    expect(normalizeManagedTaskPart(wrapped)).toMatchObject({ type: "tool-Task", input: args })
+    const plain = { type: "tool-Task", input: args }
+    expect(normalizeManagedTaskPart(plain)).toBe(plain)
+  })
 })

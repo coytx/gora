@@ -7,7 +7,9 @@ import { EXIT_PLAN_MODE_DENIAL, planModeDenial } from "../../permissions/policy"
 import { captureInDecision } from "../../secrets/safety-net"
 import type { UIMessageChunk } from "../../claude/types"
 import { describeChildMessages, takeChildMessages } from "../../subagents/child-mailbox"
-import { ASK_USER_CONTINUE_MESSAGE, ASK_USER_STOP_MESSAGE, getAskUserWait, type AskUserWait } from "../../runs/ask-user-wait"
+import { ASK_USER_CONTINUE_MESSAGE, ASK_USER_STOP_MESSAGE, ASK_USER_ROUTED_WAIT_CAP_MS, askUserProceedMessage, getAskUserWait, type AskUserWait } from "../../runs/ask-user-wait"
+import { deriveDeclaredDefault } from "../../project-orchestrator/question-default"
+import { canApplyDefaultUnseen } from "../../project-orchestrator/question-risk"
 
 export interface ToolApprovalDecision {
   approved: boolean
@@ -28,6 +30,8 @@ export type QuestionOrigin = "ask_user" | "acp_permission" | "child" | "api_agen
 export interface QuestionHooks {
   /** True when the broker took the question (a project task's or its child's); false: nobody routes it. */
   opened(question: { subChatId: string; toolUseId: string; questions: unknown; source: QuestionOrigin; runId?: string | null; rootRunId?: string | null; declared?: { risk?: unknown; default?: string | null } }): boolean
+  /** May the agent's own default stand in for an answer nobody gave (the stored question's rules and the owner's policy decide); absent: the default is read against the hard rules only. */
+  defaultAllowed?(question: { toolUseId: string; subChatId: string }): boolean
   closed(question: { toolUseId: string; subChatId: string; outcome: "answered" | "skipped" | "expired-stop" | "expired-continue" | "cancelled"; decision?: ToolApprovalDecision }): void
 }
 
@@ -37,6 +41,15 @@ export function setQuestionHooks(hooks: QuestionHooks | null): void {
 }
 function notifyClosed(...args: Parameters<QuestionHooks["closed"]>): void {
   try { questionHooks?.closed(...args) } catch (error) { console.warn("[approvals] question hook failed:", error instanceof Error ? error.message : error) }
+}
+
+/** The questions as the risk rules read them (the `ask-user-question` shape; anything else reads as no text). */
+function questionsForRisk(raw: unknown): Array<{ question?: string; header?: string; options?: Array<{ label?: string; description?: string }> }> {
+  return Array.isArray(raw) ? raw.filter((item) => item && typeof item === "object") as never : []
+}
+
+function safeCall<T>(work: () => T, fallback: T): T {
+  try { return work() } catch { return fallback }
 }
 
 /** What a subagent is told when its question reaches nobody. */
@@ -94,20 +107,28 @@ export function askOwnerQuestion(context: {
   runId?: string | null
   /** The turn's abort signal: when it fires the question is dropped at once, not when the turn finishes tearing down. */
   signal?: AbortSignal
-}): Promise<ToolApprovalDecision & { expired?: boolean }> {
+  /** The default the agent named for this question (an explicit `default` field); else it is read from the question's own text. */
+  default?: unknown
+  /** False: no default is ever applied on timeout (the engine cannot carry a default text, e.g. an ACP option list). */
+  applyDefault?: boolean
+}): Promise<ToolApprovalDecision & { expired?: boolean; proceedDefault?: string; forceStop?: boolean }> {
   const { toolUseId } = context
-  const wait = (context.wait ?? getAskUserWait)()
+  let wait = (context.wait ?? getAskUserWait)()
+  const declaredDefault = context.applyDefault === false ? null : deriveDeclaredDefault(context.questions, context.default)
   // The broker stores (and routes) the question before the card exists and before anything blocks.
   let routed = false
   try {
-    routed = questionHooks?.opened({ subChatId: context.subChatId, toolUseId, questions: context.questions, source: context.source ?? "ask_user", runId: context.runId ?? null }) === true
+    routed = questionHooks?.opened({ subChatId: context.subChatId, toolUseId, questions: context.questions, source: context.source ?? "ask_user", runId: context.runId ?? null, declared: { default: declaredDefault } }) === true
   } catch (error) {
     console.warn("[approvals] question hook failed:", error instanceof Error ? error.message : error)
   }
   // A subagent outside a project task has nobody to ask: it is told so at once, with no card nobody would see.
   if ((context.source === "child" || context.source === "api_agent") && !routed) return Promise.resolve({ approved: false, message: CHILD_NOBODY_TO_ASK })
+  // A task's question is stored and routed by the broker, so it survives the turn: the tool does not hold the run for hours
+  // (a 6 h park of a task that asked at night), it ends after a short wait and the question stays open as a message.
+  if (routed && wait.timeoutMs !== null && wait.timeoutMs > ASK_USER_ROUTED_WAIT_CAP_MS) wait = { ...wait, timeoutMs: ASK_USER_ROUTED_WAIT_CAP_MS }
   context.emit({ type: "ask-user-question", toolUseId, questions: context.questions } as UIMessageChunk)
-  return new Promise<ToolApprovalDecision & { expired?: boolean }>((resolve) => {
+  return new Promise<ToolApprovalDecision & { expired?: boolean; proceedDefault?: string; forceStop?: boolean }>((resolve) => {
     let timeoutId: NodeJS.Timeout | null = null
     const onAbort = () => {
       // A cancelled or redirected turn: an answer arriving now must not report itself delivered.
@@ -116,7 +137,7 @@ export function askOwnerQuestion(context: {
       finish({ approved: false, message: "Turn cancelled" })
       notifyClosed({ toolUseId, subChatId: context.subChatId, outcome: "cancelled" })
     }
-    const finish = (decision: ToolApprovalDecision & { expired?: boolean }) => {
+    const finish = (decision: ToolApprovalDecision & { expired?: boolean; proceedDefault?: string; forceStop?: boolean }) => {
       if (timeoutId) clearTimeout(timeoutId)
       context.signal?.removeEventListener("abort", onAbort)
       resolve(decision)
@@ -125,9 +146,22 @@ export function askOwnerQuestion(context: {
       timeoutId = setTimeout(() => {
         pendingToolApprovals.delete(toolUseId)
         // The UI keeps the question on screen as expired: answering it now sends an ordinary message.
+        // The agent named a default that is safe to apply unseen: it goes on with it instead of stopping (and says so in its report).
+        const allowed = declaredDefault
+          ? (routed && questionHooks?.defaultAllowed ? safeCall(() => questionHooks!.defaultAllowed!({ toolUseId, subChatId: context.subChatId }), false) : canApplyDefaultUnseen(questionsForRisk(context.questions), declaredDefault))
+          : false
+        const proceed = allowed ? declaredDefault : null
+        if (proceed) {
+          finish({ approved: false, message: askUserProceedMessage(proceed), expired: true, proceedDefault: proceed })
+          notifyClosed({ toolUseId, subChatId: context.subChatId, outcome: "expired-continue" })
+          return
+        }
         context.emit({ type: "ask-user-question-timeout", toolUseId } as UIMessageChunk)
-        finish({ approved: false, message: ASK_USER_TIMED_OUT, expired: true })
-        notifyClosed({ toolUseId, subChatId: context.subChatId, outcome: wait.onTimeout === "stop" ? "expired-stop" : "expired-continue" })
+        // A routed question with no default to apply is the owner's (or the main agent's) to answer: the turn ends with it open
+        // whatever «continue» the owner chose for plain questions, never goes on past it by its own guess.
+        const forceStop = routed
+        finish({ approved: false, message: ASK_USER_TIMED_OUT, expired: true, ...(forceStop ? { forceStop: true } : {}) })
+        notifyClosed({ toolUseId, subChatId: context.subChatId, outcome: wait.onTimeout === "stop" || forceStop ? "expired-stop" : "expired-continue" })
       }, wait.timeoutMs)
       timeoutId.unref?.()
     }
@@ -178,6 +212,7 @@ export function createCanUseTool(context: {
     const wait = (context.askUserWait ?? getAskUserWait)()
     const response = await askOwnerQuestion({
       subChatId: context.subChatId, toolUseId: toolUseID, questions: (toolInput as any).questions, emit: context.emit, wait: () => wait, signal: options.signal,
+      default: (toolInput as any).default,
     })
     const askToolPart = context.parts.find((part) => part.toolCallId === toolUseID && part.type === "tool-AskUserQuestion")
     if (!response.approved) {
@@ -188,7 +223,8 @@ export function createCanUseTool(context: {
       }
       context.emit({ type: "ask-user-question-result", toolUseId: toolUseID, result: errorMessage } as unknown as UIMessageChunk)
       if (!response.expired) return { behavior: "deny", message: errorMessage }
-      if (wait.onTimeout === "continue") return { behavior: "deny", message: ASK_USER_CONTINUE_MESSAGE }
+      if (response.proceedDefault) return { behavior: "deny", message: errorMessage }
+      if (wait.onTimeout === "continue" && !response.forceStop) return { behavior: "deny", message: ASK_USER_CONTINUE_MESSAGE }
       context.stopTurn?.()
       return { behavior: "deny", message: ASK_USER_STOP_MESSAGE, interrupt: true }
     }
@@ -221,11 +257,11 @@ export function createChildCanUseTool(context: {
     const toolUseId = options?.toolUseID ?? crypto.randomUUID()
     const response = await askOwnerQuestion({
       subChatId: childQuestionScope(context.runId), toolUseId, questions: (toolInput as any).questions, emit: context.emit,
-      wait: context.askUserWait, source: "child", runId: context.runId, signal: options?.signal ?? context.signal,
+      wait: context.askUserWait, source: "child", runId: context.runId, signal: options?.signal ?? context.signal, default: (toolInput as any).default,
     })
     const report = (result: unknown) => context.emit({ type: "ask-user-question-result", toolUseId, result } as unknown as UIMessageChunk)
     if (!response.approved) {
-      const message = response.expired ? ASK_USER_CONTINUE_MESSAGE : response.message || "Skipped"
+      const message = response.proceedDefault ? response.message! : response.expired ? ASK_USER_CONTINUE_MESSAGE : response.message || "Skipped"
       if (response.message !== CHILD_NOBODY_TO_ASK) report(response.message || "Skipped")
       return { behavior: "deny", message }
     }

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
@@ -48,14 +48,31 @@ describe("revertApplied", () => {
     expect(git(main, "status", "--porcelain")).toBe("")
   })
 
-  it("refuses with unsaved edits in the main folder and leaves them alone", async () => {
+  it("takes an addition back beside unsaved edits in other files and leaves them exactly as they were", async () => {
     const store = memoryVersionStore()
     const notes = copy("notes")
     write(notes.worktreePath!, "notes.txt", "n\n")
     const added = await acceptVersion(notes, store)
     write(main, "about.html", "About\nFooter\nlocal edit\n")
-    expect(await revertApplied(main, (added as { commit: string }).commit, "undo")).toEqual({ ok: false, code: "main-dirty" })
+    expect(await revertApplied(main, (added as { commit: string }).commit, "undo")).toEqual({ ok: true })
     expect(read("about.html")).toBe("About\nFooter\nlocal edit\n")
+    expect(existsSync(join(main, "notes.txt"))).toBe(false)
+    expect(git(main, "log", "-1", "--format=%s")).toBe("undo")
+    expect(git(main, "status", "--porcelain")).toBe("M about.html")
+    git(main, "checkout", "--", "about.html")
+  })
+
+  it("refuses an undo whose files overlap the unsaved edits, names them and changes nothing", async () => {
+    const store = memoryVersionStore()
+    const tweak = copy("tweak")
+    write(tweak.worktreePath!, "about.html", "About\nFooter\ntweak\n")
+    const added = await acceptVersion(tweak, store)
+    expect(added.ok).toBe(true)
+    const head = git(main, "rev-parse", "HEAD")
+    write(main, "about.html", "About\nFooter\ntweak\nowner types here\n")
+    expect(await revertApplied(main, (added as { commit: string }).commit, "undo")).toEqual({ ok: false, code: "main-dirty", conflicts: ["about.html"] })
+    expect(read("about.html")).toBe("About\nFooter\ntweak\nowner types here\n")
+    expect(git(main, "rev-parse", "HEAD")).toBe(head)
     git(main, "checkout", "--", "about.html")
   })
 

@@ -16,6 +16,7 @@ import {
   setOrchestratorEngine,
   type ProjectOrchestratorEvent,
 } from "../../project-orchestrator"
+import { defaultSteerDelivery } from "../../project-orchestrator/steering"
 import { publicProcedure, router } from "../index"
 import { assertChatVisible, canSeeChat, canSeeProject, filterByProject, internalServiceProjectIds, projectIdOfChat, viewerOf } from "../../project-visibility"
 import { getRuntime } from "../../../runtime"
@@ -406,7 +407,7 @@ export const projectOrchestratorRouter = router({
         // The next turn would start on this model: swap a dead one now so the response can say so.
         modelSubstitution = await projectTaskRunner.ensureTaskModel(input.taskId)
       }
-      const sent = await projectTaskRunner.sendToTask(input.taskId, input.message, input.delivery ?? "interrupt")
+      const sent = await projectTaskRunner.sendToTask(input.taskId, input.message, input.delivery ?? defaultSteerDelivery(input.taskId))
       return { ...sent, ...(modelSubstitution ? { modelSubstitution } : {}), ...(warnings.length ? { warnings } : {}) }
     }),
 

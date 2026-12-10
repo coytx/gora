@@ -6,6 +6,7 @@
  * Monitor waits, split into «Выполняется» and «Завершено».
  */
 import type { BackgroundRun } from "../../../main/lib/subagents/background-runs"
+import type { WorkflowAgentRow } from "../../../main/lib/subagents/workflow-agents"
 import { firstLine, type TaskAttention } from "../../../shared/task-attention"
 import { currentLocale, translate } from "../../lib/i18n"
 import { formatLimitErrorMessage } from "../../../shared/usage-limits-format"
@@ -244,6 +245,39 @@ function runItem(run: BackgroundRun): BackgroundItem {
   }
 }
 
+const WORKFLOW_STATUS: Record<WorkflowAgentRow["status"], BackgroundStatus> = {
+  running: "running",
+  done: "done",
+  failed: "failed",
+  interrupted: "interrupted",
+}
+
+/** An inner agent of a Claude Workflow (read from the CLI's session files): a sub-agent row without a run behind it. */
+function workflowItem(agent: WorkflowAgentRow): BackgroundItem {
+  const status = WORKFLOW_STATUS[agent.status]
+  const running = isRunningStatus(status)
+  return {
+    id: `workflow:${agent.agentId}`,
+    kind: "run",
+    title: agent.label,
+    provider: "claude-code",
+    model: agent.model,
+    effort: null,
+    status,
+    reason: running ? agent.phase : status === "interrupted" ? translate("shell.background.interruptedByRestart") : status === "failed" ? backgroundStatusLabel("failed") : null,
+    createdAt: agent.startedAt,
+    startedAt: agent.startedAt,
+    finishedAt: running ? null : agent.finishedAt,
+    currentTool: null,
+    command: null,
+    output: agent.output,
+    children: [],
+    stop: null,
+    openChatId: null,
+    task: null,
+  }
+}
+
 /** «Ждёт: A, B» for a queued task whose prerequisites are not done; null otherwise. */
 export function waitingForText(task: BackgroundTaskSource, all: readonly BackgroundTaskSource[]): string | null {
   if (task.status !== "queued" || !task.dependsOn?.length) return null
@@ -343,7 +377,7 @@ interface ShellRow {
 }
 
 /** One row per background task, joined to its Bash / Monitor call by tool_use id or task id. */
-function shellItems(sources: readonly ShellSource[], liveRunId: string | null): BackgroundItem[] {
+function shellItems(sources: readonly ShellSource[], liveRunId: string | null, processAlive: boolean): BackgroundItem[] {
   const rows = new Map<string, ShellRow>()
   const byTaskId = new Map<string, ShellRow>()
   for (const { part, live } of sources) {
@@ -365,16 +399,17 @@ function shellItems(sources: readonly ShellSource[], liveRunId: string | null): 
     if (!isTask) row.call = part
     else if (!row.task?.output) row.task = part
   }
-  return [...rows.values()].map((row) => shellItem(row, liveRunId))
+  return [...rows.values()].map((row) => shellItem(row, liveRunId, processAlive))
 }
 
-function shellItem({ key, taskId, call, task, live }: ShellRow, liveRunId: string | null): BackgroundItem {
+function shellItem({ key, taskId, call, task, live }: ShellRow, liveRunId: string | null, processAlive: boolean): BackgroundItem {
   const notice = task?.output as { status?: string; summary?: string; finishedAt?: number } | undefined
   const callFailed = call?.state === "output-error"
-  // No notification once the turn ended (stopped, crashed, an older transcript): the outcome is unknown.
+  // No notification once the turn ended (stopped, crashed, an older transcript): the outcome is unknown,
+  // unless the server says the CLI process of this chat is still alive (the job runs on after the turn).
   const status: BackgroundStatus = notice?.status
     ? SHELL_STATUS[notice.status] ?? "done"
-    : callFailed ? "failed" : live ? "running" : "uncertain"
+    : callFailed ? "failed" : live || processAlive ? "running" : "uncertain"
   const running = status === "running"
   const monitor = call?.type === "tool-Monitor"
   const command: string | null = call?.input?.command ?? call?.input?.ws?.url ?? null
@@ -423,6 +458,10 @@ export function buildBackgroundTasks(input: {
   shells?: readonly ShellSource[]
   /** The run of the active sub-chat's streaming turn (a running shell stops through it). */
   liveRunId?: string | null
+  /** Inner agents of the chat's Claude Workflow runs (`subagents.workflowAgents`). */
+  workflowAgents?: readonly WorkflowAgentRow[]
+  /** A CLI process of the chat is alive in the background: its unreported shells are running, not «uncertain». */
+  processAlive?: boolean
 }): BackgroundTasks {
   // Nested subagents sit under the run that spawned them; the rest are the top-level runs of their chat.
   const runItems = new Map(input.runs.map((run) => [run.runId, runItem(run)]))
@@ -443,7 +482,8 @@ export function buildBackgroundTasks(input: {
   const items = [
     ...input.tasks.map((task) => taskItem(task, rootsByChat.get(task.taskChatId) ?? [], input.tasks)),
     ...(rootsByChat.get(input.chatId) ?? []),
-    ...shellItems(input.shells ?? [], input.liveRunId ?? null),
+    ...(input.workflowAgents ?? []).map(workflowItem),
+    ...shellItems(input.shells ?? [], input.liveRunId ?? null, input.processAlive ?? false),
   ]
   const own = input.ownTask ? taskItem(input.ownTask, []) : null
   const hiddenBeforeAt = input.hiddenBeforeAt

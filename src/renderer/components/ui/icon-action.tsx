@@ -16,6 +16,8 @@ export interface IconActionProps extends Omit<React.ButtonHTMLAttributes<HTMLBut
   pressed?: boolean
   /** A small count over the icon ("3"); 0, "" or undefined shows nothing. */
   badge?: number | string
+  /** Replaces the badge position classes (a glyph that needs the count further out). */
+  badgeClassName?: string
   /** sm = 24 px, md = 28 px (default). */
   size?: "sm" | "md"
   side?: "top" | "bottom" | "left" | "right"
@@ -30,7 +32,7 @@ export interface IconActionProps extends Omit<React.ButtonHTMLAttributes<HTMLBut
  * dialog buttons and menu items.
  */
 export const IconAction = React.forwardRef<HTMLButtonElement, IconActionProps>(function IconAction(
-  { label, shortcut, danger, pressed, badge, size = "md", side = "bottom", bare, className, children, type = "button", ...rest },
+  { label, shortcut, danger, pressed, badge, badgeClassName, size = "md", side = "bottom", bare, className, children, type = "button", ...rest },
   ref,
 ) {
   const showBadge = badge !== undefined && badge !== null && badge !== 0 && badge !== ""
@@ -60,7 +62,7 @@ export const IconAction = React.forwardRef<HTMLButtonElement, IconActionProps>(f
         >
           {children}
           {showBadge && (
-            <span aria-hidden className="pointer-events-none absolute -right-1 -top-0.5 min-w-3.5 rounded-full bg-foreground/[0.08] px-1 text-center text-[10px] font-medium leading-[14px] tabular-nums text-foreground">
+            <span aria-hidden className={cn("pointer-events-none absolute min-w-3.5 rounded-full bg-foreground/[0.08] px-1 text-center text-[10px] font-medium leading-[14px] tabular-nums text-foreground", badgeClassName ?? "-right-1 -top-0.5")}>
               {badge}
             </span>
           )}

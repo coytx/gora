@@ -363,6 +363,8 @@ interface ActiveRun {
   silentWaits: Set<string>
   /** Tool calls announced and not yet answered: call id -> when it began (a long command is silent but not hung). */
   liveToolCalls: Map<string, number>
+  /** The tool name of each call in `liveToolCalls` (the stall watchdog's grace depends on the tool). */
+  liveToolNames: Map<string, string>
   /** The text of the last `error` event the engine emitted; a run that "completed" after one did not succeed. */
   lastErrorText: string | null
   /** Status to record if the engine never returns after `terminate` (failed for crash/stall). */
@@ -392,8 +394,12 @@ function trackSilentWait(waits: Set<string>, chunk: UIMessageChunk): void {
     waits.delete(`question:${String(c.toolUseId)}`)
   } else if (c.type === "tool-input-available") {
     if (c.toolName === "BackgroundTask" && typeof c.toolCallId === "string") waits.add(`task:${c.toolCallId}`)
+  } else if (c.type === "tool-approval-request") {
+    // A tool call that waits for someone to approve it is a live call, but a silent one: the person, not the tool, is slow.
+    if (typeof c.toolCallId === "string") waits.add(`approval:${c.toolCallId}`)
   } else if (c.type === "tool-output-available" || c.type === "tool-output-error") {
     waits.delete(`task:${String(c.toolCallId)}`)
+    waits.delete(`approval:${String(c.toolCallId)}`)
   }
 }
 
@@ -402,17 +408,20 @@ function isErrorFinish(chunk: UIMessageChunk | null | undefined): boolean {
 }
 
 /** The tool calls in flight and the last error an engine reported, as the chunks pass (see `ActiveRun`). */
-function trackRunSignals(run: Pick<ActiveRun, "liveToolCalls" | "lastErrorText">, chunk: UIMessageChunk, now: number): void {
+function trackRunSignals(run: Pick<ActiveRun, "liveToolCalls" | "liveToolNames" | "lastErrorText">, chunk: UIMessageChunk, now: number): void {
   const c = chunk as { type: string; toolCallId?: unknown; toolName?: unknown; errorText?: unknown }
   if (c.type === "tool-input-available") {
     // Work after an error means the engine recovered (a retry went through): the error is no longer the run's outcome.
     run.lastErrorText = null
-    if (typeof c.toolCallId === "string" && c.toolName !== "BackgroundTask" && !run.liveToolCalls.has(c.toolCallId)) run.liveToolCalls.set(c.toolCallId, now)
+    if (typeof c.toolCallId === "string" && c.toolName !== "BackgroundTask" && !run.liveToolCalls.has(c.toolCallId)) {
+      run.liveToolCalls.set(c.toolCallId, now)
+      if (typeof c.toolName === "string") run.liveToolNames.set(c.toolCallId, c.toolName)
+    }
   } else if (c.type === "text-delta") {
     const delta = (chunk as unknown as { delta?: unknown }).delta
     if (typeof delta === "string" && delta.trim()) run.lastErrorText = null
   } else if (c.type === "tool-output-available" || c.type === "tool-output-error") {
-    if (typeof c.toolCallId === "string") run.liveToolCalls.delete(c.toolCallId)
+    if (typeof c.toolCallId === "string") { run.liveToolCalls.delete(c.toolCallId); run.liveToolNames.delete(c.toolCallId) }
   } else if (c.type === "error" || c.type === "auth-error") {
     run.lastErrorText = typeof c.errorText === "string" && c.errorText ? c.errorText : "Engine error"
   }
@@ -789,6 +798,7 @@ export class RunRegistry {
       lastActivityAt: this.now(),
       silentWaits: new Set(),
       liveToolCalls: new Map(),
+      liveToolNames: new Map(),
       lastErrorText: null,
       forcedStatus: null,
       forceTimer: null,
@@ -1443,6 +1453,32 @@ export class RunRegistry {
     }
     visit(root, 0)
     return oldest
+  }
+
+  /**
+   * True when a tool call in flight (in the sub-chat's run or its active descendants) has run longer than `graceFor` allows
+   * for its tool: a screenshot has its own short timeout, so a stuck one is no «long build».
+   */
+  liveToolCallOverdue(subChatId: string, graceFor: (toolName: string | undefined) => number): boolean {
+    const root = this.activeBySubChat.get(subChatId)
+    return !!root && !root.settled && this.anyCallOverdue([root], graceFor)
+  }
+
+  /** The same for the given runs and their active descendants. */
+  liveToolCallOverdueForRuns(runIds: readonly string[], graceFor: (toolName: string | undefined) => number): boolean {
+    const roots = runIds.map((id) => this.active.get(id)).filter((run): run is ActiveRun => !!run && !run.settled)
+    return this.anyCallOverdue(roots, graceFor)
+  }
+
+  private anyCallOverdue(roots: readonly ActiveRun[], graceFor: (toolName: string | undefined) => number): boolean {
+    const now = this.now()
+    const visit = (run: ActiveRun, depth: number): boolean => {
+      for (const [id, at] of run.liveToolCalls) if (now - at >= graceFor(run.liveToolNames.get(id))) return true
+      if (depth > 8) return false
+      for (const other of this.active.values()) if (!other.settled && other.record.parentRunId === run.record.id && visit(other, depth + 1)) return true
+      return false
+    }
+    return roots.some((root) => visit(root, 0))
   }
 
   isActive(subChatId: string): boolean {

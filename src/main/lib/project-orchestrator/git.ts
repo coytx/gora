@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, statSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { execWithShellEnv } from "../git/shell-env"
 import { findSharedFiles } from "./brief"
@@ -339,15 +339,62 @@ export interface DependencyWork {
   title: string
   branch: string | null
   worktreePath: string | null
+  /** A run of the task is still live: its leftover edits are not committed. */
+  live?: boolean
 }
 
 export interface DependencyMergeResult {
   merged: string[]
   failed: Array<{ title: string; branch: string; reason: string }>
-  /** Prerequisites with changes still uncommitted in their worktree (not part of the merge). */
+  /** Prerequisites whose finished-but-uncommitted changes were committed on their branch just before the merge. */
+  autoCommitted: string[]
+  /** Prerequisites with changes still uncommitted in their worktree because committing them failed (not part of the merge). */
   uncommitted: Array<{ title: string; worktreePath: string }>
   /** Prerequisites with no branch of their own (they worked in the project folder). */
   withoutBranch: string[]
+}
+
+const INSTALL_LOCKFILES = new Set(["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "bun.lock"])
+const AUTO_COMMIT_MAX_FILE_BYTES = 5 * 1024 * 1024
+const SECRET_FILE = /(?:^|\/)(?:\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|keystore)|id_(?:rsa|ed25519|ecdsa)|\.npmrc|credentials(?:\.json)?)$/i
+
+/** Untracked install lockfiles (a tracked one is a real change) as pathspec excludes. */
+async function untrackedLockfileExcludes(cwd: string): Promise<string[]> {
+  const found = await git(cwd, ["ls-files", "--others", "--exclude-standard", "--", "."]).catch(() => "")
+  return found.split("\n").filter((file) => INSTALL_LOCKFILES.has(file)).map((file) => `:(exclude)${file}`)
+}
+
+/**
+ * Commit a finished prerequisite's leftover edits on its branch. Refuses (and unstages) when the staged set holds
+ * something that must not travel into other tasks and, through them, into main: env or key files, symlinks, huge files.
+ */
+async function commitFinishedWork(worktreePath: string, title: string, leftovers: string[]): Promise<boolean> {
+  try {
+    await git(worktreePath, ["add", "-A", "--", ".", ":(exclude).gora", ...leftovers])
+    const staged = await gitRaw(worktreePath, ["diff", "--cached", "--raw", "-z", "--no-renames"])
+    // -z --raw: ":mode mode sha sha status\0path\0" pairs
+    const parts = staged.split("\0").filter(Boolean)
+    for (let index = 0; index + 1 < parts.length; index += 2) {
+      const meta = parts[index]!.split(" ")
+      const file = parts[index + 1]!
+      const mode = meta[1] ?? ""
+      let tooBig = false
+      try { tooBig = statSync(join(worktreePath, file)).size > AUTO_COMMIT_MAX_FILE_BYTES } catch { /* deleted file */ }
+      if (mode === "120000" || SECRET_FILE.test(file) || tooBig) {
+        await git(worktreePath, ["reset", "-q"]).catch(() => "")
+        return false
+      }
+    }
+    if (!parts.length) return false
+    await git(worktreePath, [
+      ...(await identityArgs(worktreePath)),
+      "commit", "--no-verify", "-m", `task: ${title.slice(0, 120)} (finished changes committed automatically before a dependent task started)`,
+    ], 60_000)
+    return true
+  } catch {
+    await git(worktreePath, ["reset", "-q"]).catch(() => "")
+    return false
+  }
 }
 
 /**
@@ -357,15 +404,26 @@ export interface DependencyMergeResult {
  * merge that conflicts is aborted and reported: the agent then merges it itself.
  */
 export async function mergeDependencyWork(cwd: string, works: readonly DependencyWork[]): Promise<DependencyMergeResult> {
-  const result: DependencyMergeResult = { merged: [], failed: [], uncommitted: [], withoutBranch: [] }
+  const result: DependencyMergeResult = { merged: [], failed: [], autoCommitted: [], uncommitted: [], withoutBranch: [] }
   for (const work of works) {
     if (!work.branch) {
       result.withoutBranch.push(work.title)
       continue
     }
     if (work.worktreePath && existsSync(work.worktreePath)) {
-      const dirty = await git(work.worktreePath, ["status", "--porcelain"]).catch(() => "")
-      if (dirty) result.uncommitted.push({ title: work.title, worktreePath: work.worktreePath })
+      // Gora's own folder and install lockfiles are never the prerequisite's work.
+      const leftovers = await untrackedLockfileExcludes(work.worktreePath)
+      const dirty = await git(work.worktreePath, ["status", "--porcelain", "--", ".", ":(exclude).gora", ...leftovers]).catch(() => "")
+      if (dirty) {
+        if (work.live) {
+          // A run of that task is still going: its edits are not finished, so they are not committed under it.
+          result.uncommitted.push({ title: work.title, worktreePath: work.worktreePath })
+        } else if (await commitFinishedWork(work.worktreePath, work.title, leftovers)) {
+          result.autoCommitted.push(work.title)
+        } else {
+          result.uncommitted.push({ title: work.title, worktreePath: work.worktreePath })
+        }
+      }
     }
     try {
       await git(cwd, [
@@ -386,6 +444,7 @@ export function describeDependencyMerge(result: DependencyMergeResult): string |
   const parts: string[] = []
   if (result.merged.length) parts.push(`The finished work of the tasks you depend on was merged into this worktree: ${result.merged.map(title => `"${title}"`).join(", ")}. Build on it.`)
   for (const item of result.failed) parts.push(`Merging "${item.title}" (branch ${item.branch}) conflicted and was aborted (${item.reason}). Run git merge ${item.branch} yourself and resolve it before you rely on that work.`)
+  if (result.autoCommitted.length) parts.push(`${result.autoCommitted.map(title => `"${title}"`).join(", ")} had finished but uncommitted changes; they were committed on its branch and are included above.`)
   for (const item of result.uncommitted) parts.push(`"${item.title}" left uncommitted changes in ${item.worktreePath}; they are not in your worktree. Read them there if you need them.`)
   if (result.withoutBranch.length) parts.push(`${result.withoutBranch.map(title => `"${title}"`).join(", ")} worked without a branch of its own; its changes are in the project folder.`)
   return parts.length ? parts.join(" ") : null

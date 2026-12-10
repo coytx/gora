@@ -284,6 +284,9 @@ export const srvMisc = {
     taskDone: "Задача «{title}» выполнена. {summary}",
     questionForOwner: "Задаче «{title}» нужен ваш ответ: {question}",
     questionEscalated: "Основной агент не ответил вовремя, поэтому вопрос задачи «{title}» теперь ваш: {question}",
+    questionAutoApplied: "На вопрос задачи «{title}» не ответили {minutes} мин, поэтому применён безопасный вариант самого агента: {answer}. Вопрос: {question}",
+    questionOwnerWaiting: "Всё ещё жду вашего ответа ({minutes} мин): вопрос задачи «{title}» блокирует работу. {question}",
+    questionOwnerWaitingChain: "Всё ещё жду вашего ответа ({minutes} мин): вопрос задачи «{title}» блокирует работу и ещё {count} задач(и) в очереди за ней; один ответ освободит их все. {question}{suggest}",
     unreported: {
       no_report: "Агент закончил ход без отчёта и ничего не изменил.",
       empty_response: "Движок вернул пустой ответ.",

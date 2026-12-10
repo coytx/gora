@@ -105,7 +105,8 @@ interface Engine {
 function engine(options: {
   task: (input: EngineTurnInput, turn: number) => Promise<Outcome> | Outcome
   orchestrator?: (input: EngineTurnInput, call: number) => Promise<EngineTurnHandle>
-  streaming?: () => boolean
+  /** Is this sub-chat running a turn (the owner talking in it)? */
+  streaming?: (subChatId: string) => boolean
   coalesceMs?: number
   busyRetryMs?: number
 }): Engine {
@@ -124,7 +125,7 @@ function engine(options: {
     return { done: Promise.resolve(options.task(input, turn)), cancel: () => {} }
   }
   const runner = new ProjectTaskRunner({
-    startTurn, isStreaming: async () => options.streaming?.() ?? false,
+    startTurn, isStreaming: async (subChatId) => options.streaming?.(subChatId) ?? false,
     coalesceMs: options.coalesceMs ?? 0, busyRetryMs: options.busyRetryMs ?? 30,
   })
   return { runner, prompts, taskTurns }
@@ -239,7 +240,7 @@ describe.skipIf(!process.versions.electron)("automatic orchestrator turns", () =
 
   it("waits while the owner's turn holds the chat, then goes", async () => {
     let busy = true
-    const { runner, prompts } = engine({ task: () => ({ failed: true, errorText: "boom" }), streaming: () => busy })
+    const { runner, prompts } = engine({ task: () => ({ failed: true, errorText: "boom" }), streaming: (subChatId) => busy && subChatId === getOrchestratorSubChat(orchestratorChatId)!.id })
     const task = await makeTask("Behind the owner")
     runner.enqueue(task.id)
     await waitFor(() => getTask(task.id)!.status, (s) => s === "failed")

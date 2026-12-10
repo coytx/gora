@@ -4,7 +4,7 @@ import { toast } from "sonner"
 import { useT } from "../../../../../lib/i18n"
 import { trpc } from "../../../../../lib/trpc"
 import { ChevronDown, MoreHorizontal, Plus, X } from "../../../../../icons/gora"
-import { HubGolem } from "../../../../dashboard/hub-golem"
+import { HubSnake } from "../../../../dashboard/hub-snake"
 import { PhoneSheet, PhoneSheetRow } from "../../phone-sheet"
 import { phoneNav } from "../../phone-nav"
 import { clearChatHistory } from "../../../../agents/lib/chat-history-client"
@@ -32,7 +32,7 @@ export function PhoneHubTitle({ modes, activeModeId, loading, onSelect, onCreate
   return (
     <div className="gora-hubtitle" data-phone-hub-title="">
       <button type="button" className="gora-hubtitle-btn" aria-label={t("phoneChat.title.close")} onClick={() => phoneNav.close()}><X size={22} /></button>
-      <span className="gora-hubtitle-logo" aria-hidden="true"><HubGolem chatId={chatId} /></span>
+      <span className="gora-hubtitle-logo" aria-hidden="true"><HubSnake chatId={chatId} /></span>
       <button type="button" className="gora-hubtitle-main" disabled={loading} aria-haspopup="dialog" aria-label={t("phoneChat.title.persona")} onClick={() => setSheet("modes")}>
         <span className="gora-hubtitle-name">{t("phoneShell.hubChat")}</span>
         <span className="gora-hubtitle-sub"><span>{active?.name ?? (loading ? t("common.loading") : t("hub.modeSwitcher.persona"))}</span><ChevronDown size={14} /></span>

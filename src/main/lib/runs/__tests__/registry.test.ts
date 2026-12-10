@@ -1381,6 +1381,27 @@ describe.skipIf(!process.versions.electron)("RunRegistry (durable runs, fake eng
     expect(registry.oldestLiveToolCallAge(subChatId)).toBeNull()
   })
 
+  it("tells a call that outlived the grace of its own tool (a screenshot is not a build)", async () => {
+    const g = gate()
+    const run = registry.start(spec({
+      engine: async (context) => {
+        context.sink.emit({ type: "tool-input-available", toolCallId: "call-shot", toolName: "mcp__gora__screenshot", input: {} } as unknown as UIMessageChunk)
+        context.sink.emit({ type: "tool-input-available", toolCallId: "call-bash", toolName: "Bash", input: { command: "npm test" } } as unknown as UIMessageChunk)
+        await g.opened
+        return { status: "completed" }
+      },
+    }))
+    await tick()
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    const graceFor = (name: string | undefined) => (name?.endsWith("screenshot") ? 5 : 60_000)
+    expect(registry.liveToolCallOverdue(subChatId, graceFor)).toBe(true)
+    expect(registry.liveToolCallOverdueForRuns([run.runId], graceFor)).toBe(true)
+    expect(registry.liveToolCallOverdue(subChatId, () => 60_000)).toBe(false)
+    g.open()
+    await registry.whenFinished(run.runId)
+    expect(registry.liveToolCallOverdue(subChatId, () => 0)).toBe(false)
+  })
+
   it("stamps a device_action tool call with its run and action id (the phone binds to the run), live and persisted", async () => {
     const delivered: UIMessageChunk[] = []
     let runIdSeen = ""

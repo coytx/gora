@@ -80,7 +80,7 @@ function askUserQuestionTool(turn: ChildTurn) {
         questions: [{ question: first.question, header: first.header ?? "Question", options: (first.options ?? []).map((option) => ({ label: option.label, description: option.description ?? "" })), multiSelect: first.multiSelect ?? false }],
         emit: (chunk) => turn.emit(chunk), source: "api_agent", runId: turn.input.runId, signal: turn.signal,
       })
-      if (!response.approved) return { answered: false, note: response.expired ? "No answer yet. Choose the safest reversible default, continue with it and say what you assumed." : response.message ?? "No answer." }
+      if (!response.approved) return { answered: false, note: response.proceedDefault ? response.message ?? "No answer." : response.expired ? "No answer yet. Choose the safest reversible default, continue with it and say what you assumed." : response.message ?? "No answer." }
       return { answered: true, answers: (response.updatedInput as { answers?: unknown } | undefined)?.answers ?? null }
     },
   })
@@ -102,7 +102,7 @@ function askMainTool(turn: ChildTurn) {
         emit: (chunk) => turn.emit(chunk), source: "api_agent", runId: turn.input.runId, signal: turn.signal,
       })
       if (!response.approved) {
-        return { answered: false, note: response.expired ? "No answer yet. Choose the safest reversible default, continue with it and say what you assumed." : response.message ?? "No answer." }
+        return { answered: false, note: response.proceedDefault ? response.message ?? "No answer." : response.expired ? "No answer yet. Choose the safest reversible default, continue with it and say what you assumed." : response.message ?? "No answer." }
       }
       return { answered: true, answers: (response.updatedInput as { answers?: unknown } | undefined)?.answers ?? null }
     },

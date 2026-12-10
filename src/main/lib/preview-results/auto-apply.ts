@@ -7,18 +7,20 @@
  * then has no pictures). Only work finished after this came is taken (`since`): older versions keep «Добавить в сайт».
  *
  * Every addition is a merge commit, so «Отменить» reverts exactly it. An overlap goes back to the task's own agent,
- * once per state of its work; a main folder with unsaved edits just waits for the next look.
+ * once per state of its work. A main folder with unsaved edits does not stop it: the merge is made beside them (the
+ * files the owner is editing are never touched); only when the work changes those very files does it wait for the next
+ * look. Either way the project's main chat is told once.
  */
 import { getSqlite } from "../db"
 import { getRuntime } from "../../runtime"
 import { RUN_STATUS_CHANGED_CHANNEL, type RunStatusChangedPayload } from "../../../shared/run-status-events"
-import { acceptVersion, chatVersionTarget, gitRootOf, inspectVersion, kvVersionStore, revertApplied, type AcceptResult } from "../preview-version"
+import { acceptVersion, chatVersionTarget, gitRootOf, inspectVersion, kvVersionStore, MAIN_MOVED, RECENT_EDITS, revertApplied, type AcceptResult } from "../preview-version"
 import { agentIsWorking, includedChats, invalidateResultCaches, latestCardFor, markFinal, markUndone, saveCapture } from "./index"
 import { isApplyHeld } from "../project-workspace/settings"
 import { appliedFor, autoShotsOn, errorRecordFor, readAutoApply, saveApplied, setApplyError, type AutoApplyConfig } from "./apply-state"
 
 /** How long a finished version waits for its pictures before it goes in without them. */
-export const PICTURE_WAIT_MS = 3 * 60_000
+export const PICTURE_WAIT_MS = 90_000
 const SWEEP_MS = 60_000
 const KICK_DELAY_MS = 3_000
 /** Older finished work is never taken by itself. */
@@ -91,11 +93,23 @@ function chatName(chatId: string): string | null {
   }
 }
 
+/** A one-line status for the main chat of the project the chat's task belongs to (no turn is started for it). */
+async function tellMainChat(chatId: string, text: string, key: string): Promise<void> {
+  try {
+    const row = getSqlite().prepare("select id, orchestrator_chat_id as orchestratorChatId from project_tasks where task_chat_id = ?").get(chatId) as { id: string; orchestratorChatId: string | null } | undefined
+    if (!row?.orchestratorChatId) return
+    const { projectTaskRunner } = await import("../project-orchestrator/runner")
+    projectTaskRunner.notifyOrchestrator(row.orchestratorChatId, text, { decision: false, status: text, dedupeKey: `apply:${key}` })
+  } catch {
+    /* the notice is a courtesy: the merge stands without it */
+  }
+}
+
 /**
  * Add a chat's work to the main site («Принять в сайт» by hand, or by itself): the merge, the cards of the chat and of
  * the chats inside it settled, the commit kept for «Отменить», a failure kept for the card and the preview.
  */
-export async function applyChat(chatId: string, options: { auto: boolean; now?: () => number }): Promise<AcceptResult> {
+export async function applyChat(chatId: string, options: { auto: boolean; now?: () => number; recentEditMs?: number }): Promise<AcceptResult> {
   const target = chatVersionTarget(chatId)
   if (!target?.worktreePath) return { ok: false, code: "no-copy" }
   const now = options.now ?? Date.now
@@ -105,15 +119,27 @@ export async function applyChat(chatId: string, options: { auto: boolean; now?: 
     const included = await includedChats(chatId).catch(() => [] as string[])
     const before = await inspectVersion(target, kvVersionStore())
     const name = chatName(chatId)
-    const result = await acceptVersion(target, kvVersionStore(), { ...(name ? { message: `Gora: ${name}` } : {}), now })
+    const result = await acceptVersion(target, kvVersionStore(), { ...(name ? { message: `Gora: ${name}` } : {}), now, aroundUnsaved: options.auto, ...(options.recentEditMs !== undefined ? { recentEditMs: options.recentEditMs } : {}) })
     if (result.ok) {
       markFinal(chatId, "accepted")
       for (const other of included) markFinal(other, "accepted")
       if (result.commit) saveApplied({ chatId, projectId: target.projectId, commit: result.commit, at: now(), auto: options.auto, included })
       setApplyError(chatId, null)
       tell({ projectId: target.projectId, chatId, dependencies: before.fileList.some((file) => DEPENDENCY_FILE.test(file)), undo: false })
+      // i18n-ignore: a status line for the project's main chat
+      if (result.withUnsavedEdits) await tellMainChat(chatId, `Влив «${name ?? chatId}» выполнен, в основной папке были несохранённые правки: они не тронуты.`, `done:${chatId}:${before.fingerprint}`)
     } else if (result.code === "conflict" || result.code === "main-dirty" || result.code === "failed") {
       const previous = errorRecordFor(chatId)
+      const waitingForEdits = result.code === "main-dirty" && options.auto && !(previous?.code === "main-dirty" && previous.fingerprint === before.fingerprint)
+      // i18n-ignore: a status line for the project's main chat
+      if (waitingForEdits) {
+        const text = result.message === MAIN_MOVED
+          ? `Влив «${name ?? chatId}» повторится: основная ветка сдвинулась, пока он готовился (с правками в папке всё в порядке).` // i18n-ignore: a status line for the project's main chat
+          : result.message === RECENT_EDITS
+            ? `Влив «${name ?? chatId}» ждёт: в основной папке только что менялись файлы. Он пройдёт сам, когда правки на пару минут затихнут.` // i18n-ignore: a status line for the project's main chat
+            : `Влив «${name ?? chatId}» ждёт: в основной папке есть несохранённые правки${result.conflicts?.length ? ` в тех же файлах (${result.conflicts.slice(0, 5).join(", ")})` : ""}. Он пройдёт сам, когда правки будут сохранены.` // i18n-ignore: a status line for the project's main chat
+        await tellMainChat(chatId, text, `wait:${chatId}:${before.fingerprint}`)
+      }
       setApplyError(chatId, {
         code: result.code,
         conflicts: result.conflicts ?? [],
@@ -245,7 +271,11 @@ export async function autoApplyPass(now = Date.now()): Promise<void> {
       const pictured = open && card!.fingerprint === info.fingerprint
       if (!pictured) {
         // Pictures switched off: nothing is coming, no waiting
-        if (autoShotsOn() && now - candidate.doneAt < PICTURE_WAIT_MS) continue
+        if (autoShotsOn() && now - candidate.doneAt < PICTURE_WAIT_MS) {
+          // Look again the moment the wait is over, not at the next sweep
+          scheduleKick(candidate.doneAt + PICTURE_WAIT_MS - now + 500)
+          continue
+        }
         // A card without pictures only where there is no card at all (an older card keeps its pictures)
         if (!open) await saveCapture({ chatId: candidate.chatId, fingerprint: info.fingerprint, mainHead: null, cardId: null, failed: true, shots: {}, regions: {} }).catch(() => undefined)
       }
@@ -265,14 +295,18 @@ export async function autoApplyPass(now = Date.now()): Promise<void> {
 
 let kickTimer: ReturnType<typeof setTimeout> | null = null
 
-/** Look again in a moment (a finished turn, a task done, the switch turned on). */
-export function kickAutoApply(): void {
+function scheduleKick(delayMs: number): void {
   if (kickTimer) return
   kickTimer = setTimeout(() => {
     kickTimer = null
     void autoApplyPass()
-  }, KICK_DELAY_MS)
+  }, Math.max(delayMs, KICK_DELAY_MS))
   kickTimer.unref?.()
+}
+
+/** Look again in a moment (a finished turn, a task done, the switch turned on). */
+export function kickAutoApply(): void {
+  scheduleKick(KICK_DELAY_MS)
 }
 
 let started = false

@@ -32,7 +32,7 @@ export function HubModeSwitcher({
   onCreate: () => void
   onEdit: (mode: HubModeItem) => void
   loading?: boolean
-  /** The base persona's mark in front of the name (the animated golem); the caller owns its state */
+  /** The base persona's mark in front of the name (the animated snake); the caller owns its state */
   mark?: ReactNode
 }) {
   const t = useT()

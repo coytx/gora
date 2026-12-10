@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { assessQuestionRisk, isPlanModeExit, getQuestionRouting, isQuestionRouting, questionRoutingContextLine, routeQuestion, setQuestionRouting } from "../question-risk"
+import { assessQuestionRisk, canApplyDefaultUnseen, isPlanModeExit, getQuestionRouting, isQuestionRouting, questionRoutingContextLine, routeQuestion, setQuestionRouting } from "../question-risk"
 
 const ask = (question: string, options: string[] = []) => [{ question, header: "Q", options: options.map((label) => ({ label, description: "" })) }]
 
@@ -34,6 +34,28 @@ describe("question risk rules", () => {
     expect(route.to).toBe("owner")
     expect(route.risk).toBe("high")
     expect(route.reasons).toContain(rule)
+  })
+
+  it.each([
+    ["Run `DROP TABLE orders`?", "delete"],
+    ["OK to run `rm -rf /srv/data`?", "delete"],
+    ["Should I run `git push --force` to fix the history?", "delete"],
+    ["Apply `git reset --hard origin/main`?", "delete"],
+    ["Run `DELETE FROM users WHERE active = 0`?", "delete"],
+    ["Can I run `TRUNCATE TABLE sessions`?", "delete"],
+    ["Delete the main branch and recreate it?", "delete"],
+    ["Delete the nightly snapshots to free space?", "delete"],
+    ["Call the `stripe` API to create the subscription?", "money"],
+  ])("does not let backticks hide a hard command: %j", (text, rule) => {
+    const route = routeQuestion(ask(text))
+    expect(route.to).toBe("owner")
+    expect(route.reasons).toContain(rule)
+  })
+
+  it("still lets a quoted harmless symbol or test through", () => {
+    expect(routeQuestion(ask("Should the `delete_user` helper return a boolean?")).to).toBe("main")
+    expect(routeQuestion(ask("Drop the last migration assert in `ledger.deposit.record`?")).to).toBe("main")
+    expect(routeQuestion(ask("Delete the failing snapshot test?")).to).toBe("main")
   })
 
   it("reads the options and the header too", () => {
@@ -114,5 +136,104 @@ describe("plan mode exit is a technical question (the lead answers it)", () => {
   })
   it("an ordinary question about payments is still the owner's", () => {
     expect(assessQuestionRisk(ask("Charge the customer's credit card now?", ["Yes", "No"])).reasons).toContain("money")
+  })
+})
+
+describe("question risk: identifiers and test edits are not money or delete", () => {
+  it("does not escalate a real question with the ledger.deposit.record identifier", () => {
+    const route = routeQuestion(ask(
+      "The test expects ledger.deposit.record to be called once, but the flow now calls it twice. Update the expectation to twice?",
+      ["Update the expectation", "Change the flow"],
+    ))
+    expect(route).toMatchObject({ to: "main", risk: "normal", reasons: [] })
+  })
+
+  it("does not escalate a real question about dropping the last-migration assert", () => {
+    const route = routeQuestion(ask(
+      "The 'last migration' assert fails because a new migration was added. Should I proceed (drop the 'last migration' assert) or keep it and update the number?",
+      ["Drop the 'last migration' assert", "Update the number"],
+    ))
+    expect(route).toMatchObject({ to: "main", risk: "normal", reasons: [] })
+  })
+
+  it.each([
+    "Rename payment_service.charge_card to chargeCard?",
+    "Is `deleteUser()` in src/lib/delete_user.ts safe to move?",
+    "Delete the flaky snapshot test and rewrite it?",
+    "Remove the stale cache directory under dist?",
+    "Should I drop the failing assertion in the migration spec?",
+    "Delete this branch after merging?",
+  ])("keeps %j with the main agent", (text) => {
+    expect(routeQuestion(ask(text)).to).toBe("main")
+  })
+
+  it.each([
+    ["Should I top up the balance with $50?", "money"],
+    ["Charge the customer's card now?", "money"],
+    ["Drop the table users and recreate it?", "delete"],
+    ["Drop the database before the migration?", "delete"],
+    ["Delete all customer data from production?", "delete"],
+    ["Delete the user data, then the test?", "delete"],
+    ["Run rm -rf on the uploads directory?", "delete"],
+  ])("still sends %j to the owner (%s)", (text, rule) => {
+    const route = routeQuestion(ask(text))
+    expect(route.to).toBe("owner")
+    expect(route.reasons).toContain(rule)
+  })
+})
+
+describe("question risk: stored questions are read the way today's rules read them", () => {
+  it.each([
+    "Telegram Stars top-up padding: the sheet is cut off on mobile. Increase it?",
+    "The temp dirs were deleted by the cleanup step. Continue with the next step?",
+    "Временные папки удалены. Продолжать со следующим шагом?",
+    "Экран пополнения: поправить padding у sheet?",
+  ])("reads «%s» as an ordinary technical question", (text) => {
+    expect(assessQuestionRisk(ask(text)).risk).toBe("normal")
+  })
+
+  it.each([
+    "Удаляю таблицу users?",
+    "Удалю старые загрузки?",
+    "Я удалил бэкапы, ок?",
+    "Удалила файлы клиентов. Продолжить?",
+    "Удалить?",
+  ])("reads the Russian delete question «%s» as the owner's", (text) => {
+    expect(assessQuestionRisk(ask(text)).risk).toBe("high")
+    expect(routeQuestion(ask(text)).to).toBe("owner")
+    expect(canApplyDefaultUnseen(ask(text), "Да (Recommended)", [])).toBe(false)
+  })
+
+  it("still reads a real money or delete action as the owner's", () => {
+    expect(assessQuestionRisk(ask("Run `DROP TABLE orders` now?")).risk).toBe("high")
+    expect(assessQuestionRisk(ask("Delete the production users?")).risk).toBe("high")
+    expect(assessQuestionRisk(ask("Top up the balance with a real card?")).risk).toBe("high")
+    expect(assessQuestionRisk(ask("Пополнить баланс реальными деньгами?")).risk).toBe("high")
+  })
+})
+
+describe("applying the agent's default unseen", () => {
+  it("allows a safe default for an ordinary question with no risk reason", () => {
+    expect(canApplyDefaultUnseen(ask("Which test name style?"), "Keep the current one")).toBe(true)
+  })
+
+  it("never settles a delete or money question unseen, whatever the default label reads like", () => {
+    expect(canApplyDefaultUnseen(ask("Delete all user uploads older than 30 days?"), "Yes (Recommended)")).toBe(false)
+    expect(canApplyDefaultUnseen(ask("Cancelled rounds: refund all players' stakes?"), "Yes, clean them up")).toBe(false)
+    expect(canApplyDefaultUnseen(ask("Delete the old uploads folder?"), "Keep it")).toBe(false)
+  })
+
+  it("a stored delete reason keeps the default out even when the text is read as plain", () => {
+    expect(canApplyDefaultUnseen(ask("Keep the rows?"), "Keep them", ["delete"])).toBe(false)
+    expect(canApplyDefaultUnseen(ask("Keep the rows?"), "Keep them", [])).toBe(true)
+  })
+
+  it("never allows a hard command, a credential, a publish or a risky default", () => {
+    expect(canApplyDefaultUnseen(ask("Run `rm -rf build`?"), "Skip it")).toBe(false)
+    expect(canApplyDefaultUnseen(ask("Charge the customer card now?"), "Skip it")).toBe(false)
+    expect(canApplyDefaultUnseen(ask("I need the API key"), "Use a sandbox key")).toBe(false)
+    expect(canApplyDefaultUnseen(ask("Publish the release to production?"), "Wait")).toBe(false)
+    expect(canApplyDefaultUnseen(ask("Keep the rows?"), "overwrite the existing data")).toBe(false)
+    expect(canApplyDefaultUnseen(ask("Keep the rows?"), "")).toBe(false)
   })
 })

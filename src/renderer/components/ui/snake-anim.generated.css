@@ -1,0 +1,149 @@
+/* GENERATED: do not edit. */
+@keyframes snake-16-idle {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  77.220% { background-position-x: calc(var(--snake-w) * -1); }
+  78.069% { background-position-x: calc(var(--snake-w) * -2); }
+  91.197% { background-position-x: calc(var(--snake-w) * -3); }
+  93.050% { background-position-x: calc(var(--snake-w) * -4); }
+}
+.snake-anim[data-motion="on"][data-size="16"][data-kind="idle"] { animation: snake-16-idle 12950ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="16"][data-kind="idle"] { background-size: calc(var(--snake-w) * 5) 100%; }
+@keyframes snake-16-working {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  25.000% { background-position-x: calc(var(--snake-w) * -1); }
+  50.000% { background-position-x: calc(var(--snake-w) * -2); }
+  75.000% { background-position-x: calc(var(--snake-w) * -3); }
+}
+.snake-anim[data-motion="on"][data-size="16"][data-kind="working"] { animation: snake-16-working 1040ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="16"][data-kind="working"] { background-size: calc(var(--snake-w) * 4) 100%; }
+@keyframes snake-16-question {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  10.067% { background-position-x: calc(var(--snake-w) * -1); }
+  13.087% { background-position-x: calc(var(--snake-w) * -2); }
+  70.134% { background-position-x: calc(var(--snake-w) * -3); }
+  76.846% { background-position-x: calc(var(--snake-w) * -4); }
+  86.913% { background-position-x: calc(var(--snake-w) * -5); }
+  89.933% { background-position-x: calc(var(--snake-w) * -6); }
+}
+.snake-anim[data-motion="on"][data-size="16"][data-kind="question"] { animation: snake-16-question 2980ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="16"][data-kind="question"] { background-size: calc(var(--snake-w) * 7) 100%; }
+@keyframes snake-16-done {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  15.789% { background-position-x: calc(var(--snake-w) * -1); }
+  22.105% { background-position-x: calc(var(--snake-w) * -2); }
+  29.474% { background-position-x: calc(var(--snake-w) * -3); }
+  40.000% { background-position-x: calc(var(--snake-w) * -4); }
+  47.368% { background-position-x: calc(var(--snake-w) * -5); }
+  84.211% { background-position-x: calc(var(--snake-w) * -6); }
+}
+.snake-anim[data-motion="on"][data-size="16"][data-kind="done"] { animation: snake-16-done 1900ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="16"][data-kind="done"] { background-size: calc(var(--snake-w) * 7) 100%; }
+@keyframes snake-16-handoff {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  21.127% { background-position-x: calc(var(--snake-w) * -1); }
+  39.437% { background-position-x: calc(var(--snake-w) * -2); }
+  45.775% { background-position-x: calc(var(--snake-w) * -3); }
+  52.113% { background-position-x: calc(var(--snake-w) * -4); }
+  58.451% { background-position-x: calc(var(--snake-w) * -5); }
+  64.789% { background-position-x: calc(var(--snake-w) * -6); }
+}
+.snake-anim[data-motion="on"][data-size="16"][data-kind="handoff"] { animation: snake-16-handoff 1420ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="16"][data-kind="handoff"] { background-size: calc(var(--snake-w) * 7) 100%; }
+@keyframes snake-16-undo {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  21.429% { background-position-x: calc(var(--snake-w) * -1); }
+  35.714% { background-position-x: calc(var(--snake-w) * -2); }
+  50.000% { background-position-x: calc(var(--snake-w) * -3); }
+  64.286% { background-position-x: calc(var(--snake-w) * -4); }
+  78.571% { background-position-x: calc(var(--snake-w) * -5); }
+}
+.snake-anim[data-motion="on"][data-size="16"][data-kind="undo"] { animation: snake-16-undo 1400ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="16"][data-kind="undo"] { background-size: calc(var(--snake-w) * 6) 100%; }
+@keyframes snake-16-error {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  9.615% { background-position-x: calc(var(--snake-w) * -1); }
+  13.141% { background-position-x: calc(var(--snake-w) * -2); }
+  54.808% { background-position-x: calc(var(--snake-w) * -3); }
+  67.628% { background-position-x: calc(var(--snake-w) * -4); }
+  96.474% { background-position-x: calc(var(--snake-w) * -5); }
+}
+.snake-anim[data-motion="on"][data-size="16"][data-kind="error"] { animation: snake-16-error 3120ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="16"][data-kind="error"] { background-size: calc(var(--snake-w) * 6) 100%; }
+@keyframes snake-48-idle {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  77.042% { background-position-x: calc(var(--snake-w) * -1); }
+  77.889% { background-position-x: calc(var(--snake-w) * -2); }
+  90.986% { background-position-x: calc(var(--snake-w) * -3); }
+  91.602% { background-position-x: calc(var(--snake-w) * -4); }
+  92.450% { background-position-x: calc(var(--snake-w) * -5); }
+  93.066% { background-position-x: calc(var(--snake-w) * -6); }
+}
+.snake-anim[data-motion="on"][data-size="48"][data-kind="idle"] { animation: snake-48-idle 12980ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="48"][data-kind="idle"] { background-size: calc(var(--snake-w) * 7) 100%; }
+@keyframes snake-48-working {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  12.500% { background-position-x: calc(var(--snake-w) * -1); }
+  25.000% { background-position-x: calc(var(--snake-w) * -2); }
+  37.500% { background-position-x: calc(var(--snake-w) * -3); }
+  50.000% { background-position-x: calc(var(--snake-w) * -4); }
+  62.500% { background-position-x: calc(var(--snake-w) * -5); }
+  75.000% { background-position-x: calc(var(--snake-w) * -6); }
+  87.500% { background-position-x: calc(var(--snake-w) * -7); }
+}
+.snake-anim[data-motion="on"][data-size="48"][data-kind="working"] { animation: snake-48-working 1040ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="48"][data-kind="working"] { background-size: calc(var(--snake-w) * 8) 100%; }
+@keyframes snake-48-question {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  12.048% { background-position-x: calc(var(--snake-w) * -1); }
+  15.663% { background-position-x: calc(var(--snake-w) * -2); }
+  43.775% { background-position-x: calc(var(--snake-w) * -3); }
+  48.193% { background-position-x: calc(var(--snake-w) * -4); }
+  84.337% { background-position-x: calc(var(--snake-w) * -5); }
+  87.952% { background-position-x: calc(var(--snake-w) * -6); }
+}
+.snake-anim[data-motion="on"][data-size="48"][data-kind="question"] { animation: snake-48-question 2490ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="48"][data-kind="question"] { background-size: calc(var(--snake-w) * 7) 100%; }
+@keyframes snake-48-done {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  16.129% { background-position-x: calc(var(--snake-w) * -1); }
+  22.581% { background-position-x: calc(var(--snake-w) * -2); }
+  30.108% { background-position-x: calc(var(--snake-w) * -3); }
+  38.710% { background-position-x: calc(var(--snake-w) * -4); }
+  46.237% { background-position-x: calc(var(--snake-w) * -5); }
+  83.871% { background-position-x: calc(var(--snake-w) * -6); }
+}
+.snake-anim[data-motion="on"][data-size="48"][data-kind="done"] { animation: snake-48-done 1860ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="48"][data-kind="done"] { background-size: calc(var(--snake-w) * 7) 100%; }
+@keyframes snake-48-handoff {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  21.127% { background-position-x: calc(var(--snake-w) * -1); }
+  39.437% { background-position-x: calc(var(--snake-w) * -2); }
+  45.775% { background-position-x: calc(var(--snake-w) * -3); }
+  52.113% { background-position-x: calc(var(--snake-w) * -4); }
+  58.451% { background-position-x: calc(var(--snake-w) * -5); }
+  64.789% { background-position-x: calc(var(--snake-w) * -6); }
+}
+.snake-anim[data-motion="on"][data-size="48"][data-kind="handoff"] { animation: snake-48-handoff 1420ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="48"][data-kind="handoff"] { background-size: calc(var(--snake-w) * 7) 100%; }
+@keyframes snake-48-undo {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  14.851% { background-position-x: calc(var(--snake-w) * -1); }
+  20.297% { background-position-x: calc(var(--snake-w) * -2); }
+  45.050% { background-position-x: calc(var(--snake-w) * -3); }
+  49.010% { background-position-x: calc(var(--snake-w) * -4); }
+  54.950% { background-position-x: calc(var(--snake-w) * -5); }
+  79.703% { background-position-x: calc(var(--snake-w) * -6); }
+  85.149% { background-position-x: calc(var(--snake-w) * -7); }
+}
+.snake-anim[data-motion="on"][data-size="48"][data-kind="undo"] { animation: snake-48-undo 2020ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="48"][data-kind="undo"] { background-size: calc(var(--snake-w) * 8) 100%; }
+@keyframes snake-48-error {
+  0.000% { background-position-x: calc(var(--snake-w) * -0); }
+  9.615% { background-position-x: calc(var(--snake-w) * -1); }
+  13.141% { background-position-x: calc(var(--snake-w) * -2); }
+  54.808% { background-position-x: calc(var(--snake-w) * -3); }
+  67.628% { background-position-x: calc(var(--snake-w) * -4); }
+  96.474% { background-position-x: calc(var(--snake-w) * -5); }
+}
+.snake-anim[data-motion="on"][data-size="48"][data-kind="error"] { animation: snake-48-error 3120ms step-end infinite; animation-delay: var(--snake-delay, 0ms); }
+.snake-anim[data-size="48"][data-kind="error"] { background-size: calc(var(--snake-w) * 6) 100%; }

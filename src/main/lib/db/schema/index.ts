@@ -321,7 +321,7 @@ export const orchestratorInbox = sqliteTable(
   {
     id: text("id").primaryKey().$defaultFn(() => createId()),
     orchestratorChatId: text("orchestrator_chat_id").notNull().references(() => chats.id, { onDelete: "cascade" }),
-    /** task_update | question | supervisor */
+    /** task_update | question | supervisor | stalled */
     kind: text("kind").notNull(),
     taskId: text("task_id"),
     questionId: text("question_id"),

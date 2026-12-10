@@ -218,7 +218,7 @@ export async function answerPermission(state: ClientState, request: PermissionRe
   const toolUseId = toolCallId || crypto.randomUUID()
   const decision = await askOwnerQuestion({
     subChatId: turn.subChatId, toolUseId, questions: [choice.question], emit: turn.emit,
-    source: turn.child ? "child" : "acp_permission", runId: turn.child?.runId ?? null,
+    source: turn.child ? "child" : "acp_permission", runId: turn.child?.runId ?? null, applyDefault: false,
   })
   // The agent forwards the first question of a multi-question call only; say so in the transcript.
   const asked = (toolCallId ? (state.toolInputs.get(toolCallId) as { questions?: unknown } | undefined)?.questions : undefined)
@@ -226,7 +226,7 @@ export async function answerPermission(state: ClientState, request: PermissionRe
   const note = dropped ? tm("srvMisc.acp.questionsDropped", { count: dropped }) : ""
   const report = (result: unknown) => turn.emit({ type: "ask-user-question-result", toolUseId, result } as unknown as UIMessageChunk)
   if (turn.cancelled) return CANCELLED
-  if (decision.expired && !turn.child && getAskUserWait().onTimeout === "stop") {
+  if (decision.expired && !turn.child && (getAskUserWait().onTimeout === "stop" || (decision as { forceStop?: boolean }).forceStop)) {
     // The setting says the turn ends with the question left open: not a decline the agent may go on from.
     report(decision.message || "Timed out")
     turn.stop?.()

@@ -8,8 +8,9 @@
  * server sends codes and numbers, never sentences (the clients word them).
  */
 import { createHash } from "node:crypto"
-import { existsSync } from "node:fs"
-import { readFile, stat } from "node:fs/promises"
+import { existsSync, statSync } from "node:fs"
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { execWithShellEnv } from "../git/shell-env"
 
@@ -505,12 +506,97 @@ export async function mainSiteHas(projectPath: string, text: string): Promise<bo
   }
 }
 
+/** `message` of a `main-dirty` that is only a race: the main branch moved while the merge was prepared (nothing is wrong with the owner's files). */
+export const MAIN_MOVED = "main-moved"
+/** `message` of a `main-dirty` that waits for the owner's edits to settle (they changed a moment ago). */
+export const RECENT_EDITS = "recent-edits"
+/** The owner's unsaved files changed this recently: a half-written edit, so the work is not put beside it yet. */
+export const RECENT_EDIT_MS = 2 * 60_000
+
+async function recentlyEdited(cwd: string, files: readonly string[], windowMs: number): Promise<string[]> {
+  if (windowMs <= 0) return []
+  const now = Date.now()
+  const out: string[] = []
+  for (const file of files) {
+    if (file === "?") continue
+    try { if (now - statSync(join(cwd, file)).mtimeMs < windowMs) out.push(file) } catch { /* deleted or unreadable: not an edit in progress */ }
+  }
+  return out
+}
+
 export type AcceptResult =
-  | { ok: true; commit: string | null; files: number }
+  /** `withUnsavedEdits`: the main folder had unsaved edits, the work went in around them (they are untouched). */
+  | { ok: true; commit: string | null; files: number; withUnsavedEdits?: boolean }
+  /** `conflicts` of a `main-dirty` are the unsaved files the work would have changed (only when it was tried around them). */
   | { ok: false; code: "no-copy" | "nothing" | "main-dirty" | "conflict" | "failed"; conflicts?: string[]; message?: string }
 
 async function isDirty(cwd: string): Promise<boolean> {
   return ((await tryGit(cwd, ["status", "--porcelain", "--", ".", GORA_DIR_EXCLUDE, ...(await installLeftovers(cwd))])) ?? "x") !== ""
+}
+
+/** Paths of the unsaved edits of a folder (changed, staged, new, both sides of a rename), without Gora's folder and install leftovers. */
+export async function dirtyPaths(cwd: string): Promise<string[]> {
+  // Raw output: git's `git()` helpers trim, which would eat the leading space of " M file"
+  let out: string
+  try {
+    const args = ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", ".", GORA_DIR_EXCLUDE, ...(await installLeftovers(cwd))]
+    out = (await runLimited(() => execWithShellEnv("git", args, { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_OUTPUT_BYTES }))).stdout
+  } catch {
+    return ["?"]
+  }
+  const parts = out.split("\0").filter(Boolean)
+  const paths: string[] = []
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i]!
+    paths.push(entry.slice(3))
+    // A rename or copy lists its old path as the next field
+    if (/^[RC]/.test(entry) || /^.[RC]/.test(entry)) {
+      i += 1
+      if (parts[i]) paths.push(parts[i]!)
+    }
+  }
+  return paths
+}
+
+/**
+ * Merge `chatBranch` into the main branch without touching the working tree, then move the branch there by a
+ * fast-forward (git itself refuses when that would overwrite an unsaved edit). The files the merge changes must not
+ * be among the unsaved ones; they are checked up front so the answer names them.
+ */
+async function mergeAroundDirty(main: string, mainSha: string, chatBranch: string, message: string, dirty: string[]): Promise<AcceptResult | { merged: string }> {
+  let tree = ""
+  try {
+    const { stdout } = await runLimited(() => execWithShellEnv("git", ["merge-tree", "--write-tree", "--name-only", mainSha, chatBranch], { cwd: main, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_OUTPUT_BYTES }))
+    tree = stdout.split("\n")[0]!.trim()
+  } catch (error) {
+    const failure = error as { code?: unknown; stdout?: unknown }
+    // Exit 1 is a conflict: the first line is a tree, then the conflicting files up to a blank line
+    if (failure.code === 1 && typeof failure.stdout === "string") {
+      const lines = failure.stdout.split("\n").slice(1)
+      const blank = lines.indexOf("")
+      const conflicts = (blank >= 0 ? lines.slice(0, blank) : lines).filter(Boolean)
+      return { ok: false, code: "conflict", conflicts }
+    }
+    // An old git without --write-tree: the work waits, as before
+    return { ok: false, code: "main-dirty" }
+  }
+  if (!/^[0-9a-f]{40,64}$/.test(tree)) return { ok: false, code: "failed", message: "merge-tree gave no tree" }
+  const changed = ((await tryGit(main, ["diff", "--name-only", "-z", mainSha, tree])) ?? "").split("\0").filter(Boolean)
+  const unsaved = new Set(dirty)
+  const overlap = changed.filter((file) => unsaved.has(file))
+  if (overlap.length > 0) return { ok: false, code: "main-dirty", conflicts: overlap }
+  const chatSha = await tryGit(main, ["rev-parse", chatBranch])
+  if (!chatSha) return { ok: false, code: "failed", message: "unknown branch" }
+  const merged = await tryGit(main, [...IDENTITY, "commit-tree", tree, "-p", mainSha, "-p", chatSha, "-m", message])
+  if (!merged) return { ok: false, code: "failed", message: "could not write the merge commit" }
+  try {
+    await git(main, [...IDENTITY, "merge", "--ff-only", merged], 5 * 60_000)
+  } catch (error) {
+    // The main branch moved between reading its head and the fast-forward: that is not an unsaved edit, the pass simply tries again.
+    if ((await projectHead(main)) !== mainSha) return { ok: false, code: "main-dirty", message: MAIN_MOVED }
+    return { ok: false, code: "main-dirty", message: errorText(error) }
+  }
+  return { merged }
 }
 
 /**
@@ -518,14 +604,21 @@ async function isDirty(cwd: string): Promise<boolean> {
  * site's current branch, locally. A conflicting merge is aborted, leaving the main folder as it was, and reported
  * with the conflicting files. Afterwards the chat's copy is moved up to the main site, so it reads as in step with it.
  */
-export async function acceptVersion(target: VersionTarget, store: VersionStore, options: { message?: string; now?: () => number } = {}): Promise<AcceptResult> {
+export async function acceptVersion(target: VersionTarget, store: VersionStore, options: { message?: string; now?: () => number; aroundUnsaved?: boolean; /** How long unsaved files must have been still before the work goes in beside them (0: no wait). */ recentEditMs?: number } = {}): Promise<AcceptResult> {
   if (!hasOwnCopy(target)) return { ok: false, code: "no-copy" }
   const worktree = target.worktreePath!
   const branch = await projectBranch(gitRootOf(target))
   if (!branch) return { ok: false, code: "failed", message: "the main folder is not on a branch" }
   const chatBranch = await tryGit(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])
   if (!chatBranch || chatBranch === "HEAD") return { ok: false, code: "failed", message: "the chat's copy is not on a branch" }
-  if (await isDirty(gitRootOf(target))) return { ok: false, code: "main-dirty" }
+  // With `aroundUnsaved` the work goes in beside the owner's unsaved edits (never over them); otherwise it waits for them
+  const unsaved = (await isDirty(gitRootOf(target))) ? (options.aroundUnsaved ? await dirtyPaths(gitRootOf(target)) : null) : []
+  if (unsaved === null) return { ok: false, code: "main-dirty" }
+  if (unsaved.length > 0) {
+    // Beside edits the owner is typing right now the new code could break the running dev build: wait until they have been still for a while.
+    const hot = await recentlyEdited(gitRootOf(target), unsaved, options.recentEditMs ?? RECENT_EDIT_MS)
+    if (hot.length > 0) return { ok: false, code: "main-dirty", conflicts: [], message: RECENT_EDITS }
+  }
   const message = options.message ?? "Accept the changes made in a chat"
   try {
     if (await isDirty(worktree)) {
@@ -539,6 +632,14 @@ export async function acceptVersion(target: VersionTarget, store: VersionStore, 
   const ahead = mainSha ? Number.parseInt((await tryGit(worktree, ["rev-list", "--count", `${mainSha}..HEAD`])) ?? "0", 10) || 0 : 0
   if (ahead === 0) return { ok: false, code: "nothing" }
   const before = await inspectVersion(target, store)
+  if (unsaved.length > 0) {
+    const around = await mergeAroundDirty(gitRootOf(target), mainSha!, chatBranch, message, unsaved)
+    if (!("merged" in around)) return around
+    forgetMainFacts()
+    await tryGit(worktree, [...IDENTITY, "merge", "--ff-only", branch])
+    store.set(target.chatId, { status: "accepted", fingerprint: "", at: (options.now ?? Date.now)() })
+    return { ok: true, commit: around.merged, files: before.files, withUnsavedEdits: true }
+  }
   try {
     await git(gitRootOf(target), [...IDENTITY, "merge", "--no-ff", "--no-edit", "-m", message, chatBranch], 5 * 60_000)
   } catch (error) {
@@ -575,11 +676,60 @@ function errorText(error: unknown): string {
 export type RevertResult = { ok: true } | { ok: false; code: "main-dirty" | "conflict" | "failed"; conflicts?: string[]; message?: string }
 
 /**
+ * «Отменить» with unsaved edits in the main folder: the revert is computed on trees (nothing in the folder is touched) and moved
+ * in by a fast-forward. It goes through only when the files it changes are not among the unsaved ones; otherwise the answer names them.
+ */
+async function revertAroundDirty(projectPath: string, commit: string, message: string): Promise<RevertResult> {
+  const parents = ((await tryGit(projectPath, ["rev-list", "--parents", "-n", "1", commit])) ?? "").split(" ").filter(Boolean)
+  if (parents.length < 2) return { ok: false, code: "failed", message: "unknown commit" }
+  const head = await projectHead(projectPath)
+  if (!head) return { ok: false, code: "failed", message: "the main folder is not on a branch" }
+  const dirty = await dirtyPaths(projectPath)
+  if (dirty.includes("?")) return { ok: false, code: "main-dirty" }
+  const mainline = parents.length > 2 ? ["-m", "1"] : []
+  // The revert is made in a throwaway copy of the main branch's head, so git's own merge (content merge included) does the work
+  // and the owner's folder is never touched.
+  const scratch = await mkdtemp(join(tmpdir(), "gora-undo-"))
+  const copy = join(scratch, "tree")
+  let reverted: string | null = null
+  try {
+    await git(projectPath, ["worktree", "add", "--detach", "-q", copy, head], 5 * 60_000)
+    try {
+      await git(copy, [...IDENTITY, "revert", "--no-commit", ...mainline, commit], 5 * 60_000)
+      await git(copy, [...IDENTITY, "commit", "--no-verify", "-m", message])
+      reverted = await tryGit(copy, ["rev-parse", "HEAD"])
+    } catch (error) {
+      const conflicts = ((await tryGit(copy, ["diff", "--name-only", "--diff-filter=U"])) ?? "").split("\n").filter(Boolean)
+      if (conflicts.length > 0) return { ok: false, code: "conflict", conflicts }
+      return { ok: false, code: "failed", message: errorText(error) }
+    }
+  } catch (error) {
+    return { ok: false, code: "failed", message: errorText(error) }
+  } finally {
+    await tryGit(projectPath, ["worktree", "remove", "--force", copy])
+    await rm(scratch, { recursive: true, force: true }).catch(() => undefined)
+    await tryGit(projectPath, ["worktree", "prune"])
+  }
+  if (!reverted) return { ok: false, code: "failed", message: "could not write the revert commit" }
+  const changed = ((await tryGit(projectPath, ["diff", "--name-only", "-z", head, reverted])) ?? "").split("\0").filter(Boolean)
+  const unsaved = new Set(dirty)
+  const overlap = changed.filter((file) => unsaved.has(file))
+  if (overlap.length > 0) return { ok: false, code: "main-dirty", conflicts: overlap }
+  try {
+    await git(projectPath, [...IDENTITY, "merge", "--ff-only", reverted], 5 * 60_000)
+  } catch (error) {
+    return { ok: false, code: "main-dirty", message: errorText(error) }
+  }
+  forgetMainFacts()
+  return { ok: true }
+}
+
+/**
  * «Отменить»: a new commit on the main site that takes back exactly what `commit` (the merge that brought a chat's
  * work in) changed. Later work stays. An overlap with what came after is aborted, leaving the main folder as it was.
  */
 export async function revertApplied(projectPath: string, commit: string, message: string): Promise<RevertResult> {
-  if (await isDirty(projectPath)) return { ok: false, code: "main-dirty" }
+  if (await isDirty(projectPath)) return revertAroundDirty(projectPath, commit, message)
   const parents = ((await tryGit(projectPath, ["rev-list", "--parents", "-n", "1", commit])) ?? "").split(" ").filter(Boolean)
   if (parents.length < 2) return { ok: false, code: "failed", message: "unknown commit" }
   const mainline = parents.length > 2 ? ["-m", "1"] : []

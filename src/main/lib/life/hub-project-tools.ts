@@ -210,7 +210,13 @@ const defaults: HubProjectToolDependencies = {
   },
   async hubSubChat(chatId) {
     const { getRunRegistry } = await import("../runs/registry")
-    return getRunRegistry().listActive().find(run => run.chatId === chatId && run.target === "hub")?.subChatId ?? null
+    const active = getRunRegistry().listActive().find(run => run.chatId === chatId && run.target === "hub")?.subChatId
+    if (active) return active
+    // Last resort, only when the caller's own sub-chat is unknown (the handler gets it from the tool context first): the Hub's
+    // most recently used sub-chat. Without any, the task has no origin and its completion cannot be reported back.
+    const { getDatabase, subChats } = await import("../db")
+    const { desc, eq } = await import("drizzle-orm")
+    return getDatabase().select({ id: subChats.id }).from(subChats).where(eq(subChats.chatId, chatId)).orderBy(desc(subChats.updatedAt)).limit(1).get()?.id ?? null
   },
   async delegate(input) {
     const { projectTaskRunner } = await import("../project-orchestrator/runner")
@@ -253,7 +259,7 @@ async function mirrorRoots(): Promise<Map<string, string>> {
   } catch { return new Map() }
 }
 
-export function createHubProjectToolHandler(sourceChatId: string, deps: HubProjectToolDependencies = defaults) {
+export function createHubProjectToolHandler(sourceChatId: string, deps: HubProjectToolDependencies = defaults, callerSubChatId: string | null = null) {
   return async (rawInput: unknown) => {
     let result: Record<string, unknown>
     try {
@@ -288,7 +294,7 @@ export function createHubProjectToolHandler(sourceChatId: string, deps: HubProje
         const hubEngine = input.action === "create" && !input.provider ? await Promise.resolve(deps.hubEngine?.(sourceChatId)).catch(() => null) ?? null : null
         const chatId = input.action === "create" ? await deps.ensure(target.id, input.provider ? {provider:input.provider, model:input.model} : hubEngine ? {provider:hubEngine.provider, model:hubEngine.model ?? undefined} : {}) : input.action === "delegate" ? await deps.ensure(target.id, {}) : target.projectChatId
         // The Hub sub-chat that asks: tasks it creates report back to it, a delegation's answer returns to it.
-        const hubSubChatId = input.action === "create" || input.action === "delegate" ? await Promise.resolve(deps.hubSubChat?.(sourceChatId)).catch(() => null) ?? null : null
+        const hubSubChatId = input.action === "create" || input.action === "delegate" ? callerSubChatId ?? await Promise.resolve(deps.hubSubChat?.(sourceChatId)).catch(() => null) ?? null : null
         if (!chatId) {
           if (input.action !== "list") throw new Error("This project has no orchestrator or tasks yet; use create to delegate work")
           result = {ok:true,projectId:target.id,tasks:[]}

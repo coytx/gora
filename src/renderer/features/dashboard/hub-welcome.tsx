@@ -9,7 +9,7 @@ import {
   Sun,
   Users,
 } from "../../icons/gora"
-import { GolemAnim } from "../../components/ui/golem"
+import { SnakeAnim } from "../../components/ui/snake"
 import { useT } from "../../lib/i18n"
 import "./hub-welcome.css"
 
@@ -39,7 +39,7 @@ export function HubWelcome({
   const shown = expanded ? [...PRIMARY_SUGGESTIONS, ...MORE_SUGGESTIONS] : PRIMARY_SUGGESTIONS
   return (
     <section className="hub-welcome" aria-labelledby="hub-welcome-title">
-      <div className="hub-welcome-brand" aria-hidden="true"><GolemAnim kind="idle" scale={2} /></div>
+      <div className="hub-welcome-brand" aria-hidden="true"><SnakeAnim kind="idle" size={48} scale={2} /></div>
       <h1 id="hub-welcome-title">Gora</h1>
       <p className="hub-welcome-description">
         {t("hub.welcome.description")}

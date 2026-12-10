@@ -17,6 +17,9 @@ import { eventDrivenInterval, useOrchestratorEventsLive } from "../project-orche
 import { useTaskForChat } from "../project-orchestrator/task-for-chat"
 import { buildBackgroundTasks, isShellPart, type BackgroundTasks, type ShellSource } from "./model"
 
+/** How often the Workflow agents are re-read while something runs. */
+const WORKFLOW_POLL_MS = 4_000
+
 const noShellsAtom = atom<ShellSource[]>([])
 
 /**
@@ -88,6 +91,17 @@ export function useBackgroundTasks(
       placeholderData: (previous) => previous,
     },
   )
+  // A Claude Workflow's inner agents have no run row: the server reads them from the CLI's session files. Project
+  // chats do not run Workflows (they are project tasks), so only the others ask.
+  const workflow = trpc.subagents.workflowAgents.useQuery(
+    { chatId },
+    {
+      enabled: enabled && role.isSuccess && !isOrchestrator && !isTask,
+      // The CLI's session files raise no event: poll while a turn streams or a process of the chat lives on in the background.
+      refetchInterval: (query) => (streaming || query.state.data?.processAlive ? WORKFLOW_POLL_MS : false),
+      placeholderData: (previous) => previous,
+    },
+  )
   const subChatId = useAgentSubChatStore(useMemo(() => createChatViewSnapshot(chatId), [chatId])).activeSubChatId
   const shells = useAtomValue(
     useMemo(() => (enabled && subChatId ? shellSourcesAtomFamily(subChatId) : noShellsAtom), [enabled, subChatId]),
@@ -104,8 +118,10 @@ export function useBackgroundTasks(
       shells,
       // The run this window views for the sub-chat; its cursor is set before a live shell part arrives.
       liveRunId: subChatId ? agentChatStore.getRunCursor(subChatId)?.runId ?? null : null,
+      workflowAgents: workflow.data?.agents,
+      processAlive: workflow.data?.processAlive ?? false,
     }),
-    [chatId, taskRows, ownTaskRow, runs.data, hiddenBeforeAt, shells, subChatId],
+    [chatId, taskRows, ownTaskRow, runs.data, hiddenBeforeAt, shells, subChatId, workflow.data],
   )
 
   // A task waiting for the owner's answer does not move by itself: it keeps no poll alive.

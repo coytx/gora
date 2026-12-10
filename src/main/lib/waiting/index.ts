@@ -14,6 +14,7 @@ import { listCards, markRework } from "../preview-results"
 import { getTaskByChat, listTasksByProject, projectTaskRunner } from "../project-orchestrator"
 import { isProjectTaskProvider } from "../project-orchestrator/types"
 import { startEngineTurn } from "../project-orchestrator/runner"
+import { defaultSteerDelivery } from "../project-orchestrator/steering"
 import { hiddenCards, hideCards } from "./hidden"
 import { internalServiceProjectIds } from "../project-visibility"
 import { WAITING_REWORK_MAX, type WaitingItem, type WaitingList } from "../../../shared/waiting"
@@ -165,7 +166,7 @@ export async function sendLineToChat(chatId: string, line: string): Promise<Send
   const task = getTaskByChat(chatId)
   if (task && task.status !== "cancelled") {
     try {
-      await projectTaskRunner.sendToTask(task.id, line, "interrupt")
+      await projectTaskRunner.sendToTask(task.id, line, defaultSteerDelivery(task.id))
       return { ok: true }
     } catch {
       /* the runner cannot take it (a prerequisite, a chat it lost): the chat itself can */

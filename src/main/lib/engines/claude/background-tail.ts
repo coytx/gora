@@ -15,10 +15,17 @@
  * notification neither wakes the tail nor stops the process the workflow runs in.
  *
  * So the turn ends with the result and the still-open stream becomes a tail that
- * only watches. The first sign of life after the result — a task notification,
- * or the CLI starting to answer — stops the process and hands what it reported
- * to the engine, which starts an ordinary follow-up turn of the chat with it.
- * The job itself keeps running until then; nothing it reports is lost.
+ * only watches. When the process reports back, the engine starts an ordinary follow-up
+ * turn of the chat with what it reported. That turn resumes the session in a new process,
+ * so the old process is stopped first, and every background job still running in it dies.
+ *
+ * Therefore the tail does not stop the process while other jobs of the main loop still run
+ * (`liveTasks`). It keeps collecting notices, lets the CLI finish any turn it starts on its
+ * own in reaction (that turn is read to its `result`, its text is kept in `cliReply` of the
+ * first notice, and the session file has all of it for the resumed turn), and wakes once,
+ * when no job is left, when the wait cap runs out, or when the hold cap (`holdMs`) runs out.
+ * Adopting the CLI's own turn as the follow-up run is not possible: its stdin is closed, so
+ * in-process MCP tools (task_report, project_tasks) and questions get no answer in it.
  *
  * The engine decides what the run does meanwhile (adapter.ts): a chat's run
  * ends at once (`watchClaudeTail`), a project task's run stays open, because a
@@ -39,6 +46,8 @@ export interface BackgroundTaskNotice {
   summary: string
   outputFile?: string
   description?: string
+  /** What the CLI answered, in turns it started on its own while other jobs were still running (set on the first notice). */
+  cliReply?: string
 }
 
 /** Background tasks started and not yet reported finished, by task id. */
@@ -52,6 +61,11 @@ export interface ClaudeStreamTail {
   liveTasks: ClaudeLiveTasks
   /** Tasks that belong to a subagent (`owned_by_subagent`): their notices go to that subagent and never wake the tail. */
   nestedTaskIds: Set<string>
+  /**
+   * Lets the SDK close the CLI's stdin. The stream keeps it open while background work lives (the
+   * work's hook callbacks and tool permissions are answered over it); the tail calls this when it ends.
+   */
+  release?: () => void
 }
 
 export interface ClaudeTailWatch extends ClaudeStreamTail {
@@ -70,6 +84,12 @@ export interface ClaudeTailWatch extends ClaudeStreamTail {
    * come back as `STOPPED_AFTER_WAIT_SUMMARY` notices. Unset: wait for as long as the process lives.
    */
   maxWaitMs?: number
+  /**
+   * How long reported notices are held back while other background jobs still run (default `taskTailWaitMs()`):
+   * a job that never ends (a dev server) must not keep the others' news from the model for ever. When it runs out
+   * the process is stopped as before and the jobs still running come back as stopped.
+   */
+  holdMs?: number
   /** Called when `maxWaitMs` ran out (before the process is stopped). */
   onWaitExpired?: () => void
 }
@@ -90,6 +110,39 @@ export function taskTailWaitMs(): number {
   return process.env.GORA_TASK_TAIL_WAIT_MS?.trim() && Number.isFinite(value) && value >= 0 ? value : 45 * 60_000
 }
 
+/**
+ * What a project task's turn left running when it ended without a task_report (see `waitingFromBackgroundExit`):
+ * the adapter records it, the runner takes it once when it judges the turn.
+ */
+const backgroundExits = new Map<string, { jobs: string[]; expired: boolean; followUp: boolean }>()
+
+export function noteBackgroundExit(subChatId: string, exit: { jobs: string[]; expired: boolean; followUp: boolean }): void {
+  backgroundExits.set(subChatId, exit)
+}
+
+/** The recorded exit of the sub-chat's last turn, once. */
+export function takeBackgroundExit(subChatId: string): { jobs: string[]; expired: boolean; followUp: boolean } | null {
+  const exit = backgroundExits.get(subChatId) ?? null
+  backgroundExits.delete(subChatId)
+  return exit
+}
+
+/** A follow-up turn Gora started for background work that reported back. */
+export interface BackgroundFollowUpStart { chatId: string; subChatId: string; runId: string }
+const followUpObservers = new Set<(event: BackgroundFollowUpStart) => void>()
+
+/** Hear about follow-up turns started for background work (the project runner keeps the task's status in step). Returns the unsubscribe. */
+export function onBackgroundFollowUpStarted(observer: (event: BackgroundFollowUpStart) => void): () => void {
+  followUpObservers.add(observer)
+  return () => { followUpObservers.delete(observer) }
+}
+
+export function notifyBackgroundFollowUpStarted(event: BackgroundFollowUpStart): void {
+  for (const observer of [...followUpObservers]) {
+    try { observer(event) } catch (error) { console.warn('[background-tail] follow-up observer failed:', error) }
+  }
+}
+
 const NOTICE_SETTLE_MS = 1_500
 const STOP_WAIT_MS = 10_000
 
@@ -108,6 +161,11 @@ export function hasLiveClaudeTail(subChatId: string, sessionId: string): boolean
   return false
 }
 
+/** True while any earlier turn's CLI process of this sub-chat is still alive (a Workflow or shell keeps running in it). */
+export function hasAnyLiveClaudeTail(subChatId: string): boolean {
+  return (tails.get(subChatId)?.size ?? 0) > 0
+}
+
 /** Runtime shutdown: end every lingering CLI process; nothing is delivered. */
 export function stopClaudeTails(): number {
   let stopped = 0
@@ -119,6 +177,23 @@ export function stopClaudeTails(): number {
     }
   }
   tails.clear()
+  return stopped
+}
+
+/**
+ * End the lingering CLI processes of one sub-chat (a task that waited for its background job and was woken some other way,
+ * or hit the wait cap): nothing is delivered. Returns how many were stopped.
+ */
+export function stopClaudeTailsOf(subChatId: string): number {
+  const set = tails.get(subChatId)
+  if (!set) return 0
+  let stopped = 0
+  for (const tail of [...set]) {
+    tail.discarded = true
+    try { tail.stop() } catch { /* already gone */ }
+    stopped += 1
+  }
+  tails.delete(subChatId)
   return stopped
 }
 
@@ -157,15 +232,29 @@ export async function awaitClaudeTailWake(input: ClaudeTailWatch): Promise<Backg
   /** The CLI began a turn of its own. */
   let turnStarted = false
   let expired = false
+  let held = false
+  /** The CLI is inside a turn of its own that is not stopped (other jobs run): read it to its result. */
+  let inOwnTurn = false
+  let ownText = ""
+  const cliReplies: string[] = []
+  let holdTimer: ReturnType<typeof setTimeout> | undefined
+  let hold: Promise<null> | null = null
   const deadline = input.maxWaitMs === undefined ? null : new Promise<null>((resolve) => {
     deadlineTimer = setTimeout(() => { expired = true; resolve(null) }, input.maxWaitMs)
   })
+  const startHold = () => {
+    if (hold) return
+    hold = new Promise<null>((resolve) => { holdTimer = setTimeout(() => { held = true; resolve(null) }, input.holdMs ?? taskTailWaitMs()) })
+  }
   try {
     while (!turnStarted) {
-      // Once a notification is in hand the CLI's own turn follows at once; a short wait collects the ones that came together.
-      const step = notices.length > 0
+      // Once every job has reported, the CLI's own turn follows at once; a short wait collects the notices that came together.
+      // While other jobs still run (or the CLI is inside a turn of its own) nothing is stopped: wait for them, within the caps.
+      const settling = notices.length > 0 && input.liveTasks.size === 0 && !inOwnTurn
+      const waiters = [deadline, hold].filter((item): item is Promise<null> => item !== null)
+      const step = settling
         ? await settledWithin(read, input.settleMs ?? NOTICE_SETTLE_MS)
-        : deadline ? await Promise.race([read, deadline]) : await read
+        : waiters.length ? await Promise.race([read, ...waiters]) : await read
       if (step === null) break
       if (step.done) { ended = true; break }
       const msg = step.value
@@ -187,9 +276,29 @@ export async function awaitClaudeTailWake(input: ClaudeTailWatch): Promise<Backg
           ...(input.liveTasks.get(taskId)?.description ? { description: input.liveTasks.get(taskId)!.description } : {}),
         })
         input.liveTasks.delete(taskId)
+        if (input.liveTasks.size > 0) startHold()
+      } else if (msg?.type === "result") {
+        // The CLI's own turn ended: keep what it said, go on waiting for the other jobs.
+        if (inOwnTurn) {
+          inOwnTurn = false
+          if (ownText.trim()) cliReplies.push(ownText.trim())
+          ownText = ""
+        } else {
+          turnStarted = true
+          break
+        }
       } else if (msg?.type !== "system" || msg.subtype === "init") {
-        turnStarted = true
-        break
+        // The CLI began a turn of its own. With nothing else running there is nothing to protect: stop it and resume in a new process.
+        // With other jobs running the turn is read to its end, so they survive.
+        if (input.liveTasks.size === 0 && !inOwnTurn) {
+          turnStarted = true
+          break
+        }
+        if (input.liveTasks.size > 0) startHold()
+        inOwnTurn = true
+        if (msg?.type === "assistant" && Array.isArray(msg.message?.content)) {
+          for (const block of msg.message.content) if (block?.type === "text" && typeof block.text === "string") ownText += `${ownText ? "\n" : ""}${block.text}`
+        }
       }
       read = input.iterator.next()
     }
@@ -199,10 +308,14 @@ export async function awaitClaudeTailWake(input: ClaudeTailWatch): Promise<Backg
     input.log.debug(`background tail closed: ${error instanceof Error ? error.message : String(error)}`)
   } finally {
     clearTimeout(deadlineTimer)
+    clearTimeout(holdTimer)
+    input.release?.()
     set.delete(tail)
     if (set.size === 0 && tails.get(input.subChatId) === set) tails.delete(input.subChatId)
   }
   if (tail.discarded) return null
+  if (ownText.trim()) cliReplies.push(ownText.trim())
+  if (cliReplies.length > 0 && notices.length > 0) notices[0].cliReply = getRedactorForAll().redact(cliReplies.join("\n\n")).slice(0, 4000)
   if (ended && notices.length === 0) return null
   if (!ended) {
     if (expired) input.onWaitExpired?.()
@@ -219,7 +332,7 @@ export async function awaitClaudeTailWake(input: ClaudeTailWatch): Promise<Backg
     }
     input.liveTasks.clear()
   }
-  input.log.info(`background tail woke: ${notices.length} task notice(s)${turnStarted ? ", the CLI began a turn of its own" : ""}`)
+  input.log.info(`background tail woke: ${notices.length} task notice(s)${turnStarted ? ", the CLI began a turn of its own" : ""}${held ? ", held notices released after the hold cap" : ""}`)
   return notices
 }
 
@@ -241,6 +354,7 @@ export function backgroundFollowUpPrompt(notices: readonly BackgroundTaskNotice[
       lines.push(`Background task ${name} was still running and had to be stopped when this turn started. Start it again if it is still needed.`)
       continue
     }
+    if (notice.cliReply) lines.push(`While other background work was still running, your session's process answered on its own: ${notice.cliReply}`)
     lines.push(
       `Background task ${name} ${STATUS_WORDS[notice.status]}.` +
         (notice.summary ? ` ${notice.summary}` : "") +

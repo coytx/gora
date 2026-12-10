@@ -1,25 +1,23 @@
 import * as React from "react"
 import { cn } from "../../lib/utils"
-import mask1 from "../../assets/golem/gora-mask-16.png"
-import mask2 from "../../assets/golem/gora-mask-16@2x.png"
-import mask3 from "../../assets/golem/gora-mask-16@3x.png"
+import markPixel from "../../assets/snake/mark-16.png"
+import markVector from "../../assets/snake/mark.svg"
 
 interface LogoProps {
   className?: string
   /** Color of the mark. Defaults to currentColor so it adapts to the theme. */
   fill?: string
   style?: React.CSSProperties
-  /** Whole-number scale of the 16px silhouette: size the box at 16, 32 or 48px to match. */
+  /** 1 (default): the hand-pixelled 16px mark, for a 16px box. 2 or 3: the vector coil, for boxes of 24px and more. */
   scale?: 1 | 2 | 3
 }
 
 /**
- * The Gora golem as a flat silhouette (16px pixel art). Rendered as a CSS mask of the logo image so the mark
- * takes on `fill` (or currentColor) — preserving theme adaptivity and the
- * white-on-colored-background usages across the app.
+ * The Gora coil (the disc is the snake) as a flat silhouette. Rendered as a CSS mask so the mark takes on `fill`
+ * (or currentColor): theme-adaptive, and white-on-coloured-background where the app needs it.
  */
 export function Logo({ fill = "currentColor", className, style, scale = 1 }: LogoProps) {
-  const logoUrl = scale === 3 ? mask3 : scale === 2 ? mask2 : mask1
+  const logoUrl = scale === 1 ? markPixel : markVector
   return (
     <span
       role="img"
@@ -35,7 +33,7 @@ export function Logo({ fill = "currentColor", className, style, scale = 1 }: Log
         maskPosition: "center",
         WebkitMaskSize: "contain",
         maskSize: "contain",
-        imageRendering: "pixelated",
+        ...(scale === 1 ? { imageRendering: "pixelated" as const } : null),
         ...style,
       }}
     />

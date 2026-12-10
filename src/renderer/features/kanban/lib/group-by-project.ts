@@ -13,8 +13,13 @@ export const BOARD_STATUSES: readonly SubChatStatus[] = ["draft", "in-progress",
 /** Key of the lane for chats that belong to no (known) project. */
 export const NO_PROJECT_LANE = "__no-project__"
 
+/** Key of the lane of the main agent's sub-agents: they are not chats of any project. */
+export const SUBAGENT_LANE = "__subagents__"
+
 export interface LaneCard {
   id: string
+  /** The lane it goes to instead of its project's (a sub-agent card). */
+  lane?: string
   status: SubChatStatus
   project?: { id: string } | null
   projectName: string | null
@@ -50,7 +55,7 @@ function activityOf(card: LaneCard): number {
 export function buildLanes<T extends LaneCard>(cards: readonly T[]): Lane<T>[] {
   const lanes = new Map<string, Lane<T>>()
   for (const card of cards) {
-    const key = card.project?.id ?? NO_PROJECT_LANE
+    const key = card.lane ?? card.project?.id ?? NO_PROJECT_LANE
     let lane = lanes.get(key)
     if (!lane) {
       lane = {
@@ -80,7 +85,9 @@ export function buildLanes<T extends LaneCard>(cards: readonly T[]): Lane<T>[] {
   }
   const rank = (lane: Lane<T>) => (lane.active ? 0 : lane.folded ? 2 : 1)
   return [...lanes.values()].sort((a, b) => {
-    if ((a.key === NO_PROJECT_LANE) !== (b.key === NO_PROJECT_LANE)) return a.key === NO_PROJECT_LANE ? 1 : -1
+    // Pinned to the end: «Без проекта», then the main agent's sub-agents
+    const pin = (lane: Lane<T>) => (lane.key === SUBAGENT_LANE ? 2 : lane.key === NO_PROJECT_LANE ? 1 : 0)
+    if (pin(a) !== pin(b)) return pin(a) - pin(b)
     return rank(a) - rank(b) || b.lastActivity - a.lastActivity || (a.name ?? "").localeCompare(b.name ?? "")
   })
 }

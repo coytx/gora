@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { acceptVersion, hasOwnCopy, inspectVersion, memoryVersionStore, rejectVersion, reopenVersion, type VersionTarget } from "../git"
+import { acceptVersion, dirtyPaths, hasOwnCopy, inspectVersion, memoryVersionStore, RECENT_EDITS, rejectVersion, reopenVersion, type VersionTarget } from "../git"
 
 let root = ""
 let main = ""
@@ -155,5 +155,113 @@ describe("«Отклонить»", () => {
     expect((await inspectVersion(chat, store)).state).toBe("version")
     await rejectVersion(chat, store)
     expect((await reopenVersion(chat, store)).state).toBe("version")
+  })
+})
+
+describe("«Принять в сайт» beside the owner's unsaved edits (aroundUnsaved)", () => {
+  it("merges around an edited tracked file, a staged file and a new file, and leaves all three exactly as they were", async () => {
+    const store = memoryVersionStore()
+    write(main, "owner-a.txt", "a\n")
+    write(main, "owner-b.txt", "b\n")
+    commit(main, "owner files")
+    const chat = copy("around")
+    write(chat.worktreePath!, "feature.html", "Feature\n")
+    commit(chat.worktreePath!, "feature")
+    write(chat.worktreePath!, "loose.html", "Loose\n")
+    write(main, "owner-a.txt", "a edited\n")
+    write(main, "owner-b.txt", "b staged\n")
+    git(main, "add", "owner-b.txt")
+    write(main, "owner-new.txt", "brand new\n")
+    const headBefore = git(main, "rev-parse", "HEAD")
+    const result = await acceptVersion(chat, store, { aroundUnsaved: true, recentEditMs: 0 })
+    expect(result).toMatchObject({ ok: true, withUnsavedEdits: true })
+    expect(readFileSync(join(main, "feature.html"), "utf8")).toBe("Feature\n")
+    expect(readFileSync(join(main, "loose.html"), "utf8")).toBe("Loose\n")
+    expect(readFileSync(join(main, "owner-a.txt"), "utf8")).toBe("a edited\n")
+    expect(readFileSync(join(main, "owner-b.txt"), "utf8")).toBe("b staged\n")
+    expect(readFileSync(join(main, "owner-new.txt"), "utf8")).toBe("brand new\n")
+    expect(git(main, "status", "--porcelain").split("\n").map((line) => line.trim()).sort()).toEqual(["?? owner-new.txt", "M  owner-b.txt", "M owner-a.txt"])
+    expect(git(main, "diff", "--cached", "--name-only")).toBe("owner-b.txt")
+    // A real merge commit on top of the old head, so «Отменить» can revert it
+    const parents = git(main, "log", "-1", "--format=%P").split(" ")
+    expect(parents).toHaveLength(2)
+    expect(parents[0]).toBe(headBefore)
+    expect(git(main, "rev-parse", "HEAD")).toBe((result as { commit: string }).commit)
+    expect(git(chat.worktreePath!, "rev-parse", "HEAD")).toBe(git(main, "rev-parse", "HEAD"))
+    expect(await inspectVersion(chat, store)).toMatchObject({ state: "accepted", files: 0 })
+    git(main, "reset", "-q", "--hard", "HEAD")
+    git(main, "clean", "-fdq")
+  })
+
+  it("waits while the owner's unsaved files were changed a moment ago, and goes in once they have been still", async () => {
+    const store = memoryVersionStore()
+    const chat = copy("hot")
+    write(chat.worktreePath!, "hot.html", "Hot\n")
+    commit(chat.worktreePath!, "hot")
+    write(main, "owner-hot.txt", "typing right now\n")
+    const headBefore = git(main, "rev-parse", "HEAD")
+    // default window: the file is seconds old
+    expect(await acceptVersion(chat, store, { aroundUnsaved: true })).toMatchObject({ ok: false, code: "main-dirty", message: RECENT_EDITS })
+    expect(git(main, "rev-parse", "HEAD")).toBe(headBefore)
+    // the same file, once it is older than the window
+    const old = new Date(Date.now() - 10 * 60_000)
+    utimesSync(join(main, "owner-hot.txt"), old, old)
+    expect(await acceptVersion(chat, store, { aroundUnsaved: true })).toMatchObject({ ok: true, withUnsavedEdits: true })
+    expect(readFileSync(join(main, "owner-hot.txt"), "utf8")).toBe("typing right now\n")
+    git(main, "clean", "-fdq")
+  })
+
+  it("waits, naming the files, when the work changes a file the owner is editing; nothing moves", async () => {
+    const store = memoryVersionStore()
+    const chat = copy("overlap")
+    write(chat.worktreePath!, "owner-a.txt", "a by agent\n")
+    write(chat.worktreePath!, "other.html", "Other\n")
+    commit(chat.worktreePath!, "agent")
+    write(main, "owner-a.txt", "a mine\n")
+    const head = git(main, "rev-parse", "HEAD")
+    const result = await acceptVersion(chat, store, { aroundUnsaved: true, recentEditMs: 0 })
+    expect(result).toEqual({ ok: false, code: "main-dirty", conflicts: ["owner-a.txt"] })
+    expect(git(main, "rev-parse", "HEAD")).toBe(head)
+    expect(readFileSync(join(main, "owner-a.txt"), "utf8")).toBe("a mine\n")
+    expect(existsSync(join(main, "other.html"))).toBe(false)
+    // Without the option the old behaviour stays
+    expect(await acceptVersion(chat, store)).toEqual({ ok: false, code: "main-dirty" })
+    git(main, "checkout", "--", "owner-a.txt")
+  })
+
+  it("refuses to overwrite an untracked file of the owner with the same name", async () => {
+    const store = memoryVersionStore()
+    const chat = copy("untracked-clash")
+    write(chat.worktreePath!, "notes.md", "agent notes\n")
+    commit(chat.worktreePath!, "notes")
+    write(main, "notes.md", "owner notes\n")
+    const result = await acceptVersion(chat, store, { aroundUnsaved: true, recentEditMs: 0 })
+    expect(result).toMatchObject({ ok: false, code: "main-dirty" })
+    expect(readFileSync(join(main, "notes.md"), "utf8")).toBe("owner notes\n")
+    rmSync(join(main, "notes.md"))
+  })
+
+  it("reports a real conflict as a conflict even while the main folder has unsaved edits", async () => {
+    const store = memoryVersionStore()
+    const chat = copy("dirty-conflict")
+    write(chat.worktreePath!, "style.css", "body { color: green }\n")
+    commit(chat.worktreePath!, "green")
+    write(main, "style.css", "body { color: navy }\n")
+    commit(main, "navy")
+    write(main, "owner-b.txt", "dirty again\n")
+    const head = git(main, "rev-parse", "HEAD")
+    const result = await acceptVersion(chat, store, { aroundUnsaved: true, recentEditMs: 0 })
+    expect(result).toEqual({ ok: false, code: "conflict", conflicts: ["style.css"] })
+    expect(git(main, "rev-parse", "HEAD")).toBe(head)
+    expect(readFileSync(join(main, "owner-b.txt"), "utf8")).toBe("dirty again\n")
+    git(main, "checkout", "--", "owner-b.txt")
+  })
+
+  it("lists both sides of a rename among the unsaved paths", async () => {
+    git(main, "mv", "owner-a.txt", "owner-renamed.txt")
+    write(main, "spaced name.txt", "x\n")
+    expect((await dirtyPaths(main)).sort()).toEqual(["owner-a.txt", "owner-renamed.txt", "spaced name.txt"])
+    git(main, "mv", "owner-renamed.txt", "owner-a.txt")
+    rmSync(join(main, "spaced name.txt"))
   })
 })

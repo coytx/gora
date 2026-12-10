@@ -88,6 +88,7 @@ export function useProjectOrchestratorEvents() {
     if (batch.taskForChat) void u.projectOrchestrator.taskForChat.invalidate()
     if (batch.tasks.size > 0 || batch.runs.size > 0) {
       void u.subagents.backgroundRuns.invalidate()
+      void u.subagents.workflowAgents.invalidate()
       // A turn that ended may have written files (engines that report no file-changed event too): the open Files tab re-lists.
       void u.files.listDir.invalidate()
     }

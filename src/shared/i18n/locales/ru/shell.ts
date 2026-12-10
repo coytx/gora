@@ -546,6 +546,11 @@ export const shell = {
       all: "Все проекты",
     },
     noProject: "Без проекта",
+    subagent: {
+      failed: "Завершился ошибкой",
+      lane: "Суб-агенты",
+      summary: "Суб-агенты · {count}",
+    },
     lane: {
       working: "В работе {n}",
       waiting: "Ждут ответа {n}",

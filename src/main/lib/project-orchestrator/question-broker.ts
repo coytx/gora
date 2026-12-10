@@ -12,11 +12,14 @@ import { getDatabase, projectTasks } from "../db"
 import { eq } from "drizzle-orm"
 import { findTaskForRun } from "./execution-view"
 import { formatTaskUpdate } from "./brief"
-import { getTask } from "./repository"
-import { getQuestionDeadlineMinutes, getQuestionRouting, isPlanModeExit, questionRoutingContextLine, routeQuestion, type QuestionRouting } from "./question-risk"
+import { queuedDownstream } from "./chain-blockers"
+import { getTask, listTasks } from "./repository"
+import { kv } from "../db/kv"
+import { assessQuestionRisk, canApplyDefaultUnseen, getQuestionAutoApplyDefault, isRiskyDefault, getQuestionDeadlineMinutes, getQuestionFastLane, getQuestionRouting, isPlanModeExit, questionRoutingContextLine, routeQuestion, type QuestionRouting } from "./question-risk"
+import { oneShotFastResponder, type FastResponder } from "./question-fast-lane"
 import {
-  cancelTaskQuestions, getQuestion, getQuestionByToolUse, insertQuestion, listDueQuestions, listPendingQuestions, markQuestionEscalated, rescheduleQuestionDeadline,
-  markQuestionsOrphaned, cancelOrphanedQuestions, answerClosedQuestion, reopenClosedQuestion, orphanQuestion, reopenQuestion, settleQuestion, UNANSWERED_STATES,
+  hasInboxForQuestion, listOwnerWaitingQuestions, cancelTaskQuestions, getQuestion, getQuestionByToolUse, insertQuestion, listDueQuestions, listPendingQuestions, markQuestionEscalated, rescheduleQuestionDeadline,
+  markQuestionsOrphaned, cancelOrphanedQuestions, rerouteQuestionToMain, answerClosedQuestion, reopenClosedQuestion, orphanQuestion, reopenQuestion, settleQuestion, UNANSWERED_STATES,
   type OwnerQuestionPayload, type QuestionSource, type StoredQuestion, type TaskQuestion,
 } from "./question-store"
 
@@ -32,6 +35,8 @@ export interface BrokerHost {
   taskChanged(taskId: string): void
   /** A line in the project's main chat that the owner reads. */
   postStatus(orchestratorChatId: string, text: string): void
+  /** The project's main agent has a turn running or about to start (it may not have read a question yet). */
+  mainBusy?(orchestratorChatId: string): boolean
 }
 
 export interface LiveAnswer {
@@ -46,9 +51,35 @@ export interface BrokerOptions {
   routing?: (orchestratorChatId: string) => QuestionRouting
   /** Resolve the question the engine is waiting on; false when nothing waits (the turn is gone). */
   respondLive?: (toolUseId: string, answer: LiveAnswer) => boolean
+  /** The fast lane's responder (null/absent: no fast lane, every technical question waits for the main agent). */
+  fastResponder?: FastResponder | null
+  fastLane?: (orchestratorChatId: string) => boolean
+  /** Apply the agent's own safe default when the deadline passes instead of escalating (a technical question only). */
+  autoApplyDefault?: (orchestratorChatId: string) => boolean
+  /** How often an owner-only question that still waits is shown to the owner again. */
+  ownerReminderMs?: number
+  /** How long the owner may leave a question with a safe default before the default is applied (0: never). */
+  ownerDefaultMs?: number
 }
 
+/** An owner-only question that nobody has answered is brought up again this often at first; each reminder doubles the gap. */
+export const DEFAULT_OWNER_REMINDER_MS = 30 * 60_000
+/** An owner-routed question with a safe agent default waits this long for the owner, then the default is applied (visibly, and the owner can still change it). */
+export const DEFAULT_OWNER_DEFAULT_MS = 15 * 60_000
+/** The reminder gap never grows past this. */
+export const MAX_OWNER_REMINDER_MS = 24 * 3_600_000
+/** The reminder state (when, how many times) is kept in kv so a restart does not re-fire every old question at once. */
+const reminderKey = (questionId: string) => `question_owner_reminder:${questionId}`
+/** A question the main agent was not told about within this long (a fast lane that died with a restart) is told to it. */
+export const FAST_LANE_RETELL_MS = 90_000
+/** At most this many fast-lane calls run at once; the rest go to the main agent directly. */
+export const FAST_LANE_MAX_IN_FLIGHT = 3
+/** A busy main agent postpones an auto-applied default by this long, at most this many times. */
+export const BUSY_MAIN_POSTPONE_MS = 2 * 60_000
+export const BUSY_MAIN_MAX_POSTPONES = 5
+
 const MAIN_ORIGIN: AgentOrigin = { kind: "agent", from: "main chat", status: "info" }
+const originOf = (by: "main" | "owner" | "default"): AgentOrigin => (by === "owner" ? { kind: "agent", from: "owner", status: "info" } : MAIN_ORIGIN)
 
 /** The question-id → text form the main agent reads. */
 export function describeQuestions(questions: readonly StoredQuestion[]): string {
@@ -111,7 +142,8 @@ function answerText(answers: Record<string, string>): string {
 
 export interface AnswerInput {
   questionId: string
-  by: "main" | "owner"
+  /** `default`: the agent's own safe default applied because nobody answered (the broker only). */
+  by: "main" | "owner" | "default"
   answers?: Record<string, string>
   text?: string
   rationale?: string
@@ -123,7 +155,12 @@ export type AnswerResult =
 
 export class QuestionBroker {
   private host: BrokerHost | null = null
-  private readonly options: Required<Pick<BrokerOptions, "now" | "mainDeadlineMs" | "routing">> & Pick<BrokerOptions, "respondLive">
+  private readonly options: Required<Pick<BrokerOptions, "now" | "mainDeadlineMs" | "routing" | "fastLane" | "autoApplyDefault" | "ownerReminderMs" | "ownerDefaultMs">> & Pick<BrokerOptions, "respondLive" | "fastResponder">
+  private readonly applyingDefault = new Set<string>()
+  private readonly fastLaneInFlight = new Set<string>()
+  private readonly busyPostponed = new Map<string, number>()
+  /** Questions this process already told the main agent about (the database knows the older ones). */
+  private readonly toldMain = new Set<string>()
 
   constructor(options: BrokerOptions = {}) {
     this.options = {
@@ -131,6 +168,11 @@ export class QuestionBroker {
       mainDeadlineMs: options.mainDeadlineMs ?? ((chatId) => getQuestionDeadlineMinutes(chatId) * 60_000),
       routing: options.routing ?? ((chatId) => getQuestionRouting(chatId)),
       respondLive: options.respondLive,
+      fastResponder: options.fastResponder ?? null,
+      fastLane: options.fastLane ?? ((chatId) => getQuestionFastLane(chatId)),
+      autoApplyDefault: options.autoApplyDefault ?? ((chatId) => getQuestionAutoApplyDefault(chatId)),
+      ownerReminderMs: options.ownerReminderMs ?? DEFAULT_OWNER_REMINDER_MS,
+      ownerDefaultMs: options.ownerDefaultMs ?? DEFAULT_OWNER_DEFAULT_MS,
     }
   }
 
@@ -200,7 +242,13 @@ export class QuestionBroker {
       risk: route.risk, riskReasons: route.reasons, defaultAnswer: input.declared?.default ?? null,
       routedTo: route.to, mainDeadlineAt: now + this.options.mainDeadlineMs(task.orchestratorChatId), now,
     })
-    this.tellMain(task.id, question)
+    // Fast lane: a technical question is tried on the light responder first; only when it declines (or fails) does it wake the main agent.
+    if (question.routedTo === "main" && question.risk === "normal" && this.options.fastResponder && this.options.fastLane(task.orchestratorChatId) && this.fastLaneInFlight.size < FAST_LANE_MAX_IN_FLIGHT) {
+      this.fastLaneInFlight.add(question.id)
+      void this.fastLane(task.id, question.id).finally(() => this.fastLaneInFlight.delete(question.id))
+    } else {
+      this.tellMain(task.id, question)
+    }
     if (question.routedTo === "owner") {
       this.host?.postStatus(task.orchestratorChatId, tm("srvMisc.orchestrator.questionForOwner", { title: task.title, question: oneLine(describeQuestions(question.questions), 300) }))
     }
@@ -209,9 +257,38 @@ export class QuestionBroker {
     return question
   }
 
+  /** Answer a technical question with the light responder; hand it to the main agent when it declines, fails or the question changed meanwhile. */
+  private async fastLane(taskId: string, questionId: string): Promise<void> {
+    const handOver = () => {
+      const fresh = getQuestion(questionId)
+      if (fresh && UNANSWERED_STATES.includes(fresh.state)) this.tellMain(taskId, fresh)
+    }
+    const question = getQuestion(questionId)
+    const task = getTask(taskId)
+    if (!question || !task || !this.options.fastResponder) return handOver()
+    let decision: Awaited<ReturnType<FastResponder>> = null
+    try {
+      decision = await this.options.fastResponder({ taskTitle: task.title, objective: task.brief?.objective, questions: question.questions, defaultAnswer: question.defaultAnswer })
+    } catch (error) {
+      console.warn("[question-broker] fast lane:", error instanceof Error ? error.message : error)
+    }
+    if (!decision) return handOver()
+    const fresh = getQuestion(questionId)
+    if (!fresh || !UNANSWERED_STATES.includes(fresh.state)) return
+    const result = await this.answer({ questionId, by: "main", text: decision.answer, rationale: `[fast lane] ${decision.rationale}` })
+    if (!result.ok) return handOver()
+    // The main agent is told with its next turn (no turn of its own): the decision is in the log either way.
+    // i18n-ignore: text for the main agent
+    this.host?.enqueueForMain(question.orchestratorChatId, {
+      kind: "question", decision: false, taskId, questionId,
+      text: formatTaskUpdate({ ...task, status: "running", report: null, lastError: null, note: `Question ${questionId} was settled by the fast lane (no turn of yours needed):\n${describeQuestions(question.questions)}\nAnswer: ${decision.answer}\nWhy: ${decision.rationale}\nOverride it only if it is wrong: send the task a correction.` }),
+    })
+  }
+
   private tellMain(taskId: string, question: TaskQuestion, reminder = false): void {
     const task = getTask(taskId)
     if (!task || !this.host) return
+    this.toldMain.add(question.id)
     const toOwner = question.routedTo === "owner"
     const routing = this.options.routing(question.orchestratorChatId)
     const autonomous = routing === "autonomous" && !toOwner
@@ -250,13 +327,13 @@ export class QuestionBroker {
       const answers = answersFromText(question.questions, input)
       if (!answers) return { ok: false, error: "answer needs text (one question) or answers {question: answer}.", question }
       // i18n-ignore: message for the task agent
-      const text = `Answer to a question that was already closed${input.by === "main" ? " (from the project's main chat)" : " (from the owner)"}:\n${describeQuestions(question.questions)}\nAnswer: ${answerText(answers)}${input.rationale?.trim() ? `\nWhy: ${input.rationale.trim()}` : ""}`
+      const text = `Answer to a question that was already closed${input.by === "owner" ? " (from the owner)" : " (from the project's main chat)"}:\n${describeQuestions(question.questions)}\nAnswer: ${answerText(answers)}${input.rationale?.trim() ? `\nWhy: ${input.rationale.trim()}` : ""}`
       if (!this.host) return { ok: false, error: "The question was closed and no task host is available to deliver the answer.", question }
       if (!answerClosedQuestion(question.id, { answer: { answers }, answeredBy: input.by, rationale: input.rationale ?? null, now: this.options.now() })) {
         return { ok: false, error: "Someone answered this question a moment ago.", question: getQuestion(question.id) ?? question }
       }
       try {
-        await this.host.sendToTask(question.taskId, text, input.by === "main" ? MAIN_ORIGIN : { kind: "agent", from: "owner", status: "info" })
+        await this.host.sendToTask(question.taskId, text, originOf(input.by))
       } catch (error) {
         reopenClosedQuestion(question.id)
         return { ok: false, error: `The question was closed and the answer could not be sent as a message: ${error instanceof Error ? error.message : String(error)}`, question }
@@ -296,9 +373,9 @@ export class QuestionBroker {
     }
     // Nothing waits on it any more: the answer reaches the task as its next message.
     // i18n-ignore: message for the task agent
-    const text = `Answer to your earlier question${input.by === "main" ? " from the project's main chat" : " from the owner"} (your turn had ended, so it comes as a message):\n${describeQuestions(question.questions)}\nAnswer: ${answerText(answers)}${input.rationale ? `\nWhy: ${input.rationale}` : ""}\nContinue the task with this answer.`
+    const text = `Answer to your earlier question${input.by === "owner" ? " from the owner" : " from the project's main chat"} (your turn had ended, so it comes as a message):\n${describeQuestions(question.questions)}\nAnswer: ${answerText(answers)}${input.rationale ? `\nWhy: ${input.rationale}` : ""}\nContinue the task with this answer.`
     try {
-      await this.host?.sendToTask(question.taskId, text, input.by === "main" ? MAIN_ORIGIN : { kind: "agent", from: "owner", status: "info" })
+      await this.host?.sendToTask(question.taskId, text, originOf(input.by))
     } catch (error) {
       reopenQuestion(question.id)
       return { ok: false, error: `The answer could not be delivered: ${error instanceof Error ? error.message : String(error)}`, question: getQuestion(question.id) ?? question }
@@ -334,7 +411,16 @@ export class QuestionBroker {
     } else if (input.outcome === "skipped") {
       settleQuestion(question.id, { state: "cancelled", answeredBy: "owner", rationale: input.decision?.message ?? null, now })
     } else if (input.outcome === "expired-continue") {
-      settleQuestion(question.id, { state: "cancelled", answeredBy: "timeout", now })
+      if (this.defaultStands(question)) {
+        // The tool went on with the agent's own default: the log says so, and the owner is told what was assumed.
+        const text = question.defaultAnswer!.trim()
+        const answers = { [question.questions[0]!.question]: matchOption(question.questions[0]!, text) }
+        // i18n-ignore: rationale in the decision log
+        settleQuestion(question.id, { state: "answered", answer: { answers }, answeredBy: "default", rationale: "[auto-default] no answer in time; the agent went on with its own safe default", now })
+        this.announceDefault(question, text, Math.round((now - Math.max(question.escalatedAt ?? 0, question.createdAt)) / 60_000))
+      } else {
+        settleQuestion(question.id, { state: "cancelled", answeredBy: "timeout", now })
+      }
     } else {
       // The turn ended with the question open (or was cancelled): it can still be answered, as a message.
       orphanQuestion(question.id)
@@ -369,23 +455,188 @@ export class QuestionBroker {
   private escalateDue(): TaskQuestion[] {
     const escalated: TaskQuestion[] = []
     const now = this.options.now()
+    this.retellUntold(now)
+    this.reassessOwnerQuestions(now)
+    this.applyOwnerWaitDefaults(now)
     for (const question of listDueQuestions(now)) {
       // «Decides everything itself»: the owner is never the fallback, the main agent is woken again with a fresh deadline.
       if (this.options.routing(question.orchestratorChatId) === "autonomous") {
         if (rescheduleQuestionDeadline(question.id, now + this.options.mainDeadlineMs(question.orchestratorChatId))) this.tellMain(question.taskId, getQuestion(question.id) ?? question, true)
         continue
       }
-      if (!markQuestionEscalated(question.id, null, now)) continue
-      const fresh = getQuestion(question.id)!
-      const task = getTask(fresh.taskId)
-      escalated.push(fresh)
-      if (task) {
-        this.notifyOwner(fresh)
-        this.host?.postStatus(task.orchestratorChatId, tm("srvMisc.orchestrator.questionEscalated", { title: task.title, question: oneLine(describeQuestions(fresh.questions), 300) }))
-        this.host?.taskChanged(task.id)
+      // A technical question with the agent's own safe default is not worth the owner's time: the default is applied, with a notice.
+      // The default is the agent's own text: it is read against the hard rules too («overwrite the existing data» is not a safe default).
+      if (question.risk === "normal" && question.defaultAnswer?.trim() && this.options.autoApplyDefault(question.orchestratorChatId) && !isRiskyDefault(question.defaultAnswer)) {
+        // The main agent is in a long turn: it may not have read the question yet, so its silence is not an answer. Wait a little, a few times.
+        const postponed = this.busyPostponed.get(question.id) ?? 0
+        if (postponed < BUSY_MAIN_MAX_POSTPONES && this.host?.mainBusy?.(question.orchestratorChatId)) {
+          this.busyPostponed.set(question.id, postponed + 1)
+          rescheduleQuestionDeadline(question.id, now + BUSY_MAIN_POSTPONE_MS)
+          continue
+        }
+        this.busyPostponed.delete(question.id)
+        if (!this.applyingDefault.has(question.id)) {
+          this.applyingDefault.add(question.id)
+          void this.applyDefault(question).finally(() => this.applyingDefault.delete(question.id))
+        }
+        continue
       }
+      const fresh = this.escalateOne(question, now)
+      if (fresh) escalated.push(fresh)
     }
+    this.remindOwner(now)
     return escalated
+  }
+
+  /**
+   * A technical question the main agent has no inbox row for (the fast lane was cut off by a restart, or its responder hung)
+   * is told to it now, instead of waiting for the deadline to hand it to the owner.
+   */
+  private retellUntold(now: number): void {
+    for (const question of listPendingQuestions({})) {
+      if (question.routedTo !== "main" || question.risk !== "normal") continue
+      if (this.fastLaneInFlight.has(question.id) || now - question.createdAt < FAST_LANE_RETELL_MS) continue
+      if (this.toldMain.has(question.id) || hasInboxForQuestion(question.id)) continue
+      this.tellMain(question.taskId, question)
+    }
+  }
+
+  private escalateOne(question: TaskQuestion, now: number): TaskQuestion | null {
+    if (!markQuestionEscalated(question.id, null, now)) return null
+    const fresh = getQuestion(question.id)!
+    const task = getTask(fresh.taskId)
+    if (task) {
+      this.notifyOwner(fresh)
+      this.host?.postStatus(task.orchestratorChatId, tm("srvMisc.orchestrator.questionEscalated", { title: task.title, question: oneLine(describeQuestions(fresh.questions), 300) }))
+      this.host?.taskChanged(task.id)
+    }
+    return fresh
+  }
+
+  /** The deadline passed with the main agent silent: the agent's own default becomes the answer; if it cannot be delivered the owner is asked as before. */
+  private async applyDefault(question: TaskQuestion, minutesOverride?: number): Promise<void> {
+    const ownerWait = question.routedTo === "owner"
+    const minutes = minutesOverride ?? Math.round(this.options.mainDeadlineMs(question.orchestratorChatId) / 60_000)
+    const text = question.defaultAnswer!.trim()
+    // i18n-ignore: rationale in the decision log
+    const rationale = ownerWait
+      ? `[auto-default] the owner did not answer for ${minutes} min; the agent's own safe default was applied (the owner can still change it)`
+      : `[auto-default] no answer for ${minutes} min; the agent's own safe default was applied`
+    const result = await this.answer({ questionId: question.id, by: ownerWait ? "default" : "main", text, rationale })
+    if (!result.ok) {
+      const fresh = getQuestion(question.id)
+      if (fresh && UNANSWERED_STATES.includes(fresh.state) && !ownerWait) this.escalateOne(fresh, this.options.now())
+      return
+    }
+    this.announceDefault(question, text, minutes)
+  }
+
+  /** The visible note for an applied default: a line in the main chat (the owner reads it) and a row for the main agent. */
+  private announceDefault(question: TaskQuestion, text: string, minutes: number): void {
+    const task = getTask(question.taskId)
+    if (!task) return
+    const line = tm("srvMisc.orchestrator.questionAutoApplied", { title: task.title, minutes: String(Math.max(1, minutes)), answer: oneLine(text, 200), question: oneLine(describeQuestions(question.questions), 240) })
+    this.host?.postStatus(task.orchestratorChatId, line)
+    this.host?.enqueueForMain(question.orchestratorChatId, {
+      kind: "question", decision: false, taskId: task.id, questionId: question.id,
+      text: formatTaskUpdate({ ...task, status: "running", report: null, lastError: null, note: line }),
+    })
+  }
+
+  /** The agent's own default may stand in for an answer nobody gave: it is safe to apply unseen and the owner's policy is not «always ask me». */
+  private defaultStands(question: TaskQuestion): boolean {
+    if (!question.defaultAnswer?.trim() || question.questions.length !== 1) return false
+    // A question the main agent put to the owner (ask_owner) is the owner's preference: no default path settles it.
+    if (question.ownerQuestion) return false
+    // A question still inside the main agent's deadline is the main agent's to answer, not the agent's own default's.
+    if (question.routedTo === "main" && question.mainDeadlineAt !== null && this.options.now() < question.mainDeadlineAt) return false
+    if (this.options.routing(question.orchestratorChatId) === "always-owner" || !this.options.autoApplyDefault(question.orchestratorChatId)) return false
+    return canApplyDefaultUnseen(question.questions, question.defaultAnswer, question.riskReasons)
+  }
+
+  /** Engine hook: may the tool go on with the agent's default when its wait ran out (see engines/claude/approvals.ts). */
+  defaultAllowed(input: { toolUseId: string; subChatId?: string }): boolean {
+    return guard(() => {
+      const question = getQuestionByToolUse(input.toolUseId, input.subChatId)
+      return Boolean(question && UNANSWERED_STATES.includes(question.state) && this.defaultStands(question))
+    }, false)
+  }
+
+  /**
+   * A question that sat with the owner longer than ownerDefaultMs and has a safe default of the agent's own is settled with
+   * it, so a task does not park for hours behind a sleeping owner. Real money or deleting, credentials, publishing and a
+   * question the main agent itself put to the owner (ask_owner) are never settled this way.
+   */
+  private applyOwnerWaitDefaults(now: number): void {
+    const wait = this.options.ownerDefaultMs
+    if (!(wait > 0)) return
+    for (const question of listOwnerWaitingQuestions()) {
+      if (question.ownerQuestion || !this.defaultStands(question)) continue
+      const since = Math.max(question.escalatedAt ?? 0, question.createdAt)
+      if (now - since < wait || this.applyingDefault.has(question.id)) continue
+      this.applyingDefault.add(question.id)
+      void this.applyDefault(question, Math.round((now - since) / 60_000)).finally(() => this.applyingDefault.delete(question.id))
+    }
+  }
+
+  /**
+   * An owner question stored under older rules (or by a looser reading) is read again with today's rules: one that is now
+   * an ordinary technical question goes back to the main agent. A question the main agent put to the owner stays theirs.
+   */
+  private reassessOwnerQuestions(now: number): void {
+    for (const question of listOwnerWaitingQuestions()) {
+      if (question.risk !== "high" || question.ownerQuestion) continue
+      if (question.riskReasons.some((reason) => reason === "owner_policy" || reason === "declared")) continue
+      if (this.options.routing(question.orchestratorChatId) === "always-owner") continue
+      if (assessQuestionRisk(question.questions).risk !== "normal") continue
+      if (!rerouteQuestionToMain(question.id, now + this.options.mainDeadlineMs(question.orchestratorChatId))) continue
+      const fresh = getQuestion(question.id)
+      const task = getTask(question.taskId)
+      if (!fresh || !task) continue
+      // i18n-ignore: note for the main agent
+      this.host?.enqueueForMain(question.orchestratorChatId, {
+        kind: "question", decision: false, taskId: task.id, questionId: question.id,
+        text: formatTaskUpdate({ ...task, status: "needs_input", report: null, lastError: null, note: `Question ${question.id} was waiting for the owner under old rules; it reads as an ordinary technical question now, so it is yours again.` }),
+      })
+      this.tellMain(task.id, fresh)
+      this.host?.taskChanged(task.id)
+    }
+  }
+
+  /**
+   * An owner-only question nobody has answered is shown again, with a growing gap (30 min, 1 h, 2 h ... at most a day), so a
+   * question that waits for days is not posted 48 times a day. The state is in kv: a restart does not fire every old question at once.
+   */
+  private remindOwner(now: number): void {
+    const every = this.options.ownerReminderMs
+    if (!(every > 0)) return
+    const waiting = listOwnerWaitingQuestions()
+    for (const question of waiting) {
+      const since = Math.max(question.escalatedAt ?? 0, question.createdAt)
+      let state = readReminder(question.id)
+      if (!state) {
+        // First sight: a young question is reminded one gap after it began; one older than a gap (it predates this state) starts counting now.
+        state = { at: now - since < every ? since : now, count: 0 }
+        writeReminder(question.id, state)
+      }
+      const gap = Math.min(every * 2 ** state.count, Math.max(MAX_OWNER_REMINDER_MS, every))
+      if (now - state.at < gap) continue
+      writeReminder(question.id, { at: now, count: state.count + 1 })
+      const task = getTask(question.taskId)
+      if (!task) continue
+      const text = oneLine(question.ownerQuestion?.question ?? describeQuestions(question.questions), 300)
+      const behind = guard(() => queuedDownstream(task.id, listTasks(task.orchestratorChatId, { limit: -1 })).length, 0)
+      const minutesWaited = String(Math.round((now - since) / 60_000))
+      // A question that holds other tasks says so once, with an answer the owner can give in a word.
+      if (behind > 0) {
+        // i18n-ignore: the suggested default is the agent's own text
+        const suggest = question.defaultAnswer?.trim() ? ` Suggested: ${oneLine(question.defaultAnswer, 160)}` : ""
+        this.host?.postStatus(task.orchestratorChatId, tm("srvMisc.orchestrator.questionOwnerWaitingChain", { title: task.title, minutes: minutesWaited, count: String(behind), question: text, suggest }))
+      } else {
+        this.host?.postStatus(task.orchestratorChatId, tm("srvMisc.orchestrator.questionOwnerWaiting", { title: task.title, minutes: minutesWaited, question: text }))
+      }
+      this.notifyOwner(question)
+    }
   }
 
   pending(filter: { orchestratorChatId?: string; taskId?: string }): TaskQuestion[] {
@@ -397,6 +648,17 @@ export class QuestionBroker {
     return guard(() => getQuestionByToolUse(toolUseId, subChatId), null)
   }
 
+}
+
+function readReminder(questionId: string): { at: number; count: number } | null {
+  try {
+    const stored = kv.getJson<{ at?: number; count?: number }>(reminderKey(questionId))
+    return stored && Number.isFinite(stored.at) ? { at: Number(stored.at), count: Number(stored.count) || 0 } : null
+  } catch { return null }
+}
+
+function writeReminder(questionId: string, state: { at: number; count: number }): void {
+  try { kv.setJson(reminderKey(questionId), state) } catch { /* best effort: the next sweep tries again */ }
 }
 
 /** The lifecycle calls the runner makes never break a task: a question store that fails is logged and skipped. */
@@ -431,6 +693,7 @@ export function normalizeQuestions(raw: unknown): StoredQuestion[] {
 }
 
 export const questionBroker = new QuestionBroker({
+  fastResponder: oneShotFastResponder,
   respondLive: (toolUseId, answer) => respondToolApproval({ toolUseId, ...answer }),
 })
 
@@ -445,6 +708,7 @@ export function installQuestionHooks(broker: QuestionBroker): void {
         source: question.source, questions, declared: question.declared,
       }) !== null
     },
+    defaultAllowed: (question) => broker.defaultAllowed(question),
     closed: (question) => broker.closed(question),
   })
 }

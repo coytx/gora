@@ -122,3 +122,39 @@ describe("runScreenshotTool", () => {
     expect(createScreenshotName(undefined, new Date("2026-11-17T12:30:05Z"))).toBe("screenshot-20261117-123005")
   })
 })
+
+describe("deadlines: the tool never hangs", () => {
+  const never = () => new Promise<string[]>(() => undefined)
+
+  it("refuses a host whose name lookup does not answer in time", async () => {
+    const started = Date.now()
+    expect(await isAllowedHost("stuck.test", never, 20)).toBe(false)
+    expect(Date.now() - started).toBeLessThan(1000)
+  })
+
+  it("answers a stuck name lookup of the url with the not-reachable error, without taking a picture", async () => {
+    const out = await runScreenshotTool({ url: "http://stuck.test/" }, { chatId: "c1" }, { files, capture, resolver: never, hostTimeoutMs: 20 })
+    expect(out).toMatchObject({ ok: false })
+    expect(String(out.error)).toMatch(/not reachable/)
+    expect(capture).not.toHaveBeenCalled()
+  })
+
+  it("ends the whole call at its deadline and tells the browser to stop", async () => {
+    let signal: AbortSignal | undefined
+    capture.mockImplementation((request) => { signal = request.signal; return new Promise<Buffer>(() => undefined) })
+    const started = Date.now()
+    const out = await runScreenshotTool({ html: "<p>x</p>" }, { chatId: "c1" }, { files, capture, resolver, callTimeoutMs: 40 })
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(out).toMatchObject({ ok: false })
+    expect(String(out.error)).toMatch(/timed out/)
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it("does not abort a call that finishes in time", async () => {
+    let signal: AbortSignal | undefined
+    capture.mockImplementation(async (request) => { signal = request.signal; return PNG })
+    const out = await runScreenshotTool({ html: "<p>x</p>" }, { chatId: "c1" }, { files, capture, resolver, callTimeoutMs: 5000 })
+    expect(out).toMatchObject({ ok: true })
+    expect(signal?.aborted).toBe(false)
+  })
+})

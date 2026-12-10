@@ -548,6 +548,11 @@ export const shell: Messages<typeof source> = {
       all: "All projects",
     },
     noProject: "No project",
+    subagent: {
+      failed: "Ended with an error",
+      lane: "Sub-agents",
+      summary: "Sub-agents · {count}",
+    },
     lane: {
       working: "In progress {n}",
       waiting: "Waiting {n}",

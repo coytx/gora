@@ -6,9 +6,9 @@
  * resolves strictly against the catalog, and says in notes what it changed.
  */
 import { isPolicyActive, type EffectiveRoutingPolicy } from "../../../shared/subagent-routing"
-import type { ProfileOverrides, RoutingRequirement } from "../../../shared/model-profiles"
+import { resolveProfile, type ProfileOverrides, type RoutingRequirement } from "../../../shared/model-profiles"
 import type { SubagentCatalog } from "../../../shared/subagent-selection"
-import { applyEffortCeiling, selectSubagent, type RoutingDefault } from "../subagents/routing-policy"
+import { applyEffortCeiling, explicitOnlyRefusal, selectSubagent, type RoutingDefault } from "../subagents/routing-policy"
 import { fallbackNote, isUsableEntry } from "../subagents/routing"
 import { childrenOnSlot } from "../subagents/child-slots"
 import { getEffectiveRoutingPolicy, readProfileOverrides } from "../subagents/routing-store"
@@ -30,6 +30,8 @@ export interface GateInput {
   defaults?: readonly RoutingDefault[]
   catalog: SubagentCatalog
   origin?: "ai" | "owner"
+  /** The owner explicitly asked for the named engine (lets an explicit-only, slow/unreliable one through). */
+  ownerRequested?: boolean
   /** A resumed turn: the current engine is also replaced when it cannot take work now (usage limit), not only when the policy forbids it. */
   moveWhenLimited?: boolean
   /** `current` is the owner's own choice (a chat's engine): the policy never moves it, only a limit does; alternatives still follow the policy. */
@@ -46,6 +48,19 @@ const busyLocal = (provider: string): boolean => {
   try { return childrenOnSlot(slotKeyOf(provider)) > 0 } catch { return false }
 }
 
+/**
+ * Why an AI may not name this engine, or null: it is marked slow/unreliable (explicit only) and the owner did not ask for it.
+ * Checked for every named engine, whether or not the owner's routing policy is active.
+ */
+export function explicitOnlyProblem(catalog: SubagentCatalog | null | undefined, provider: string, model: string | null): string | null {
+  const entry = catalog?.providers.find((item) => item.id === provider)
+  const checked = model ?? entry?.defaultModelId ?? entry?.ownDefaultModelId ?? null
+  let overrides: ProfileOverrides | null = null
+  try { overrides = readProfileOverrides() } catch { /* no stored overrides readable: built-in profile only */ }
+  const profile = resolveProfile(provider, checked, { toolCalls: entry?.models.find((item) => item.id === checked)?.toolCalls, kind: entry?.kind }, overrides)
+  return explicitOnlyRefusal(provider, checked, profile)
+}
+
 /** Whether anything in the policy, the kind or the requirements asks for the gate (an empty policy changes nothing). */
 export function gateWanted(input: { policy: EffectiveRoutingPolicy | null; taskKind?: string | null; requires?: readonly RoutingRequirement[] }): boolean {
   return isPolicyActive(input.policy) || !!input.taskKind || !!input.requires?.length
@@ -55,7 +70,7 @@ export function gateTaskEngine(input: GateInput): GateResult {
   const policy = input.policy === undefined ? getEffectiveRoutingPolicy(input.projectId) : input.policy
   const overrides = input.overrides === undefined ? readProfileOverrides() : input.overrides
   const origin = input.origin ?? "ai"
-  const base = { taskKind: input.taskKind, requires: input.requires, catalog: input.catalog, policy, overrides, includeApiAgents: false, busy: busyLocal, origin } as const
+  const base = { taskKind: input.taskKind, requires: input.requires, catalog: input.catalog, policy, overrides, includeApiAgents: false, busy: busyLocal, origin, ownerRequested: input.ownerRequested } as const
   const notes: string[] = []
   const keepEffort = (effort: string | null | undefined) => {
     if (origin === "owner") return effort ?? null

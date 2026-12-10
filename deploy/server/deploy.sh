@@ -77,12 +77,12 @@ trpc(){ # $1 = query|mutation, $2 = procedure, $3 = JSON input object (optional)
       -d "{\"json\":${input:-null}}" "$DRAIN_URL/$proc"
   fi
 }
-# Print "idle=<0|1> runs=<n> saving=<n> parked=<n> questions=<n>" from a drain status response on stdin.
+# Print "idle=<0|1> runs=<n> helpers=<n> saving=<n> parked=<n> questions=<n>" from a drain status response on stdin.
 drain_summary(){
   python3 -c 'import sys,json
 d=json.load(sys.stdin)["result"]["data"]["json"]
 d=d.get("status",d)
-print("idle=%d runs=%d saving=%d parked=%d questions=%d"%(d["idle"],len(d["activeRuns"]),sum(1 for t in d["tasks"] if t["state"]=="saving"),len(d["parked"]),d["openQuestions"]))'
+print("idle=%d runs=%d helpers=%d saving=%d parked=%d questions=%d"%(d["idle"],len(d["activeRuns"]),len(d.get("childRuns",[])),sum(1 for t in d["tasks"] if t["state"]=="saving"),len(d["parked"]),d["openQuestions"]))'
 }
 drain_enter(){
   [ "${GORA_NO_DRAIN:-0}" = 1 ] && { log "drain mode skipped (GORA_NO_DRAIN=1)"; return 0; }
@@ -141,9 +141,9 @@ drain_gate(){
 const D=require("better-sqlite3");
 const db=new D(process.env.GORA_PROFILE+"/data/agents.db",{readonly:true});
 const WEDGED=new Set("${WEDGED}".split(",").filter(Boolean));
-const act=db.prepare("SELECT id,status FROM runs WHERE status IN ('accepted','running','queued','starting','pending')").all();
+const act=db.prepare("SELECT id,status,target,parent_run_id FROM runs WHERE status IN ('accepted','running','queued','starting','pending')").all();
 const others=act.filter(r=>!WEDGED.has(r.id));
-console.log("active="+act.length+" other="+others.length+(others.length?" others:"+others.map(r=>r.id.slice(0,8)+"/"+r.status).join(","):""));
+console.log("active="+act.length+" other="+others.length+(others.length?" others:"+others.map(r=>r.id.slice(0,8)+"/"+r.status+((r.target==="subagent"||r.parent_run_id)?"/helper":"")).join(","):""));
 process.exit(others.length===0?0:7);
 JS
 )

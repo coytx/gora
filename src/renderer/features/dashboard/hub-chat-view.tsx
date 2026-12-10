@@ -26,10 +26,12 @@ import { readHubOpenMemory, rememberHubOpenMemory } from "./hub-open-memory"
 import { readHubSelection, rememberHubSelection } from "./hub-selection-storage"
 import { resolveHubOpenSubChatId } from "./hub-chat-selection"
 import { ClearChatMenu } from "../agents/ui/clear-chat-menu"
+import { HubSubagentsButton } from "./hub-subagents-button"
+import { isSubagentItem } from "../background-tasks/subagent-list"
 import { TelegramMirrorToggle } from "../agents/ui/telegram-mirror-toggle"
 import { HubModeEditor } from "./hub-mode-editor"
 import { HubModeSwitcher } from "./hub-mode-switcher"
-import { HubGolem } from "./hub-golem"
+import { HubSnake } from "./hub-snake"
 import { hubModeItems, resolveHubModeSelection } from "./hub-mode-selection"
 import { usePhoneShell } from "../mobile-shell/viewport"
 import { PhoneHubTitle } from "../mobile-shell/phone/areas/chat/hub-title"
@@ -285,7 +287,7 @@ function ProfileHubChatView({ scope, rememberedChatId }: { scope: string; rememb
               modes={modes}
               activeModeId={shownModeId ?? activeModeId}
               loading={modesQuery.isLoading}
-              mark={<HubGolem chatId={chatId} />}
+              mark={<HubSnake chatId={chatId} />}
               onSelect={chooseMode}
               onCreate={() => {
                 setEditingMode(null)
@@ -303,6 +305,7 @@ function ProfileHubChatView({ scope, rememberedChatId }: { scope: string; rememb
           </div>
           </div>
           <div data-no-drag="" data-hub-chat-actions="" className="flex items-center justify-end gap-0.5 pl-2 pr-2">
+            <HubSubagentsButton chatId={chatId} />
             <TelegramMirrorToggle chatId={chatId} />
             <ClearChatMenu subChatId={activeHubSubChatId} />
           </div>
@@ -359,16 +362,18 @@ function HubBackgroundTasksLink({ chatId }: { chatId: string }) {
     return () => clearTimeout(timer)
   }, [visible, fold, closeDock])
   const hotkeys = useDockHotkeys()
-  if (running.length === 0 && !open) return null
+  // Sub-agents have their own button next to it: this one counts project tasks and shells only
+  const own = running.filter((item) => !isSubagentItem(item)).length
+  if (own === 0 && !open) return null
   return (
     <IconAction
       label={t("hub.chat.backgroundTasks")}
       shortcut={hotkeys.tabs.tasks || undefined}
-      badge={running.length}
+      badge={own}
       pressed={open}
       onClick={() => togglePanel("tasks")}
     >
-      {running.length > 0 ? <BackgroundTasksRunning /> : <BackgroundTasks />}
+      {own > 0 ? <BackgroundTasksRunning /> : <BackgroundTasks />}
     </IconAction>
   )
 }

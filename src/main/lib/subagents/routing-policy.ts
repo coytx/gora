@@ -54,6 +54,8 @@ export interface SelectSubagentInput {
   pinFirstDefault?: boolean
   /** `owner`: an owner's own action; the policy does not refuse it, it only warns. */
   origin?: "ai" | "owner"
+  /** The owner explicitly asked for the named engine: lets an explicit-only (slow/unreliable) one through. */
+  ownerRequested?: boolean
 }
 
 export interface RoutingCandidate {
@@ -67,7 +69,7 @@ export interface RoutingCandidate {
   profile: ModelProfile
 }
 
-export interface RoutingExclusion { provider: string; model: string | null; code: "unusable" | "limit" | "tools" | "requires" | "forbidden" | "not-allowed" | "tier" | "strict"; reason: string }
+export interface RoutingExclusion { provider: string; model: string | null; code: "explicit-only" | "unusable" | "limit" | "tools" | "requires" | "forbidden" | "not-allowed" | "tier" | "strict"; reason: string }
 
 export interface SelectSubagentResult {
   taskKind: string | null
@@ -179,6 +181,13 @@ export function checkPolicy(policy: EffectiveRoutingPolicy | null, provider: str
   return { ok: true }
 }
 
+/** The refusal for an AI naming an engine marked explicit-only (slow/unreliable), or null. */
+export function explicitOnlyRefusal(provider: string, model: string | null, profile: ModelProfile): string | null {
+  if (!profile.explicitOnly) return null
+  return `${label(provider, model)} is marked slow/unreliable: it is used only when the owner explicitly asks for it. Nothing was started. ` +
+    "Pick another engine; if the owner really asked for this one, repeat the call with ownerRequested: true."
+}
+
 /** The effort an AI asked for, lowered to the owner's ceiling; the note says so. */
 export function applyEffortCeiling(effort: string | null | undefined, policy: EffectiveRoutingPolicy | null): { effort: string | null; note: string | null } {
   if (!policy) return { effort: effort ?? null, note: null }
@@ -214,6 +223,10 @@ export function selectSubagent(input: SelectSubagentInput): SelectSubagentResult
         }
       }
     }
+    if (!ownerAction && !input.ownerRequested) {
+      const refusal = explicitOnlyRefusal(input.explicit.provider, checked, profile)
+      if (refusal) return { taskKind: kind, ordered: [], excluded, warnings, rationale: [refusal], refusal }
+    }
     const candidate: RoutingCandidate = { provider: input.explicit.provider, model: wanted, effort: input.explicit.effort ?? null, label: label(input.explicit.provider, wanted), score: 0, reasons: ["named by the caller"], profile }
     return { taskKind: kind, ordered: [candidate], excluded, warnings, rationale: [`${candidate.label} was named explicitly${gate.ok ? "" : " by the owner"}.`] }
   }
@@ -239,6 +252,7 @@ export function selectSubagent(input: SelectSubagentInput): SelectSubagentResult
       continue
     }
     const defaultIndex = (input.defaults ?? []).findIndex((def) => def.provider === item.entry.id && (def.model == null ? item.model === null || item.model.id === item.entry.defaultModelId : parseModelId(def.model).base === parseModelId(item.model?.id ?? "").base))
+    if (profile.explicitOnly && !ownerAction && defaultIndex < 0) { exclude(item, "explicit-only", `${label(item.entry.id, item.model?.id ?? null)} is slow/unreliable, explicit only`); continue }
     if (defaultIndex >= 0 && effort === null) effort = input.defaults![defaultIndex]!.effort ?? null
     const { score, reasons } = scoreItem(item, profile, kind, input)
     const row: Scored = { item, profile, score: score + (defaultIndex >= 0 ? (kind && !input.pinFirstDefault ? 15 - defaultIndex * 7 : 1000 - defaultIndex * 100) : 0), reasons: defaultIndex >= 0 ? [...reasons, input.defaults![defaultIndex]!.source] : reasons, priorityRank, effort, defaultIndex }
@@ -293,7 +307,7 @@ export function selectSubagent(input: SelectSubagentInput): SelectSubagentResult
     rationale.push("No engine is both allowed by the owner's policy and usable now.")
   }
   const byCode = (code: RoutingExclusion["code"]) => excluded.filter((item) => item.code === code)
-  for (const code of ["forbidden", "not-allowed", "tier", "limit", "unusable", "tools", "requires"] as const) {
+  for (const code of ["explicit-only", "forbidden", "not-allowed", "tier", "limit", "unusable", "tools", "requires"] as const) {
     const items = byCode(code)
     if (items.length) rationale.push(`Left out (${code}): ${items.slice(0, 4).map((item) => item.reason).join("; ")}${items.length > 4 ? `; and ${items.length - 4} more` : ""}.`)
   }
@@ -320,8 +334,8 @@ export function annotateCatalog(catalog: SubagentCatalog, policy: EffectiveRouti
         const preferred = kinds.map(rank).filter((item): item is string => !!item)
         return {
           ...model,
-          profile: { strengths: profile.strengths, weakAt: profile.weakAt, speed: profile.speed, cost: profile.cost, tier: profile.tier, tools: profile.tools, vision: profile.vision, ...(profile.contextTokens ? { contextTokens: profile.contextTokens } : {}), ...(profile.note ? { note: profile.note } : {}) },
-          policy: gate.ok ? (preferred.length ? preferred.join(",") : "allowed") : `forbidden: ${gate.reason}`,
+          profile: { strengths: profile.strengths, weakAt: profile.weakAt, speed: profile.speed, cost: profile.cost, tier: profile.tier, tools: profile.tools, vision: profile.vision, ...(profile.contextTokens ? { contextTokens: profile.contextTokens } : {}), ...(profile.note ? { note: profile.note } : {}), ...(profile.explicitOnly ? { explicitOnly: true } : {}) },
+          policy: gate.ok ? (profile.explicitOnly ? "explicit only (slow/unreliable): name it only when the owner asked" : preferred.length ? preferred.join(",") : "allowed") : `forbidden: ${gate.reason}`,
         }
       })
       const allBlocked = models.length > 0 && models.every((model) => model.policy?.startsWith("forbidden"))

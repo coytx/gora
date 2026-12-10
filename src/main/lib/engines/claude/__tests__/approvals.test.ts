@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ASK_USER_CONTINUE_MESSAGE, ASK_USER_STOP_MESSAGE, type AskUserWait } from "../../../runs/ask-user-wait"
-import { clearPendingApprovals, createCanUseTool, EXIT_PLAN_MODE_DENIAL, respondToolApproval } from "../approvals"
+import { clearPendingApprovals, createCanUseTool, EXIT_PLAN_MODE_DENIAL, respondToolApproval, setQuestionHooks, type QuestionHooks } from "../approvals"
 
 function planModeCanUseTool() {
   return createCanUseTool({ mode: "plan", subChatId: "sub", emit: () => undefined, parts: [] })
@@ -120,5 +120,99 @@ describe("plan mode and the Blender MCP", () => {
   it("does not restrict them in agent mode", async () => {
     const canUseTool = createCanUseTool({ mode: "agent", subChatId: "sub", emit: () => undefined, parts: [] })
     expect(await canUseTool("mcp__blender__run_python", { code: "x" }, { toolUseID: "b6" })).toMatchObject({ behavior: "allow" })
+  })
+})
+
+/**
+ * Observed in real use: default_answer was NULL in every stored question (the engine never passed the agent's declared default),
+ * and a task parked 6 h in the tool behind an owner who was asleep.
+ */
+describe("the agent's declared default", () => {
+  const MIN = 60_000
+  const recommended = [{ question: "Patch the last-migration test? Default if no answer: patch it minimally.", header: "Scope", options: [{ label: "Patch it (Recommended)", description: "" }, { label: "Stop", description: "" }], multiSelect: false }]
+  const hooks = (over: Partial<QuestionHooks> = {}) => {
+    const opened: any[] = []
+    const closed: any[] = []
+    setQuestionHooks({ opened: (question) => { opened.push(question); return true }, closed: (question) => { closed.push(question) }, ...over })
+    return { opened, closed }
+  }
+  const ask = (input: Record<string, unknown>, wait: AskUserWait, toolUseID: string) => {
+    const chunks: any[] = []
+    const parts: any[] = [{ type: "tool-AskUserQuestion", toolCallId: toolUseID, input, state: "call" }]
+    const stopTurn = vi.fn()
+    const canUseTool = createCanUseTool({ mode: "agent", subChatId: "sub", emit: (chunk) => { chunks.push(chunk) }, parts, askUserWait: () => wait, stopTurn })
+    return { chunks, stopTurn, result: canUseTool("AskUserQuestion", input, { toolUseID }) }
+  }
+
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers(); setQuestionHooks(null); clearPendingApprovals("test") })
+
+  it("passes the Recommended option and the «Default if no answer» text to the broker as declared.default", async () => {
+    const { opened } = hooks()
+    const first = ask({ questions: recommended }, { mode: "unlimited", timeoutMs: null, onTimeout: "stop" }, "d1")
+    expect(opened[0].declared).toEqual({ default: "Patch it (Recommended)" })
+    const text = ask({ questions: [{ question: "Which port? Default if no answer: 3001", header: "Port" }] }, { mode: "unlimited", timeoutMs: null, onTimeout: "stop" }, "d2")
+    expect(opened[1].declared).toEqual({ default: "3001" })
+    clearPendingApprovals("cleanup")
+    await Promise.all([first.result, text.result])
+  })
+
+  it("an explicit default field wins over what the text says", async () => {
+    const { opened } = hooks()
+    const asked = ask({ questions: recommended, default: "Stop" }, { mode: "unlimited", timeoutMs: null, onTimeout: "stop" }, "d3")
+    expect(opened[0].declared).toEqual({ default: "Stop" })
+    clearPendingApprovals("cleanup")
+    await asked.result
+  })
+
+  it("a question with no default declares none", async () => {
+    const { opened } = hooks()
+    const asked = ask({ questions: [{ question: "Which runner?", header: "Q", options: [] }] }, { mode: "unlimited", timeoutMs: null, onTimeout: "stop" }, "d4")
+    expect(opened[0].declared).toEqual({ default: null })
+    clearPendingApprovals("cleanup")
+    await asked.result
+  })
+
+  it("out of time with a safe default, the tool goes on with it instead of stopping the turn", async () => {
+    const { closed } = hooks({ defaultAllowed: () => true })
+    const { chunks, stopTurn, result } = ask({ questions: recommended }, { mode: "stop-6h", timeoutMs: 6 * 60 * MIN, onTimeout: "stop" }, "d5")
+    await vi.advanceTimersByTimeAsync(31 * MIN)
+    const outcome = await result
+    expect(outcome).toMatchObject({ behavior: "deny" })
+    expect((outcome as { message: string }).message).toMatch(/proceed with your own default: Patch it \(Recommended\)/)
+    expect((outcome as { message: string }).message).toMatch(/Record this assumption/)
+    expect(outcome).not.toHaveProperty("interrupt")
+    expect(stopTurn).not.toHaveBeenCalled()
+    expect(chunks.some((chunk) => chunk.type === "ask-user-question-timeout")).toBe(false)
+    expect(closed).toEqual([expect.objectContaining({ toolUseId: "d5", outcome: "expired-continue" })])
+  })
+
+  it("out of time and the broker says the default must not be applied (a hard rule, the owner's policy), the turn stops as before", async () => {
+    hooks({ defaultAllowed: () => false })
+    const { stopTurn, result } = ask({ questions: recommended }, { mode: "stop-6h", timeoutMs: 6 * 60 * MIN, onTimeout: "stop" }, "d6")
+    await vi.advanceTimersByTimeAsync(31 * MIN)
+    expect(await result).toEqual({ behavior: "deny", message: ASK_USER_STOP_MESSAGE, interrupt: true })
+    expect(stopTurn).toHaveBeenCalledTimes(1)
+  })
+
+  it("a question the broker took holds the tool 30 minutes at most, not the six hours of the setting", async () => {
+    const { closed } = hooks()
+    const { stopTurn, result } = ask({ questions: [{ question: "Which runner?", header: "Q", options: [] }] }, { mode: "stop-6h", timeoutMs: 6 * 60 * MIN, onTimeout: "stop" }, "d7")
+    await vi.advanceTimersByTimeAsync(29 * MIN)
+    expect(closed).toEqual([])
+    await vi.advanceTimersByTimeAsync(2 * MIN)
+    expect(await result).toEqual({ behavior: "deny", message: ASK_USER_STOP_MESSAGE, interrupt: true })
+    expect(stopTurn).toHaveBeenCalledTimes(1)
+    expect(closed).toEqual([expect.objectContaining({ toolUseId: "d7", outcome: "expired-stop" })])
+  })
+
+  it("without a broker the default is still read against the hard rules: a risky one is never applied", async () => {
+    setQuestionHooks(null)
+    const risky = ask({ questions: [{ question: "Reset the table? Default if no answer: overwrite the existing data", header: "Q", options: [] }] }, { mode: "stop-6h", timeoutMs: 60 * MIN, onTimeout: "stop" }, "d8")
+    await vi.advanceTimersByTimeAsync(61 * MIN)
+    expect(await risky.result).toEqual({ behavior: "deny", message: ASK_USER_STOP_MESSAGE, interrupt: true })
+    const safe = ask({ questions: [{ question: "Keep the old file? Default if no answer: keep it", header: "Q", options: [] }] }, { mode: "stop-6h", timeoutMs: 60 * MIN, onTimeout: "stop" }, "d9")
+    await vi.advanceTimersByTimeAsync(61 * MIN)
+    expect(await safe.result).toMatchObject({ behavior: "deny", message: expect.stringContaining("proceed with your own default: keep it") })
   })
 })

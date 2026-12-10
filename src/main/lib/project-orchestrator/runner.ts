@@ -10,10 +10,13 @@ import { cleanupAfterTask } from "../server-resources/task-cleanup"
 import { stopAgentProcessesOfChat } from "../agent-processes/service"
 import { chats, getDatabase, getSqlite, projects, subChats } from "../db"
 import { isDemoMode } from "../demo"
-import { getRunRegistry, SubChatBusyError, type RunAttachment, type StartRunResult } from "../runs/registry"
+import { getRunRegistry, SubChatBusyError, type RunAttachment, type RunRegistry, type StartRunResult } from "../runs/registry"
 import { hasCancelIntent, isTerminationMessage, markCancelIntent } from "../runs/cancel-intent"
 import { updateNeedsDecision } from "./update-policy"
 import { postOrchestratorStatus } from "./status-note"
+import { toolGraceMs } from "./tool-grace"
+import { watchIdleTasks, type IdleTask } from "./idle-watchdog"
+import { waitForTurnEnd, TURN_WAIT_MAX_MS, TURN_WAIT_POLL_MS } from "./turn-queue"
 import { tm } from "../i18n"
 import {
   buildFallbackReport,
@@ -29,7 +32,9 @@ import {
 import { getTaskChangedFiles, headCommit, isInsideGitRepo, snapshotTaskBaseline, type TaskBaseline } from "./git"
 import {
   getOrchestratorSubChat,
+  isProjectChat,
   getTask,
+  getTaskByChat,
   listTasksWithStatus,
   listTasks,
   touchTaskActivity,
@@ -67,6 +72,9 @@ import {
 } from "./attention-marks"
 import {
   evaluateWake,
+  isOwnerReviewWait,
+  MAX_CONDITION_WAKES,
+  waitingFromBackgroundExit,
   NO_REPORT_NUDGE,
   trailingScheduleWakeup,
   waitingFromReport,
@@ -75,6 +83,7 @@ import {
   type WakeProbe,
 } from "./waiting"
 import { taskActionPolicy } from "./task-policy"
+import { BUDGET_NUDGE_MESSAGE, budgetNudgeDue } from "./time-budget"
 import {
   checkTaskModel,
   defaultCatalogLoader,
@@ -101,6 +110,7 @@ import { getEffectiveRoutingPolicy } from "../subagents/routing-store"
 import { childrenOnSlot } from "../subagents/child-slots"
 import { MAX_CHILDREN_GLOBAL } from "../subagents/limits"
 import { describeDependencyMerge, mergeDependencyWork, type DependencyWork } from "./git"
+import { hasAnyLiveClaudeTail, onBackgroundFollowUpStarted, stopClaudeTailsOf, takeBackgroundExit, type BackgroundFollowUpStart } from "../engines/claude/background-tail"
 import { questionBroker, type BrokerHost, type QuestionBroker } from "./question-broker"
 import {
   addPendingMessage, chatsWithUndeliveredInbox, discardUndeliveredInbox, enqueueInbox, getQuestion, listPendingMessages, listUndeliveredInbox,
@@ -111,13 +121,14 @@ import {
   beginDrain, clearAutoResume, DRAIN_MESSAGE, DRAIN_ORCHESTRATOR_WAIT_MS, DRAIN_RESUME_NOTE, DRAIN_TOOL_WAIT_MS, drainState, endDrainState, isDraining,
   DRAIN_FOLLOWUP_NOTE, DRAIN_ORCHESTRATOR_CUT_NOTE, markOrchestratorCut, setAutoResume, takeAutoResume, takeOrchestratorCut,
   UNCERTAIN_RESUME_NOTE, type DrainState,
+  addDrainStoppedChatChild, addDrainStoppedChild, clearDrainStoppedChildren, takeDrainStoppedChatChildren, DRAIN_CHILD_REASON, drainChildrenNote, isChildRun, takeDrainStoppedChildren,
 } from "./drain"
 import { listAgentProcesses } from "../agent-processes/service"
 
 const STALL_AFTER_MS = 10 * 60_000
 const STALL_CHECK_INTERVAL_MS = 60_000
 /** A tool call that is still running is a reason not to flag a task as stalled, up to this long. */
-const LIVE_TOOL_CALL_GRACE_MS = 45 * 60_000
+const LIVE_TOOL_CALL_GRACE_MS = 45 * 60_000 // the longest; a tool with its own short timeout has less (tool-grace.ts)
 /** A reading that says a provider's window is used up, with no run failed on it, is asked again this often. */
 const ADVISORY_REPROBE_MS = 5 * 60_000
 const ACTIVITY_WRITE_INTERVAL_MS = 30_000
@@ -397,7 +408,11 @@ export interface ProjectTaskRunnerDependencies {
   /** The process groups agents have running (default: the janitor's scan); a task whose process tree is busy is not silent. */
   processGroups?: () => ReadonlyArray<{ chatId: string | null; kind: string; startedAt: number }>
   /** Runs of any kind that are active now (default: the runs table); the drain is done when there are none. */
-  activeRuns?: () => Array<{ id: string; status: string; target: string }>
+  activeRuns?: () => Array<{ id: string; status: string; target: string; parentRunId?: string | null; chatId?: string | null }>
+  /** The run registry the drain stops helpers through (default: the shared one). */
+  runRegistry?: () => Pick<RunRegistry, "listActive" | "cancel" | "oldestLiveToolCallAgeForRuns" | "getInput">
+  /** How a message waits for a turn of the task chat that is already running (tests shorten it). */
+  turnWait?: { pollMs?: number; maxMs?: number }
 }
 
 /** Where a queued task stands: what it waits for, and its place in line. */
@@ -509,8 +524,11 @@ function unreportedNote(reason: UnreportedReason): string {
   }
 }
 
+const IDLE_STATE_KEY = "idle_watchdog_state"
 /** How many times a task interrupted by a restart is put back in the queue by Gora itself. */
-const MAX_RESTART_RESUMES = 1
+const MAX_RESTART_RESUMES = 2
+/** The resumes count only inside this window: two cuts in half an hour is a crash loop, one a day apart is not. */
+const RESTART_RESUME_WINDOW_MS = 30 * 60_000
 const wakeOnDoneKey = (taskId: string) => `task_wake_on_done:${taskId}`
 /** The main chat asked for a turn when this task finishes, even if it finishes cleanly. */
 export function wakeOnDoneRequested(taskId: string): boolean {
@@ -522,10 +540,15 @@ export function requestWakeOnDone(taskId: string): void {
 
 const restartResumeKey = (taskId: string) => `task_restart_resumes:${taskId}`
 function restartResumes(taskId: string): number {
-  try { return Number(kv.get(restartResumeKey(taskId))) || 0 } catch { return 0 }
+  try {
+    const [count, at] = (kv.get(restartResumeKey(taskId)) ?? "").split("@").map(Number)
+    if (!count) return 0
+    // An old value without a time (written before the window existed) counts as now.
+    return at && Date.now() - at > RESTART_RESUME_WINDOW_MS ? 0 : count
+  } catch { return 0 }
 }
 function countRestartResume(taskId: string): void {
-  try { kv.set(restartResumeKey(taskId), String(restartResumes(taskId) + 1)) } catch { /* the cap is best effort */ }
+  try { kv.set(restartResumeKey(taskId), `${restartResumes(taskId) + 1}@${Date.now()}`) } catch { /* the cap is best effort */ }
 }
 
 function resetRestartResumes(taskId: string): void {
@@ -549,6 +572,12 @@ export class ProjectTaskRunner {
   readonly broker: QuestionBroker
   /** Supervisor findings already told to a main chat: key → when (a finding that is still true is told again only after a long time). */
   private readonly supervisorNotified = new Map<string, number>()
+  /** The idle watchdog: nudges sent to a task since it last made progress, and findings already told (key -> when). */
+  private readonly idleNudges = new Map<string, { count: number; at: number }>()
+  private readonly idleTold = new Map<string, number>()
+  private readonly idleToldCount = new Map<string, number>()
+  private idleStateLoaded = false
+  private readonly turnWait: { pollMs: number; maxMs: number }
   private readonly probeLimit: (provider: string) => Promise<void>
   /** Providers whose limit reads as used up (only a reading): when it was last asked again. */
   private readonly advisoryProbedAt = new Map<string, number>()
@@ -564,6 +593,9 @@ export class ProjectTaskRunner {
   private readonly drainTold = new Set<string>()
   private readonly drained = new Set<string>()
   private drainTimer: NodeJS.Timeout | null = null
+  /** Helper runs (subagents, workflow agents, API-agent children) the drain stopped with their task. */
+  private readonly drainChildStopped = new Set<string>()
+  private readonly runRegistryOf: NonNullable<ProjectTaskRunnerDependencies["runRegistry"]>
 
   constructor(dependencies: ProjectTaskRunnerDependencies = {}) {
     this.startTurn = dependencies.startTurn ?? startEngineTurn
@@ -578,6 +610,8 @@ export class ProjectTaskRunner {
     this.broker = dependencies.broker ?? questionBroker
     this.processGroups = dependencies.processGroups ?? (() => listAgentProcesses())
     this.activeRunsOf = dependencies.activeRuns ?? defaultActiveRuns
+    this.runRegistryOf = dependencies.runRegistry ?? getRunRegistry
+    this.turnWait = { pollMs: dependencies.turnWait?.pollMs ?? TURN_WAIT_POLL_MS, maxMs: dependencies.turnWait?.maxMs ?? TURN_WAIT_MAX_MS }
     // An injected broker (tests) serves this runner; the shared one is bound to the shared runner below.
     if (dependencies.broker) this.broker.bind(this.brokerHost())
     this.probeLimit = dependencies.probeLimit ?? (async (provider) => {
@@ -598,6 +632,11 @@ export class ProjectTaskRunner {
         if (task) this.emitTasksChanged(task)
       },
       postStatus: (orchestratorChatId, text) => { postOrchestratorStatus(orchestratorChatId, text) },
+      mainBusy: (orchestratorChatId) => {
+        const state = this.orchestratorState(orchestratorChatId)
+        const subChat = getOrchestratorSubChat(orchestratorChatId)
+        return state.running || state.coalesceTimer !== null || Boolean(subChat && getRunRegistry().isActive(subChat.id))
+      },
     }
   }
 
@@ -759,10 +798,31 @@ export class ProjectTaskRunner {
   private readonly doneFollowUps = new Set<string>()
   private readonly keptForChildren = new Map<string, { runIds: readonly string[]; since: number; lastActivity: number; stalled: boolean }>()
   private started = false
+  private stopFollowUpWatch: (() => void) | null = null
+
+  /**
+   * A follow-up turn Gora starts for a task's background work is not a runner turn, so nothing marked the task running while it
+   * works: a task parked `needs_input` on its wait showed as waiting for the owner. It is running for the duration of that turn
+   * and goes back to its wait when the turn ends without a report (a report sets the status itself, see onReportSubmitted).
+   */
+  private trackBackgroundFollowUp(event: BackgroundFollowUpStart): void {
+    const task = getTaskByChat(event.chatId)
+    if (!task || task.status !== "needs_input" || this.running.has(task.id) || this.waking.has(task.id)) return
+    // A question that is really open keeps the task waiting on its answer.
+    if (this.broker.pending({ taskId: task.id }).length > 0) return
+    this.emitTasksChanged(updateTask(task.id, { status: "running", lastError: null, finishedAt: null, lastActivityAt: new Date() }))
+    void getRunRegistry().whenFinished(event.runId).catch(() => null).then(() => {
+      const current = getTask(task.id)
+      if (!current || current.status !== "running" || this.running.has(task.id)) return
+      if (getRunRegistry().activeForSubChat(event.subChatId)) return
+      this.emitTasksChanged(updateTask(task.id, { status: "needs_input", finishedAt: null, lastActivityAt: new Date() }))
+    }).catch((error) => console.warn("[project-orchestrator] follow-up status not restored:", error))
+  }
 
   start(): void {
     if (this.started) return
     this.started = true
+    this.stopFollowUpWatch = onBackgroundFollowUpStarted((event) => this.trackBackgroundFollowUp(event))
     // Demo mode: nothing resumes or runs on its own. No recovery (seeded
     // running / stalled / queued tasks stay exactly as they are), no stall watcher.
     if (isDemoMode()) {
@@ -802,6 +862,8 @@ export class ProjectTaskRunner {
   }
 
   stop(): void {
+    this.stopFollowUpWatch?.()
+    this.stopFollowUpWatch = null
     if (this.drainTimer) clearInterval(this.drainTimer)
     this.drainTimer = null
     if (this.stallTimer) clearInterval(this.stallTimer)
@@ -840,6 +902,8 @@ export class ProjectTaskRunner {
   private recover(): void {
     // Turns do not survive a restart: interrupted tasks resume from history.
     for (const task of listTasksWithStatus(["running", "stalled"])) {
+      // «running» only for a background follow-up turn of a parked task: it goes back to its wait, it is not an interrupted run.
+      if (getTaskWaiting(task.id)) { updateTask(task.id, { status: "needs_input" }); continue }
       updateTask(task.id, { status: "queued" })
       // The panel says why it went back to the queue: «прервано перезапуском сервера».
       markTaskCancelActor(task.id, "restart")
@@ -867,14 +931,14 @@ export class ProjectTaskRunner {
         continue
       }
       if (uncertain && readOnly && restartResumes(taskId) < MAX_RESTART_RESUMES) {
-        // Continued once, with a note to check what the cut-off call left behind before repeating anything.
+        // Continued (at most twice in a window), with a note to check what the cut-off call left behind before repeating anything.
         countRestartResume(taskId)
         setAutoResume(taskId, UNCERTAIN_RESUME_NOTE)
         const queued = updateTask(taskId, { status: "queued", lastError: null })
         this.emitTasksChanged(queued)
         this.notifyOrchestrator(task.orchestratorChatId, formatTaskUpdate({
           ...queued,
-          note: "The server restarted in the middle of a tool call of this task. Gora put it back in the queue once; it checks what the call left behind and continues. Nothing is needed from you unless it asks. Tell the user in one line.",
+          note: "The server restarted in the middle of a tool call of this task. Gora put it back in the queue (at most twice within half an hour); it checks what the call left behind and continues. Nothing is needed from you unless it asks. Tell the user in one line.",
         }), { taskId: task.id })
         continue
       }
@@ -885,11 +949,11 @@ export class ProjectTaskRunner {
         })
         continue
       }
-      // A task that was already resumed once and was interrupted again may be what takes the server down:
+      // A task that was already resumed twice within half an hour and was interrupted again may be what takes the server down:
       // it stays parked for the orchestrator or the owner to decide.
       if (restartResumes(taskId) >= MAX_RESTART_RESUMES) {
         this.notifyOrchestratorForTask(task, {
-          note: "The server restarted again while this task was running, after Gora had already continued it once, so Gora did not continue it by itself. " +
+          note: "The server restarted again while this task was running, after Gora had already continued it twice within half an hour, so Gora did not continue it by itself. " +
             "Check the task (action=get, its worktree), then continue it with action=send, or tell the user what needs their decision.",
         })
         continue
@@ -1319,6 +1383,14 @@ export class ProjectTaskRunner {
       (last?.role === "user"
         ? userText(last)
         : "Continue working on this task from where you stopped (the previous run was interrupted). When finished, call task_report.")
+    // Helpers the drain stopped with this task: its first real turn after the update is told so, once.
+    let stoppedKept: ReturnType<typeof takeDrainStoppedChildren> = []
+    let turnStarted = false
+    if (!isDraining()) {
+      const stopped = takeDrainStoppedChildren(task.id)
+      stoppedKept = stopped
+      if (stopped.length) prompt = `${prompt}\n\n${drainChildrenNote(stopped)}`
+    }
     // Messages sent to this task that the interrupted turn never received (a restart), or while it waited in the queue: they come with this turn.
     if (message === null) {
       try {
@@ -1346,13 +1418,37 @@ export class ProjectTaskRunner {
 
     let outcome: { failed: boolean; errorText: string | null } = { failed: true, errorText: null }
     try {
+      // Another turn of this chat is running (the owner typed in it, a run started outside the runner): this one queues
+      // behind it and starts when it ends. It is never a failure (that was a false «failed» update and a wasted turn).
       if (await this.isStreaming(subChat.id)) {
-        throw new Error("This task chat is already running a turn")
+        // The message is stored before the wait (a restart in the middle must not lose it); Gora's own nudges and wakes are not:
+        // delivered an hour late they are stale, and the next sweep sends a fresh one if it is still needed.
+        let storedId: string | null = null
+        if (message !== null && origin?.from !== GORA_ORIGIN.from) {
+          try { storedId = addPendingMessage({ taskId: task.id, delivery: "after_turn", text: message, origin: origin ?? null }) } catch { /* best effort */ }
+        }
+        const waited = await waitForTurnEnd({
+          isStreaming: () => this.isStreaming(subChat.id), cancelled: () => run.cancelled,
+          tick: () => { run.lastActivity = Date.now() }, pollMs: this.turnWait.pollMs, maxMs: this.turnWait.maxMs,
+        })
+        if (waited === "timeout") {
+          // Hours of one turn: the message is kept for the task's next turn, and the main agent decides.
+          const parked = updateTask(task.id, { status: "needs_input", lastError: null, finishedAt: null, lastActivityAt: new Date() })
+          this.emitTasksChanged(parked)
+          this.notifyOrchestratorForTask(parked, {
+            note: "Another turn of this task chat has been running for over half an hour, so the message for the task was kept and the task was parked. Look at the task (action=get); stop the running turn or continue it with action=send.",
+          })
+          return
+        }
+        // The turn ended and this one starts with the message itself: the stored copy must not arrive a second time.
+        if (storedId && waited === "free") { try { removePendingMessages([storedId]) } catch { /* best effort */ } }
       }
       // Never start a turn on a model the provider no longer offers (it would
       // fail, or hang as "active" until the stall watchdog).
       // The owner's routing policy for turns nobody typed (a recovery, the main agent's message): an engine that is forbidden now or
       // stopped on its limit is replaced inside the rules, or the turn fails with the reason. A line the owner typed keeps its engine.
+      // An exit recorded by a turn this runner did not judge (a foreign run) must not turn this turn's «no report» into a wait.
+      takeBackgroundExit(subChat.id)
       await this.applyRoutingOnResume(task, message !== null && !origin)
       await this.ensureTaskModel(task.id)
       const notice = this.pendingModelNotices.get(task.id) ?? null
@@ -1392,13 +1488,26 @@ export class ProjectTaskRunner {
         sessionId: subChat.sessionId,
         onChunk: (chunk) => this.onTaskChunk(run, chunk),
       })
+      turnStarted = true
       if (run.cancelled || run.redirect.length) stopRun(run)
       outcome = await run.handle.done
     } catch (error) {
       outcome = { failed: true, errorText: error instanceof Error ? error.message : String(error) }
+      // The turn never began: the helpers' note was not delivered, keep it for the next start.
+      if (!turnStarted) for (const child of stoppedKept) addDrainStoppedChild(task.id, child)
     } finally {
       this.markHeadless(task.taskChatId, subChat.id, false)
       this.running.delete(task.id)
+      // A finished or failed task gets its one budget nudge again if it is ever retried.
+      try {
+        const ended = getTask(task.id)
+        if (ended && (ended.status === "done" || ended.status === "failed" || ended.status === "cancelled")) {
+          this.budgetNudged.delete(task.id)
+          kv.remove(`task_budget_nudge:${task.id}`)
+          // A finished task has no pending work to resume: a stale «helpers were stopped» note must not reach a later turn.
+          clearDrainStoppedChildren(task.id)
+        }
+      } catch { /* best effort */ }
     }
 
     if (!run.cancelled && run.redirect.length && !isDemoMode()) {
@@ -1449,7 +1558,9 @@ export class ProjectTaskRunner {
         const target = getTask(dependency.taskId)
         if (!target || target.status !== "done") continue
         const chat = db.select().from(chats).where(eq(chats.id, target.taskChatId)).get()
-        works.push({ title: target.title, branch: chat?.branch ?? null, worktreePath: chat?.worktreePath ?? null })
+        let live = this.running.has(target.id) || this.keptForChildren.has(target.id) || this.waking.has(target.id)
+        try { live = live || getTaskExecutionView(target).execution.activeRunIds.length > 0 } catch { /* no run metadata: not live */ }
+        works.push({ title: target.title, branch: chat?.branch ?? null, worktreePath: chat?.worktreePath ?? null, live })
       }
       if (!works.length) return null
       const note = describeDependencyMerge(await mergeDependencyWork(context.cwd, works))
@@ -1609,11 +1720,14 @@ export class ProjectTaskRunner {
     let waiting: TaskWaiting | null = null
     if (submitted?.status === "waiting") waiting = declared?.durable ? declared : waitingFromReport(submitted, now)
     let subChatRow: typeof subChats.$inferSelect | undefined
+    const backgroundExit = takeBackgroundExit(run.subChatId)
     if (!submitted) {
       subChatRow = getDatabase().select().from(subChats).where(eq(subChats.id, run.subChatId)).get()
       if (!outcome.failed && !(run.questionExpired || run.waitingForUser)) {
         const wakeup = trailingScheduleWakeup(parseMessages(subChatRow?.messages))
         if (wakeup) waiting = waitingFromWakeup(wakeup, now)
+        // A turn that ended with background jobs still running (or just stopped after the longest wait) is a wait for them, not «done without a report».
+        else if (backgroundExit) waiting = waitingFromBackgroundExit(backgroundExit, now)
       }
     }
     if (waiting && (!outcome.failed || submitted?.status === "waiting")) {
@@ -1623,7 +1737,9 @@ export class ProjectTaskRunner {
       setTaskWaiting(taskId, this.sameProjectWake(parked, waiting))
       this.emitTasksChanged(parked)
       if (!run.cancelled) this.reprobeAfterSuccess(run.provider)
-      // Nobody is asked to decide anything: a task that waits on purpose costs the main agent no turn.
+      // A finished result that only waits for the owner's look is not a wait for work: the main chat is told now, the idle sweep reminds.
+      if (isOwnerReviewWait(submitted)) this.notifyOwnerReview(parked)
+      // Otherwise nobody is asked to decide anything: a task that waits on purpose costs the main agent no turn.
       return
     }
     let generated: TaskReport | null = null
@@ -1738,6 +1854,8 @@ export class ProjectTaskRunner {
 
   /** Tasks being woken right now (a sweep must not wake one twice while the first message is being delivered). */
   private readonly waking = new Set<string>()
+  /** Consecutive wakes by a subagent / background condition alone, per task (a loop guard; see MAX_CONDITION_WAKES). */
+  private readonly conditionWakes = new Map<string, number>()
 
   /**
    * The wake sweep of durable waits: a parked task whose wake condition holds (its tasks reported done, the delay
@@ -1748,6 +1866,10 @@ export class ProjectTaskRunner {
     const parked = listTasksWithStatus(["needs_input"])
     if (!parked.length) return
     const records = durableWaitings(parked.map((task) => task.id))
+    for (const id of [...this.conditionWakes.keys()]) {
+      const status = getTask(id)?.status
+      if (!status || status === "done" || status === "failed" || status === "cancelled") this.conditionWakes.delete(id)
+    }
     for (const task of parked) {
       const waiting = records.get(task.id)
       if (!waiting || this.running.has(task.id) || this.waking.has(task.id)) continue
@@ -1764,9 +1886,17 @@ export class ProjectTaskRunner {
           } catch { return false }
         },
         pidAlive: (pid) => { try { process.kill(pid, 0); return true } catch (error) { return (error as NodeJS.ErrnoException)?.code === "EPERM" } },
+        subagentsRunning: () => getTaskExecutionView(task).execution.activeRunIds.length > 0,
+        backgroundSupported: this.engineProviderOf(task) === "claude-code",
+        ignoreConditionWakes: (this.conditionWakes.get(task.id) ?? 0) >= MAX_CONDITION_WAKES,
+        backgroundJobsRunning: () => Boolean(task.taskSubChatId) && (hasAnyLiveClaudeTail(task.taskSubChatId!) || Boolean(getRunRegistry().activeForSubChat(task.taskSubChatId!))),
       }
       const decision = evaluateWake(waiting, now, probe)
       if (!decision.due) continue
+      // A wait on the task's own background job that ended some other way (its delay, the 24 h cap): the hung process must not outlive it.
+      if (!decision.condition && waiting.wake?.backgroundJob && task.taskSubChatId) stopClaudeTailsOf(task.taskSubChatId)
+      if (decision.condition) this.conditionWakes.set(task.id, (this.conditionWakes.get(task.id) ?? 0) + 1)
+      else this.conditionWakes.delete(task.id)
       // A wake takes a slot like any start: with the project, engine or provider full (or out of usage) it waits for the next sweep.
       if (await this.slotBlocker(task)) continue
       this.waking.add(task.id)
@@ -1806,8 +1936,7 @@ export class ProjectTaskRunner {
       // Silent by design: the turn waits for the owner's answer or has a background job still running.
       if (registry.isWaitingInSilence(run.subChatId)) continue
       // A tool call still in flight (a build, a test run, a deploy watch) is silent but not hung.
-      const callAge = registry.oldestLiveToolCallAge(run.subChatId)
-      if (callAge !== null && callAge < LIVE_TOOL_CALL_GRACE_MS) continue
+      if (this.toolCallInFlight(run.subChatId)) continue
       // The agent said itself that it is waiting (a lock, a deploy it watches, a long command).
       const declared = getTaskWaiting(run.taskId, now)
       if (declared && !declared.durable) continue
@@ -1825,7 +1954,143 @@ export class ProjectTaskRunner {
     }
     this.checkKeptForChildren(now)
     void this.wakeWaitingTasks(now).catch((error) => console.warn("[project-orchestrator] waking waiting tasks failed:", error))
+    this.budgetSweep(now)
+    void this.idleSweep(now).catch((error) => console.warn("[project-orchestrator] idle sweep failed:", error))
     void this.superviseTick(now).catch((error) => console.warn("[project-orchestrator] supervisor tick failed:", error))
+  }
+
+  /**
+   * A tool call that has not returned is «work in flight» (a build, a test run) only for as long as its tool is
+   * believed to take: a screenshot (own timeout 45 s) out for minutes is stuck, a Bash build may run for 45 min.
+   * Given a sub-chat id: the call in that chat's run or its descendants; given run ids: the calls of those runs.
+   */
+  private toolCallInFlight(target: string | readonly string[]): boolean {
+    const registry = getRunRegistry()
+    const byRuns = typeof target !== "string"
+    const age = byRuns ? registry.oldestLiveToolCallAgeForRuns(target) : registry.oldestLiveToolCallAge(target)
+    if (age === null || age >= LIVE_TOOL_CALL_GRACE_MS) return false
+    const overdue = byRuns ? registry.liveToolCallOverdueForRuns?.(target, toolGraceMs) : registry.liveToolCallOverdue?.(target, toolGraceMs)
+    return !overdue
+  }
+
+  /** Tasks that already got their one time-budget nudge (kept in kv too, so a restart does not repeat it). */
+  private readonly budgetNudged = new Set<string>()
+
+  /**
+   * The soft time budget (time-budget.ts): a task with a small scope that has run 30 minutes is asked, once and without
+   * interrupting its step, for a short status and whether only verification is left; the main chat gets a quiet row.
+   */
+  private budgetSweep(now: number): void {
+    if (isDemoMode() || isDraining()) return
+    for (const run of this.running.values()) {
+      const task = getTask(run.taskId)
+      if (!task) continue
+      const key = `task_budget_nudge:${task.id}`
+      let already = this.budgetNudged.has(task.id)
+      if (!already) { try { already = kv.get(key) === "1" } catch { already = false } }
+      if (!budgetNudgeDue({ status: task.status, scopePaths: task.scopePaths, startedAt: task.startedAt ?? null }, now, already)) continue
+      this.budgetNudged.add(task.id)
+      try { kv.set(key, "1") } catch { /* best effort */ }
+      void this.sendToTask(task.id, BUDGET_NUDGE_MESSAGE, "after_turn", GORA_ORIGIN).catch((error) => console.warn("[project-orchestrator] budget nudge failed:", error instanceof Error ? error.message : error))
+      // i18n-ignore: text for the main agent
+      this.notifyOrchestrator(task.orchestratorChatId, `${TASK_UPDATE_PREFIX} [Budget] "${task.title}" (${task.id}) has a small scope (${task.scopePaths.length} file(s)) and has run 30 min. It was asked for a short status; look at it if you expected it to be done.`, { decision: false, kind: "stalled", taskId: task.id, dedupeKey: `budget:${task.id}` })
+    }
+  }
+
+  /**
+   * The idle watchdog (idle-watchdog.ts): a task with no turn at all, not waiting for anything, gets one automatic
+   * nudge and a `stalled` row for the main agent; a task parked for input over a day is told to the owner.
+   */
+  private loadIdleState(): void {
+    if (this.idleStateLoaded) return
+    this.idleStateLoaded = true
+    try {
+      const saved = kv.getJson<{ told?: Record<string, [number, number]>; nudges?: Record<string, { count: number; at: number }> }>(IDLE_STATE_KEY)
+      for (const [key, value] of Object.entries(saved?.told ?? {})) { this.idleTold.set(key, value[0]); this.idleToldCount.set(key, value[1]) }
+      for (const [id, value] of Object.entries(saved?.nudges ?? {})) this.idleNudges.set(id, value)
+    } catch { /* no stored state: start fresh */ }
+  }
+
+  /** The watchdog's counters survive a restart: otherwise every restart gives each task fresh nudges and re-tells every old finding at once. */
+  private saveIdleState(): void {
+    try {
+      const told: Record<string, [number, number]> = {}
+      for (const [key, at] of this.idleTold) told[key] = [at, this.idleToldCount.get(key) ?? 1]
+      kv.setJson(IDLE_STATE_KEY, { told, nudges: Object.fromEntries(this.idleNudges) })
+    } catch { /* best effort */ }
+  }
+
+  private noteIdleTold(key: string, now: number): void {
+    this.idleTold.set(key, now)
+    this.idleToldCount.set(key, (this.idleToldCount.get(key) ?? 0) + 1)
+  }
+
+  private async idleSweep(now: number): Promise<void> {
+    if (isDemoMode() || isDraining()) return
+    this.loadIdleState()
+    try { await this.idleSweepInner(now) } finally { this.saveIdleState() }
+  }
+
+  private async idleSweepInner(now: number): Promise<void> {
+    const open = listTasksWithStatus(["running", "stalled", "needs_input"])
+    const ids = new Set(open.map((task) => task.id))
+    for (const id of [...this.idleNudges.keys()]) if (!ids.has(id)) this.idleNudges.delete(id)
+    if (!open.length) return
+    const waits = durableWaitings(open.map((task) => task.id))
+    const byId = new Map(open.map((task) => [task.id, task]))
+    const snapshot: IdleTask[] = []
+    for (const task of open) {
+      const idleSince = Math.max(task.lastActivityAt ?? 0, task.finishedAt ?? 0, task.startedAt ?? 0, task.createdAt ?? 0)
+      let foreign = false
+      try { foreign = getTaskExecutionView(task).execution.activeRunIds.length > 0 } catch { /* no run metadata: not foreign */ }
+      const activeRun = this.running.has(task.id) || this.keptForChildren.has(task.id) || this.waking.has(task.id) || this.queue.includes(task.id) || foreign
+      const nudged = this.idleNudges.get(task.id)
+      // The count starts again only when the task really produced something since the nudge (a report of its own),
+      // not when a nudge turn merely ran for a while.
+      if (nudged && task.report && !task.report.generated && (task.finishedAt ?? 0) > nudged.at) this.idleNudges.delete(task.id)
+      // Any sign of life after a finding was told ends its backoff: the next silence is told from the start.
+      for (const key of [`stalled-again:${task.id}`, `owner-wait:${task.id}`, `owner-review:${task.id}`]) {
+        const toldAt = this.idleTold.get(key)
+        if (toldAt !== undefined && idleSince > toldAt) { this.idleTold.delete(key); this.idleToldCount.delete(key) }
+      }
+      let openQuestion = false
+      try { openQuestion = this.broker.pending({ taskId: task.id }).length > 0 } catch { /* the broker is optional here */ }
+      const reported = task.report && !task.report.generated && (task.report.status === "blocked" || task.report.status === "partial")
+      snapshot.push({
+        id: task.id, title: task.title, provider: this.engineProviderOf(task), status: task.status as IdleTask["status"],
+        idleSince: idleSince || now, activeRun, durableWait: waits.has(task.id), openQuestion,
+        ownerReview: task.status === "needs_input" && waits.has(task.id) && isOwnerReviewWait(task.report),
+        reportedBlocked: Boolean(reported), parkedByRestart: Boolean(task.status === "needs_input" && task.lastError?.startsWith(INTERRUPTED_BY_RESTART)),
+        nudges: this.idleNudges.get(task.id)?.count ?? 0, lastNudgeAt: this.idleNudges.get(task.id)?.at ?? 0,
+      })
+    }
+    const notNudged = new Set<string>()
+    for (const action of watchIdleTasks({ now, tasks: snapshot, told: this.idleTold, toldCount: this.idleToldCount })) {
+      const task = byId.get(action.taskId)
+      if (!task) continue
+      if (action.kind === "nudge") {
+        // A nudge starts a turn: it takes a slot like any start, so with the slots full it waits for the next sweep.
+        if (this.running.has(task.id) || await this.slotBlocker(task)) { notNudged.add(task.id); continue }
+        // Charged only when the message landed: a send that failed (provider limit, gated engine) costs no nudge.
+        const before = this.idleNudges.get(task.id)?.count ?? 0
+        try {
+          await this.sendToTask(task.id, action.message, "after_turn", GORA_ORIGIN)
+          this.idleNudges.set(task.id, { count: before + 1, at: now })
+        } catch (error) {
+          notNudged.add(task.id)
+          console.warn("[project-orchestrator] idle nudge failed:", error instanceof Error ? error.message : error)
+        }
+      } else if (action.kind === "inbox") {
+        if (notNudged.has(task.id) && !action.decision) continue
+        this.noteIdleTold(action.key, now)
+        this.notifyOrchestrator(task.orchestratorChatId, action.text, { decision: action.decision, kind: "stalled", taskId: task.id, dedupeKey: action.dedupeKey ?? action.key })
+      } else {
+        this.noteIdleTold(action.key, now)
+        postOrchestratorStatus(task.orchestratorChatId, action.text)
+        this.emitTasksChanged(task)
+      }
+    }
+    for (const [key, at] of this.idleTold) if (now - at > 14 * 24 * 3_600_000) { this.idleTold.delete(key); this.idleToldCount.delete(key) }
   }
 
   /**
@@ -1839,8 +2104,7 @@ export class ProjectTaskRunner {
       if (kept.stalled || this.running.has(taskId)) continue
       const lastActivity = Math.max(kept.since, kept.lastActivity, registry.latestActivityForRuns(kept.runIds) ?? 0)
       if (now - lastActivity < STALL_AFTER_MS) continue
-      const callAge = registry.oldestLiveToolCallAgeForRuns(kept.runIds)
-      if (callAge !== null && callAge < LIVE_TOOL_CALL_GRACE_MS) continue
+      if (this.toolCallInFlight(kept.runIds)) continue
       const declared = getTaskWaiting(taskId, now)
       if (declared && !declared.durable) continue
       const task = getTask(taskId)
@@ -1915,8 +2179,7 @@ export class ProjectTaskRunner {
    * returned (within the grace), a wait the agent declared, or a busy process tree of its chat (a test run, a build).
    */
   private workInFlight(run: RunningTask, task: ProjectTaskView, now: number): boolean {
-    const callAge = getRunRegistry().oldestLiveToolCallAge(run.subChatId)
-    if (callAge !== null && callAge < LIVE_TOOL_CALL_GRACE_MS) return true
+    if (this.toolCallInFlight(run.subChatId)) return true
     if (getTaskWaiting(task.id, now)) return true
     // A held heavy slot means a long e2e or build the agent is waiting on: busy, not stuck.
     if (ownerHoldsSlot(createSlotDeps(), run.chatId)) return true
@@ -1954,6 +2217,7 @@ export class ProjectTaskRunner {
     if (this.drainTimer) clearInterval(this.drainTimer)
     this.drainTimer = null
     this.drainTold.clear()
+    this.drainChildStopped.clear()
     let resumed = 0
     for (const taskId of [...this.drained]) {
       this.drained.delete(taskId)
@@ -1987,6 +2251,7 @@ export class ProjectTaskRunner {
       run.redirect.push(DRAIN_MESSAGE)
       stopRun(run)
     }
+    try { this.drainStopChildren(elapsed) } catch (error) { console.warn("[project-orchestrator] drain could not stop helpers:", error) }
     if (elapsed >= DRAIN_ORCHESTRATOR_WAIT_MS) {
       for (const [chatId, orchestrator] of this.orchestrators) {
         if (!orchestrator.running || orchestrator.stopping) continue
@@ -1997,6 +2262,53 @@ export class ProjectTaskRunner {
     }
   }
 
+  /**
+   * Helpers (runs with a parent: subagents, workflow agents, API-agent children) go down with their task. A task told to
+   * save and stop takes its helpers with it at once; a task that already parked (or finished) has none that may go on
+   * (they would hold the deploy gate for good); a helper of a running task that is not told yet is left to its parent.
+   * The main agent's helpers stop when its own turn is cut. The task is told about them in its resume prompt.
+   */
+  private drainStopChildren(elapsed: number): void {
+    const registry = this.runRegistryOf()
+    for (const child of registry.listActive()) {
+      if (!isChildRun(child) || this.drainChildStopped.has(child.id)) continue
+      const task = getTaskByChat(child.chatId)
+      if (task) {
+        const told = this.drainTold.has(task.id)
+        if (this.running.has(task.id) && !told) continue
+        // A task that is not running any more has nobody to wait for: its helper only gets time to finish a call in flight.
+        if (!told) {
+          const callAge = registry.oldestLiveToolCallAgeForRuns([child.id])
+          if (callAge !== null && elapsed < DRAIN_TOOL_WAIT_MS) continue
+        }
+        this.drainChildStopped.add(child.id)
+        // Only a task that can still continue is told: a finished or failed one has nothing to resume.
+        if (task.status === "queued" || task.status === "running" || task.status === "needs_input") {
+          addDrainStoppedChild(task.id, { id: child.id, label: this.childLabel(registry, child.id) })
+        }
+        registry.cancel(child.id, DRAIN_CHILD_REASON)
+      } else if (isProjectChat(child.chatId)) {
+        // The main agent's own helper: it gets the same time to finish a call in flight (a deploy, a payment), then goes,
+        // and the main agent hears about it in its next prompt (even if it is idle now).
+        if (elapsed < DRAIN_ORCHESTRATOR_WAIT_MS) continue
+        const callAge = registry.oldestLiveToolCallAgeForRuns([child.id])
+        if (callAge !== null && elapsed < DRAIN_TOOL_WAIT_MS) continue
+        this.drainChildStopped.add(child.id)
+        addDrainStoppedChatChild(child.chatId, { id: child.id, label: this.childLabel(registry, child.id) })
+        registry.cancel(child.id, DRAIN_CHILD_REASON)
+      }
+    }
+  }
+
+  private childLabel(registry: Pick<RunRegistry, "getInput">, runId: string): string {
+    try {
+      const input = registry.getInput(runId)
+      const name = typeof input?.agentName === "string" ? input.agentName : ""
+      const prompt = typeof input?.prompt === "string" ? input.prompt.replace(/\s+/g, " ").trim().slice(0, 80) : ""
+      return [name, prompt].filter(Boolean).join(": ") || "helper"
+    } catch { return "helper" }
+  }
+
   drainStatus(input: { ignoreRuns?: readonly string[] } = {}): DrainStatus {
     const state = drainState()
     const ignore = new Set(input.ignoreRuns ?? [])
@@ -2005,6 +2317,15 @@ export class ProjectTaskRunner {
     // A task told to save whose WIP-commit turn has not started yet (its first turn is gone, the redirect turn is being set
     // up) has no run row and is not in `running`: it is still saving, not idle.
     for (const taskId of this.drainTold) if (!this.running.has(taskId)) tasks.push({ taskId, state: "saving" })
+    // Helpers are listed apart: they are stopped with their task, and the deploy gate must not mistake them for a task.
+    const childRuns: DrainChildRun[] = active.filter(isChildRun).map((run) => {
+      let taskId: string | null = null
+      try { taskId = run.chatId ? getTaskByChat(run.chatId)?.id ?? null : null } catch { /* a label only */ }
+      return {
+        id: run.id, status: run.status, target: run.target, parentRunId: run.parentRunId ?? null, taskId,
+        state: this.drainChildStopped.has(run.id) ? "stopping" as const : "running" as const,
+      }
+    })
     let openQuestions = 0
     try { openQuestions = listQuestions({ states: UNANSWERED_STATES, limit: 500 }).length } catch { /* a count only */ }
     let heldMessages = 0
@@ -2016,6 +2337,7 @@ export class ProjectTaskRunner {
       reason: state?.reason ?? null,
       idle: active.length === 0 && tasks.length === 0,
       activeRuns: active,
+      childRuns,
       tasks,
       parked: [...this.drained],
       openQuestions,
@@ -2195,6 +2517,7 @@ export class ProjectTaskRunner {
     this.queue = this.queue.filter((id) => id !== taskId)
     markTaskCancelActor(taskId, actor)
     clearAutoResume(taskId)
+    clearDrainStoppedChildren(taskId)
     this.drainTold.delete(taskId)
     this.drained.delete(taskId)
     clearTaskWaiting(taskId)
@@ -2417,11 +2740,20 @@ export class ProjectTaskRunner {
     // A waiting report parks the task and is woken by the sweep; nobody is asked to decide.
     if (task.report.status === "waiting") {
       if (!getTaskWaiting(taskId)?.durable) setTaskWaiting(taskId, this.sameProjectWake(task, waitingFromReport(task.report, Date.now())))
+      if (isOwnerReviewWait(task.report)) this.notifyOwnerReview(updated)
       return
     }
     resetTaskNudges(taskId)
     this.notifyTaskWhenSettled(updated)
     void this.pump()
+  }
+
+  /** A task whose result is ready and waits for the owner's look: the main chat gets a turn with the summary, the owner a line, the idle sweep the reminders. */
+  private notifyOwnerReview(task: ProjectTaskView): void {
+    // i18n-ignore: text for the main agent and the owner's chat
+    const note = "The result is ready and waits for the owner's look, not for a timer or for other work. Show the owner the summary (and any screenshots) in your next message, or tell them where to look. Gora reminds the owner after 30 min, 2 h and 6 h."
+    this.notifyOrchestrator(task.orchestratorChatId, formatTaskUpdate({ ...task, note }), { taskId: task.id, taskStatus: task.status })
+    postOrchestratorStatus(task.orchestratorChatId, `The result of "${task.title}" is ready for your look: ${oneLine(task.report?.summary ?? "", 200)}`)
   }
 
   private notifyTaskWhenSettled(updated: ProjectTaskView, extra?: TaskUpdateExtra): void {
@@ -2676,9 +3008,10 @@ export class ProjectTaskRunner {
     const texts = live.map((row) => row.text)
     const heard = rows.filter((row) => !row.decision).map((row) => row.text).slice(-MAX_DIGEST_LINES)
     const cut = takeOrchestratorCut(orchestratorChatId)
+    const stoppedHelpers = takeDrainStoppedChatChildren(orchestratorChatId)
     // The owner's request through the Hub comes first, as its own message; task updates follow as one block.
     const body = [...delegations.map((row) => row.text), ...(updates.length ? [withDigest(combineTaskUpdates(updates), heard)] : [])].join("\n\n---\n\n")
-    const prompt = (cut ? `${DRAIN_ORCHESTRATOR_CUT_NOTE}\n\n` : "") + (updates.length ? body : withDigest(body, heard))
+    const prompt = (cut ? `${DRAIN_ORCHESTRATOR_CUT_NOTE}\n\n` : "") + (stoppedHelpers.length ? `${drainChildrenNote(stoppedHelpers)}\n\n` : "") + (updates.length ? body : withDigest(body, heard))
     state.running = true
     this.markHeadless(orchestratorChatId, subChat.id, true)
     let interrupted = false
@@ -2752,6 +3085,16 @@ export function cancelReasonOf(actor: TaskCancelActor): string {
 }
 
 /** Stop a task's turn on request: the intent is marked before anything is killed, so the exit is read as a cancel. */
+export interface DrainChildRun {
+  id: string
+  status: string
+  target: string
+  parentRunId: string | null
+  /** The task whose chat the helper runs under (null for any other chat). */
+  taskId: string | null
+  state: "running" | "stopping"
+}
+
 export interface DrainStatus {
   active: boolean
   since: number | null
@@ -2759,7 +3102,9 @@ export interface DrainStatus {
   reason: string | null
   /** No run of any kind is active: the server can be recreated without cutting a turn. */
   idle: boolean
-  activeRuns: Array<{ id: string; status: string; target: string }>
+  activeRuns: Array<{ id: string; status: string; target: string; parentRunId?: string | null; chatId?: string | null }>
+  /** The helper runs among `activeRuns` (subagents, workflow agents, API-agent children): `stopping` = the drain cancelled them with their task. */
+  childRuns: DrainChildRun[]
   /** Tasks of the runner with a turn in flight: `saving` = told to commit and stop. */
   tasks: Array<{ taskId: string; state: "running" | "saving" }>
   /** Tasks the drain parked in the queue; they continue once after the restart. */
@@ -2768,10 +3113,10 @@ export interface DrainStatus {
   heldMessages: number
 }
 
-function defaultActiveRuns(): Array<{ id: string; status: string; target: string }> {
+function defaultActiveRuns(): Array<{ id: string; status: string; target: string; parentRunId: string | null; chatId: string | null }> {
   return getSqlite()
-    .prepare("SELECT id, status, target FROM runs WHERE status IN ('accepted','running','queued','starting','pending')")
-    .all() as Array<{ id: string; status: string; target: string }>
+    .prepare("SELECT id, status, target, parent_run_id AS parentRunId, chat_id AS chatId FROM runs WHERE status IN ('accepted','running','queued','starting','pending')")
+    .all() as Array<{ id: string; status: string; target: string; parentRunId: string | null; chatId: string | null }>
 }
 
 function stopRun(run: Pick<RunningTask, "subChatId" | "handle">): void {

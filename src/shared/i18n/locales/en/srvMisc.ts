@@ -280,6 +280,9 @@ export const srvMisc: Messages<typeof source> = {
     taskDone: "The task \"{title}\" is done. {summary}",
     questionForOwner: "The task \"{title}\" needs your answer: {question}",
     questionEscalated: "The main agent did not answer in time, so the question of \"{title}\" is yours: {question}",
+    questionAutoApplied: "The question of \"{title}\" had no answer for {minutes} min, so the agent's own safe default was applied: {answer}. Question: {question}",
+    questionOwnerWaiting: "Still waiting for your answer ({minutes} min): the question of \"{title}\" blocks the task. {question}",
+    questionOwnerWaitingChain: "Still waiting for your answer ({minutes} min): the question of \"{title}\" blocks the task and {count} queued task(s) behind it; one answer releases them all. {question}{suggest}",
     unreported: {
       no_report: "The agent ended its turn without a report and changed nothing.",
       empty_response: "The engine returned an empty response.",

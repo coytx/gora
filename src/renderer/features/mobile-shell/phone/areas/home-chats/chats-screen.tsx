@@ -34,7 +34,7 @@ export function ChatsScreen() {
       <ul className="ghc-rows">
         <li className="ghc-row ghc-chats-row" style={{ padding: 0 }}>
           <button type="button" className="ghc-row ghc-chats-row" data-row="gora" onClick={() => phoneNav.openHubChat()}>
-            <span className="ghc-lead" data-round=""><Logo fill="hsl(var(--foreground))" /></span>
+            <span className="ghc-lead" data-round=""><Logo scale={2} fill="hsl(var(--foreground))" /></span>
             <span className="ghc-body"><span className="ghc-title">{t("phoneHome.chats.gora")}</span><span className="ghc-sub"><span>{t("phoneHome.chats.goraSub")}</span></span></span>
             <span className="ghc-meta"><span>{chatStamp(hubAt, t, locale)}</span></span>
           </button>

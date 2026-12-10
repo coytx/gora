@@ -222,6 +222,13 @@ describe("Hub hands work to a project's main agent", () => {
   deps.existingFiles=vi.fn(async (paths: string[]) => paths.filter(path => path !== "/gone.png"))
   return {deps,run}
  }
+ it("delegate reports to the sub-chat the call came from, not the Hub's latest one", async () => {
+  const {deps}=delegateDeps()
+  deps.delegate=vi.fn(async () => ({ok:true,delivered:"starting",deliveryId:"d1"}))
+  await createHubProjectToolHandler("hub",deps,"caller-sub")({action:"delegate",projectId:"real",message:"x"})
+  expect(deps.hubSubChat).not.toHaveBeenCalled()
+  expect(vi.mocked(deps.delegate).mock.lastCall?.[0]).toMatchObject({hubSubChatId:"caller-sub"})
+ })
  it("delegate posts the owner's words, the files that exist and the Hub sub-chat to the project's main chat, and answers with the real state", async () => {
   const {deps,run}=delegateDeps()
   const answer=body(await run({action:"delegate",projectId:"real",message:"Пройтись по интерфейсу",inputFiles:["/shots/a.png","/gone.png"]}))

@@ -269,7 +269,7 @@ export async function main(argv, io = {}) {
         const sub = rest[0]
         await openAgent()
         const ignoreRuns = opts.ignore ? opts.ignore.split(",").map((id) => id.trim()).filter(Boolean) : undefined
-        const line = (s) => `drain ${s.active ? "on" : "off"}; ${s.idle ? "idle" : `${s.activeRuns.length} active run(s)`}; ` +
+        const line = (s) => `drain ${s.active ? "on" : "off"}; ${s.idle ? "idle" : `${s.activeRuns.length} active run(s)${(s.childRuns ?? []).length ? ` (${s.childRuns.length} helper(s), ${s.childRuns.filter((c) => c.state === "stopping").length} stopping)` : ""}`}; ` +
           `saving ${s.tasks.filter((t) => t.state === "saving").length}/${s.tasks.length}; parked ${s.parked.length}; open questions ${s.openQuestions}`
         if (sub === "start") {
           let status = await drainStart(session, { reason: opts.reason, ttlSeconds: opts.ttl ? Number(opts.ttl) : undefined })

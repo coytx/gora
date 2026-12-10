@@ -98,3 +98,18 @@ export const BackgroundTasksRunning = createGoraIcon(
     </g>
   </>,
 )
+
+// Sub-agents of the main agent: the main agent (a ring) and the two helpers it sent off on curved legs. Drawn a little
+// low so a two-digit count badge does not cover the ring. The running variant fills the helpers solid (no pulse).
+const subagentMain = <><circle cx="12" cy="8.2" r="2.9" /><path d="M10 10.6C7.2 12 5.5 14 5.5 16.6M14 10.6C16.8 12 18.5 14 18.5 16.6" /></>
+export const Subagents = createGoraIcon('Subagents', <>{subagentMain}<circle cx="5.5" cy="19" r="2.1" /><circle cx="18.5" cy="19" r="2.1" /></>)
+export const SubagentsRunning = createGoraIcon(
+  'SubagentsRunning',
+  <>
+    {subagentMain}
+    <g data-running-helpers="">
+      <circle cx="5.5" cy="19" r="2.1" fill="currentColor" />
+      <circle cx="18.5" cy="19" r="2.1" fill="currentColor" />
+    </g>
+  </>,
+)

@@ -1,0 +1,8 @@
+/* The animated pixel snake: sprite strips (assets/snake/anim), whole-number scales only, step-end keyframes (snake-anim.generated.css) so the
+   uneven frame times hold. No background of its own; the strip is chosen by theme: light by default, white on .dark, white on data-on="blue". */
+.snake-anim { --snake-scale: 1; --snake-w: 16px; display: inline-block; flex: none; width: var(--snake-w); height: var(--snake-w); background-repeat: no-repeat; background-position-x: 0; background-image: var(--snake-light); image-rendering: pixelated; pointer-events: none; }
+.dark .snake-anim { background-image: var(--snake-dark); }
+.snake-anim[data-on="blue"], .dark .snake-anim[data-on="blue"] { background-image: var(--snake-blue); }
+@media (prefers-reduced-motion: reduce) { .snake-anim[data-motion][data-size][data-kind] { animation: none !important; background-position-x: 0 !important; } }
+/* On a dark surface the black tile gets a hairline so it does not read as a bare disc (the radius matches the tile art, 230/1024). */
+.dark [data-snake="tile"], .dark [data-snake="tile-16"] { border-radius: 22.5%; box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14); }

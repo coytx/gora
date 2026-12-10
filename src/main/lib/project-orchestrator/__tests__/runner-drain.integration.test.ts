@@ -174,7 +174,7 @@ afterAll(() => {
  * An engine whose task turns stay open until they are cancelled (a long run), except a turn that carries the drain's
  * message or a continuation: those end at once (the agent saved its work and stopped).
  */
-function longRunningEngine(options: { hang?: boolean } = {}) {
+function longRunningEngine(options: { hang?: boolean; runRegistry?: () => any; activeRuns?: () => any[] } = {}) {
   const prompts: Array<{ chatId: string; prompt: string }> = []
   const orchestratorPrompts: string[] = []
   const startTurn = async (input: EngineTurnInput): Promise<EngineTurnHandle> => {
@@ -196,7 +196,8 @@ function longRunningEngine(options: { hang?: boolean } = {}) {
   }
   const runner = new ProjectTaskRunner({
     startTurn, coalesceMs: 0, isStreaming: async () => false,
-    activeRuns: () => [], processGroups: () => [],
+    activeRuns: options.activeRuns ?? (() => []), processGroups: () => [],
+    ...(options.runRegistry ? { runRegistry: options.runRegistry } : {}),
   })
   return { runner, prompts, orchestratorPrompts }
 }
@@ -493,5 +494,130 @@ describe.skipIf(!process.versions.electron)("deploy drain (fake engine, real SQL
     markOrchestratorCut("chat-x", true)
     expect(takeOrchestratorCut("chat-x")).toBe(true)
     expect(takeOrchestratorCut("chat-x")).toBe(false)
+  })
+})
+
+/** A run registry with helper runs we control: cancel ends the run (it leaves the active list). */
+function fakeRegistry(initial: Array<{ id: string; chatId: string; target?: string; parentRunId?: string | null }> = []) {
+  const runs = initial.map((run) => ({ target: "subagent", parentRunId: "parent-run", subChatId: "sub", ...run })) as any[]
+  const cancelled: Array<{ id: string; reason: string }> = []
+  return {
+    runs, cancelled,
+    registry: {
+      listActive: () => [...runs],
+      cancel: (id: string, reason: string) => {
+        const at = runs.findIndex((run) => run.id === id)
+        if (at < 0) return false
+        runs.splice(at, 1)
+        cancelled.push({ id, reason })
+        return true
+      },
+      oldestLiveToolCallAgeForRuns: () => null,
+      getInput: (id: string) => ({ agentName: "researcher", prompt: `Look into ${id}` }),
+    },
+  }
+}
+
+describe.skipIf(!process.versions.electron)("deploy drain stops helper runs with their task", () => {
+  it("a subagent of a task told to save is cancelled with it, listed apart in the status, and the resumed task is told", async () => {
+    const { resetDrainForTests, DRAIN_CHILD_REASON } = await import("../drain")
+    resetDrainForTests()
+    const task = await makeTask("Task with a helper")
+    const fake = fakeRegistry([{ id: "child-1", chatId: task.taskChatId }])
+    const engine = longRunningEngine({ runRegistry: () => fake.registry, activeRuns: () => fake.runs.map((run) => ({ id: run.id, status: "running", target: run.target, parentRunId: run.parentRunId, chatId: run.chatId })) })
+    engine.runner.start()
+    try {
+      await waitFor(() => turns(engine, task).length, (n) => n === 1)
+      // Before the drain the helper is listed as a child run of the task.
+      expect(engine.runner.drainStatus().childRuns).toEqual([
+        { id: "child-1", status: "running", target: "subagent", parentRunId: "parent-run", taskId: task.id, state: "running" },
+      ])
+      engine.runner.startDrain({ ttlMs: 5 * 60_000 })
+      await waitFor(() => getTask(task.id)!, (t) => t.status === "queued")
+      expect(fake.cancelled).toEqual([{ id: "child-1", reason: DRAIN_CHILD_REASON }])
+      expect(kv.get(`task_drain_children:${task.id}`)).toContain("child-1")
+      expect(engine.runner.drainStatus()).toMatchObject({ idle: true, childRuns: [] })
+      // The drain ends without a restart: the parked task continues and hears about its helper once.
+      engine.runner.endDrain()
+      await waitFor(() => turns(engine, task).length, (n) => n >= 3)
+      const resumed = turns(engine, task)[2]!.prompt
+      expect(resumed).toContain("helpers (subagents) were stopped by the server update")
+      expect(resumed).toContain("child-1")
+      expect(resumed).toContain("researcher: Look into child-1")
+      expect(kv.get(`task_drain_children:${task.id}`) ?? "").toBe("")
+    } finally {
+      engine.runner.stop()
+    }
+  })
+
+  it("helpers of a project chat are recorded per chat and read once; a done task's helper is stopped without a note", async () => {
+    const { resetDrainForTests, addDrainStoppedChatChild, takeDrainStoppedChatChildren } = await import("../drain")
+    resetDrainForTests()
+    expect(takeDrainStoppedChatChildren("hub-chat")).toEqual([])
+    addDrainStoppedChatChild("hub-chat", { id: "h1", label: "researcher: x" })
+    addDrainStoppedChatChild("hub-chat", { id: "h1", label: "researcher: x" })
+    addDrainStoppedChatChild("hub-chat", { id: "h2", label: "helper" })
+    expect(takeDrainStoppedChatChildren("hub-chat").map((c) => c.id)).toEqual(["h1", "h2"])
+    expect(takeDrainStoppedChatChildren("hub-chat")).toEqual([])
+
+    const task = await makeTask("Finished task with a helper")
+    const fake = fakeRegistry()
+    const engine = longRunningEngine({ runRegistry: () => fake.registry })
+    engine.runner.start()
+    try {
+      await waitFor(() => turns(engine, task).length, (n) => n === 1)
+      engine.runner.startDrain({ ttlMs: 5 * 60_000 })
+      await waitFor(() => getTask(task.id)!, (t) => t.status === "queued")
+      const { updateTask } = await import("../repository")
+      updateTask(task.id, { status: "done" })
+      fake.runs.push({ id: "done-child", chatId: task.taskChatId, target: "subagent", parentRunId: null, subChatId: "sub" })
+      await waitFor(() => fake.cancelled.map((c) => c.id), (ids) => ids.includes("done-child"), 10_000)
+      expect(kv.get(`task_drain_children:${task.id}`) ?? "").not.toContain("done-child")
+    } finally {
+      engine.runner.stop()
+    }
+  })
+
+  it("a helper that outlives its parked task is stopped too, so the deploy gate does not wait for it", async () => {
+    const { resetDrainForTests } = await import("../drain")
+    resetDrainForTests()
+    const task = await makeTask("Parked, helper still running")
+    const fake = fakeRegistry()
+    const engine = longRunningEngine({ runRegistry: () => fake.registry })
+    engine.runner.start()
+    try {
+      await waitFor(() => turns(engine, task).length, (n) => n === 1)
+      engine.runner.startDrain({ ttlMs: 5 * 60_000 })
+      await waitFor(() => getTask(task.id)!, (t) => t.status === "queued")
+      // A background helper that is still alive after its parent turn parked (queued behind a limit, started late).
+      fake.runs.push({ id: "late-child", chatId: task.taskChatId, target: "subagent", parentRunId: null, subChatId: "sub" })
+      // A helper of an unrelated chat (no task, no project chat) is not the drain's business.
+      fake.runs.push({ id: "foreign-child", chatId: "some-hub-chat", target: "subagent", parentRunId: "x", subChatId: "sub2" })
+      await waitFor(() => fake.cancelled.map((c) => c.id), (ids) => ids.includes("late-child"), 10_000)
+      expect(fake.runs.map((run) => run.id)).toEqual(["foreign-child"])
+      expect(kv.get(`task_drain_children:${task.id}`)).toContain("late-child")
+    } finally {
+      engine.runner.stop()
+    }
+  })
+
+  it("marks a child run as stopping in the status while it winds down, and a workflow child with a parent run counts too", async () => {
+    const { resetDrainForTests } = await import("../drain")
+    resetDrainForTests()
+    const task = await makeTask("Winding down")
+    // A cancel that does not end the run at once (the engine is closing it).
+    const fake = fakeRegistry([{ id: "wf-child", chatId: task.taskChatId, target: "workflow", parentRunId: "parent-run" }])
+    fake.registry.cancel = (id: string, reason: string) => { fake.cancelled.push({ id, reason }); return true }
+    const engine = longRunningEngine({ runRegistry: () => fake.registry, activeRuns: () => fake.runs.map((run) => ({ id: run.id, status: "running", target: run.target, parentRunId: run.parentRunId, chatId: run.chatId })) })
+    engine.runner.start()
+    try {
+      await waitFor(() => turns(engine, task).length, (n) => n === 1)
+      engine.runner.startDrain({ ttlMs: 5 * 60_000 })
+      await waitFor(() => engine.runner.drainStatus().childRuns[0]?.state, (state) => state === "stopping")
+      expect(engine.runner.drainStatus().idle).toBe(false)
+      expect(fake.cancelled).toHaveLength(1)
+    } finally {
+      engine.runner.stop()
+    }
   })
 })

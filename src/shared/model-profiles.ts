@@ -45,6 +45,11 @@ export interface ModelProfile {
   readonlyOk: boolean
   /** One English line for the agent that picks. */
   note?: string
+  /**
+   * Slow or unreliable by track record: never picked by ranking and refused when an AI names it, unless the
+   * owner explicitly asked for it (`ownerRequested`). An owner's own choice is never blocked by it.
+   */
+  explicitOnly?: boolean
 }
 
 /** The owner's override of one profile field set: matched by provider and model glob. */
@@ -59,6 +64,7 @@ export const profileOverrideSchema = z.object({
   contextTokens: z.number().int().positive().optional(),
   tools: z.boolean().optional(),
   vision: z.boolean().optional(),
+  explicitOnly: z.boolean().optional(),
 })
 export type ProfileOverride = z.infer<typeof profileOverrideSchema>
 
@@ -95,6 +101,9 @@ const base = (patch: Partial<ModelProfile>): ModelProfile => ({
 
 /** First matching rule wins; a more specific model glob goes before the provider's catch-all. */
 const BUILTIN_RULES: BuiltinRule[] = [
+  // Engines with a poor track record (2026-12 latency analysis): explicit only, never routed to on their own.
+  { provider: "opencode", model: "*big-pickle*", profile: { strengths: ["implement"], weakAt: ["refactor", "debug", "design"], speed: 1, cost: "low", tier: "light", explicitOnly: true, note: "Slow and unreliable (most runs fail or take hours): use only when the owner explicitly asks for it." } },
+  { provider: "acp:*", model: "*deepseek*flash*", profile: { strengths: ["bulk"], weakAt: ["design", "debug", "refactor", "review"], speed: 1, cost: "low", tier: "light", explicitOnly: true, note: "Very slow in practice (hours per task): use only when the owner explicitly asks for it." } },
   { provider: "claude-code", model: "*opus*", profile: { strengths: ["design", "debug", "refactor", "review", "implement"], weakAt: ["bulk"], speed: 2, cost: "high", subscription: true, tier: "top", contextTokens: 200_000, vision: true, note: "Strongest reasoning: architecture, hard bugs, risky refactors. Slowest, the most expensive on the plan." } },
   { provider: "claude-code", model: "*haiku*", profile: { strengths: ["explore", "bulk", "docs", "test"], weakAt: ["design", "debug", "refactor"], speed: 5, cost: "low", subscription: true, tier: "light", contextTokens: 200_000, vision: true, note: "Fast and cheap: mechanical edits, quick lookups." } },
   { provider: "claude-code", model: "*sonnet*", profile: { strengths: ["implement", "refactor", "test", "debug", "docs", "review"], weakAt: [], speed: 4, cost: "mid", subscription: true, tier: "standard", contextTokens: 200_000, vision: true, note: "Strong everyday coding, faster than Opus." } },
@@ -148,6 +157,7 @@ export function resolveProfile(provider: string, model: string | null | undefine
       ...(override.contextTokens ? { contextTokens: override.contextTokens } : {}),
       ...(override.tools !== undefined ? { tools: override.tools } : {}),
       ...(override.vision !== undefined ? { vision: override.vision } : {}),
+      ...(override.explicitOnly !== undefined ? { explicitOnly: override.explicitOnly } : {}),
     }
   }
   // A failed tool-call test is a fact the owner cannot override into working.
@@ -156,11 +166,11 @@ export function resolveProfile(provider: string, model: string | null | undefine
 }
 
 /** The smaller view the catalog carries for the agent. */
-export type CatalogProfile = Pick<ModelProfile, "strengths" | "weakAt" | "speed" | "cost" | "tier" | "tools" | "vision" | "contextTokens" | "note">
+export type CatalogProfile = Pick<ModelProfile, "strengths" | "weakAt" | "speed" | "cost" | "tier" | "tools" | "vision" | "contextTokens" | "note" | "explicitOnly">
 
 export function catalogProfile(profile: ModelProfile): CatalogProfile {
-  const { strengths, weakAt, speed, cost, tier, tools, vision, contextTokens, note } = profile
-  return { strengths, weakAt, speed, cost, tier, tools, vision, ...(contextTokens ? { contextTokens } : {}), ...(note ? { note } : {}) }
+  const { strengths, weakAt, speed, cost, tier, tools, vision, contextTokens, note, explicitOnly } = profile
+  return { strengths, weakAt, speed, cost, tier, tools, vision, ...(contextTokens ? { contextTokens } : {}), ...(note ? { note } : {}), ...(explicitOnly ? { explicitOnly } : {}) }
 }
 
 /** Whether the profile can do what `requires` asks. Returns the first unmet requirement, or null. */

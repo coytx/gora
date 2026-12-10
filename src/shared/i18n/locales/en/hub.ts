@@ -210,6 +210,16 @@ export const hub: Messages<typeof source> = {
     opening: "Opening chat",
     openFailed: "Couldn't open the chat",
     backgroundTasks: "Background tasks",
+    subagents: {
+      label: "Sub-agents",
+      labelRunning: {
+        one: "Sub-agents: {count} working",
+        other: "Sub-agents: {count} working",
+      },
+      running: "Working",
+      finished: "Finished",
+      empty: "No sub-agents",
+    },
   },
   memory: {
     kindPlural: {

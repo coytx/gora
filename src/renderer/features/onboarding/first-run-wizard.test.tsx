@@ -74,8 +74,8 @@ describe("the window", () => {
     expect(aside()?.getAttribute("data-wizard-aside")).toBe("art")
     expect(q("[data-wizard-art]")?.textContent).toContain("Настройка — это три коротких вопроса")
     expect(q("[data-wizard-say]")?.textContent).toContain("Gora бесплатна для вас и для команды до 5 человек")
-    // the helper is the golem, drawn pixelated so its pixels stay square
-    expect(q("[data-character] img")?.getAttribute("style")).toContain("pixelated")
+    // the helper is the pixel snake, drawn from a sprite strip so its pixels stay square
+    expect(q("[data-character] [data-snake-anim=idle]")).not.toBeNull()
     // the right column has a surface of its own, not the app's panel token
     expect(aside()?.className).toContain("bg-[#fafafa]")
     expect(aside()?.className).toContain("dark:bg-[#1b1d20]")

@@ -9,6 +9,7 @@ import { getDatabase, subChats } from "../db"
 import { getTaskExecutionViews, stepLabel, type ExecutionTaskView } from "./execution-view"
 import { getTask, listTasks } from "./repository"
 import { questionBroker } from "./question-broker"
+import { describeChainBlock, queuedDownstream } from "./chain-blockers"
 import { listQuestions, searchDecisionLog, type TaskQuestion } from "./question-store"
 import { describeTaskActions, type TaskActionState } from "./task-policy"
 
@@ -118,6 +119,15 @@ export function taskActionState(task: Pick<ExecutionTaskView, "status" | "execut
 }
 
 /** `monitor`: one line of facts per open task: age, last step, silence, question, blockers, why it is queued. */
+/** A queued task whose predecessor is parked on an unanswered question: the row says so, with the wait. */
+function blockedByQuestion(blockedBy: ReadonlyArray<{ taskId: string; title: string; status: string }>, pending: ReadonlyArray<{ id: string; taskId: string; routedTo: string; createdAt: number }>, now: number): Record<string, unknown> {
+  for (const blocker of blockedBy) {
+    const question = pending.find((item) => item.taskId === blocker.taskId)
+    if (question) return { blockedByQuestion: { taskId: blocker.taskId, title: blocker.title, questionId: question.id, routedTo: question.routedTo, waitingMinutes: minutesSince(question.createdAt, now) } }
+  }
+  return {}
+}
+
 export async function runMonitorAction(
   input: { taskId?: string },
   orchestratorChatId: string,
@@ -128,6 +138,7 @@ export async function runMonitorAction(
   const open = all.filter((task) => (input.taskId ? task.id === input.taskId : ACTIVE.has(task.status)))
   const pending = questionBroker.pending({ orchestratorChatId })
   const rows = await Promise.all(open.map(async (task) => {
+    const downstream = pending.some((question) => question.taskId === task.id) ? queuedDownstream(task.id, all) : []
     const queue = task.status === "queued" ? await queueOf(task.id) : null
     const questions = pending.filter((question) => question.taskId === task.id)
     const silent = task.status === "running" || task.status === "stalled" ? minutesSince(task.lastActivityAt ?? task.startedAt, now) : null
@@ -143,6 +154,9 @@ export async function runMonitorAction(
       ...(silent !== null ? { silentMinutes: silent } : {}),
       lastStep: task.lastStep ? { tool: task.lastStep.tool, target: task.lastStep.label, secondsAgo: Math.max(0, Math.round((now - task.lastStep.at) / 1000)) } : null,
       pendingQuestions: questions.map((question) => ({ id: question.id, routedTo: question.routedTo, askedMinutesAgo: minutesSince(question.createdAt, now), text: question.questions.map((item) => item.question).join(" / ").slice(0, 300) })),
+      ...(questions.some((question) => question.routedTo === "owner") ? { displayStatus: "waiting for owner" } : questions.length ? { displayStatus: "waiting for the main agent's answer" } : {}),
+      ...(downstream.length ? { blocksQueued: { count: downstream.length, titles: downstream.slice(0, 5).map((item) => item.title), note: describeChainBlock(downstream.length, questions.length ? Math.max(...questions.map((question) => minutesSince(question.createdAt, now) ?? 0)) : 0) } } : {}),
+      ...(queue ? blockedByQuestion(queue.blockedBy, pending, now) : {}),
       blockers: queue?.blockedBy.map((blocker) => ({ taskId: blocker.taskId, title: blocker.title, status: blocker.status })) ?? [],
       ...(queue ? { queueReason: queue.reason } : {}),
       ...(task.lastError && task.status !== "done" ? { lastError: task.lastError.slice(0, 300) } : {}),
@@ -157,6 +171,7 @@ export async function runMonitorAction(
       waitingToWake: rows.filter((row) => "waiting" in row).length,
       waitingForYou: rows.filter((row) => row.pendingQuestions.some((question) => question.routedTo === "main")).length,
       waitingForOwner: rows.filter((row) => row.pendingQuestions.some((question) => question.routedTo === "owner")).length,
+      queuedBehindAQuestion: rows.reduce((total, row) => total + (("blocksQueued" in row && row.blocksQueued) ? (row.blocksQueued as { count: number }).count : 0), 0),
       silentOver10Minutes: rows.filter((row) => (row.silentMinutes ?? 0) >= 10).length,
     },
   }

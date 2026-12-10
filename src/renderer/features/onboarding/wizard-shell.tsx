@@ -12,7 +12,7 @@
  */
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react"
 import { motion, useReducedMotion } from "motion/react"
-import { Golem } from "../../components/ui/golem"
+import { SnakeTile } from "../../components/ui/snake"
 import { cn } from "../../lib/utils"
 import { useT } from "../../lib/i18n"
 import { GORA_DURATION, StepTransition, transitionOf, type StepDirection } from "../../lib/gora-motion"
@@ -177,7 +177,7 @@ export function WizardShell({ stepKey, direction = 1, children }: WizardShellPro
         <section className={cn("relative flex min-h-0 min-w-0 flex-col px-12 pb-5 pt-[34px] max-[1090px]:px-9", logMode && "max-[860px]:max-h-[calc(100vh-160px)]")}>
           <div className="flex h-6 items-center justify-between">
             <div className="flex items-center gap-[9px] text-[15px] font-[650] tracking-[-0.01em]">
-              <Golem size={32} className="-my-1" />
+              <SnakeTile size={32} className="-my-1" />
               Gora
             </div>
             <button type="button" data-wizard-help onClick={openHelp} style={{ WebkitAppRegion: "no-drag" } as CSSProperties} className="-mr-2 inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[13.5px] text-muted-foreground transition-colors hover:bg-primary/5 hover:text-foreground">

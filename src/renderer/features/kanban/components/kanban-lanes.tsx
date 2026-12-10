@@ -1,12 +1,12 @@
 import { memo, useMemo, useState, type ReactNode } from "react"
-import { ChevronRight } from "../../../icons/gora"
+import { ChevronRight, Subagents } from "../../../icons/gora"
 import { useT } from "../../../lib/i18n"
 import { cn } from "../../../lib/utils"
 import { ProjectIcon } from "../../../components/ui/project-icon"
 import type { KanbanCardData } from "./kanban-card"
 import { renderCard, STATUS_DOT, STATUS_TITLE_KEY, type KanbanCardHandlers } from "./kanban-column"
 import { useIncrementalList } from "../lib/use-incremental"
-import { BOARD_STATUSES, buildLanes, NO_PROJECT_LANE, type Lane } from "../lib/group-by-project"
+import { BOARD_STATUSES, buildLanes, NO_PROJECT_LANE, SUBAGENT_LANE, type Lane } from "../lib/group-by-project"
 
 /** Cards a lane shows per column before «Ещё N». */
 const PER_CELL = 3
@@ -23,7 +23,7 @@ type KanbanLane = Lane<KanbanCardData>
 function LaneLabel({ lane, name, children }: { lane: KanbanLane; name: string; children?: ReactNode }) {
   return (
     <div className="flex items-center gap-2 min-w-0">
-      {lane.key !== NO_PROJECT_LANE && <ProjectIcon project={lane.project} className="h-4 w-4 rounded-[5px]" />}
+      {lane.key === SUBAGENT_LANE ? <Subagents className="size-4 text-muted-foreground" aria-hidden /> : lane.key !== NO_PROJECT_LANE && <ProjectIcon project={lane.project} className="h-4 w-4 rounded-[5px]" />}
       <span className="truncate text-[13px] font-medium text-foreground" title={name}>
         {name}
       </span>

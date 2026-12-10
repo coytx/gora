@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import { useSetAtom } from "jotai"
-import { GolemTile } from "../../components/ui/golem"
+import { SnakeTile } from "../../components/ui/snake"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,7 +43,7 @@ export function RailBrand({ user = null, showName = false, hidden = false }: { u
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
               <button type="button" aria-label={t("shell.rail.menu")} aria-haspopup="menu" tabIndex={hidden ? -1 : undefined}>
-                <GolemTile size={32} className="gora-rail-brand-mark" />
+                <SnakeTile size={32} className="gora-rail-brand-mark" />
                 {showName ? <span className="gora-sb-lb gora-sb-brand">{BRAND}</span> : null}
               </button>
             </DropdownMenuTrigger>
@@ -52,7 +52,7 @@ export function RailBrand({ user = null, showName = false, hidden = false }: { u
         </Tooltip>
         <DropdownMenuContent side="right" align="start" sideOffset={8} className="w-52 pt-0">
           <div className="flex min-w-0 items-center gap-2 border-b border-hairline px-2 py-2">
-            <GolemTile size={32} />
+            <SnakeTile size={32} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-body font-medium text-foreground">{user?.name || "Gora"}</span>
               {user?.email && <span className="block truncate text-meta text-muted-foreground">{user.email}</span>}

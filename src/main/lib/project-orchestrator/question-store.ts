@@ -36,7 +36,7 @@ export interface TaskQuestion {
   state: TaskQuestionState
   routedTo: "main" | "owner"
   answer: unknown
-  answeredBy: "main" | "owner" | "timeout" | null
+  answeredBy: "main" | "owner" | "timeout" | "default" | null
   rationale: string | null
   ownerQuestion: OwnerQuestionPayload | null
   createdAt: number
@@ -64,7 +64,7 @@ export function toQuestion(row: Row): TaskQuestion {
     state: row.state as TaskQuestionState,
     routedTo: row.routedTo === "owner" ? "owner" : "main",
     answer: parseJson<unknown>(row.answerJson, null),
-    answeredBy: row.answeredBy === "main" || row.answeredBy === "owner" || row.answeredBy === "timeout" ? row.answeredBy : null,
+    answeredBy: row.answeredBy === "main" || row.answeredBy === "owner" || row.answeredBy === "timeout" || row.answeredBy === "default" ? row.answeredBy : null,
     rationale: row.rationale,
     ownerQuestion: parseJson<OwnerQuestionPayload | null>(row.ownerQuestionJson, null),
     createdAt: row.createdAt, mainDeadlineAt: row.mainDeadlineAt, escalatedAt: row.escalatedAt, answeredAt: row.answeredAt,
@@ -158,13 +158,20 @@ export function listDueQuestions(now: number): TaskQuestion[] {
     .all().filter((row) => row.mainDeadlineAt !== null && row.mainDeadlineAt <= now).map(toQuestion)
 }
 
+/** Questions that are the owner's (routed to them or escalated) and still unanswered: the supervisor keeps them visible. */
+export function listOwnerWaitingQuestions(): TaskQuestion[] {
+  return getDatabase().select().from(taskQuestions)
+    .where(and(inArray(taskQuestions.state, [...UNANSWERED_STATES]), eq(taskQuestions.routedTo, "owner")))
+    .all().map(toQuestion)
+}
+
 /**
  * Close a question for good, once: only one caller moves it out of an unanswered state (first answer wins).
  * True when this call did it.
  */
 export function settleQuestion(
   id: string,
-  patch: { state: "answered" | "cancelled"; answer?: unknown; answeredBy?: "main" | "owner" | "timeout"; rationale?: string | null; now: number },
+  patch: { state: "answered" | "cancelled"; answer?: unknown; answeredBy?: "main" | "owner" | "timeout" | "default"; rationale?: string | null; now: number },
 ): boolean {
   const result = getDatabase().update(taskQuestions).set({
     state: patch.state,
@@ -177,7 +184,7 @@ export function settleQuestion(
 }
 
 /** A closed (cancelled) question answered late: the row becomes answered once, so a retry cannot send the answer twice. */
-export function answerClosedQuestion(id: string, patch: { answer: unknown; answeredBy: "main" | "owner"; rationale?: string | null; now: number }): boolean {
+export function answerClosedQuestion(id: string, patch: { answer: unknown; answeredBy: "main" | "owner" | "default"; rationale?: string | null; now: number }): boolean {
   return getDatabase().update(taskQuestions).set({
     state: "answered", answerJson: JSON.stringify(patch.answer), answeredBy: patch.answeredBy, rationale: patch.rationale ?? null, answeredAt: patch.now,
   }).where(and(eq(taskQuestions.id, id), eq(taskQuestions.state, "cancelled"))).run().changes === 1
@@ -201,6 +208,16 @@ export function markQuestionEscalated(id: string, owner: OwnerQuestionPayload | 
 export function rescheduleQuestionDeadline(id: string, deadlineAt: number): boolean {
   return getDatabase().update(taskQuestions).set({ mainDeadlineAt: deadlineAt })
     .where(and(eq(taskQuestions.id, id), inArray(taskQuestions.state, ["open", "orphaned"]), eq(taskQuestions.routedTo, "main"))).run().changes === 1
+}
+
+/**
+ * A question the rules gave to the owner now reads as a normal one (the rules changed after it was stored): it goes back to
+ * the main agent with a fresh deadline. Only an unanswered question that the main agent did not itself hand to the owner.
+ */
+export function rerouteQuestionToMain(id: string, deadlineAt: number): boolean {
+  return getDatabase().update(taskQuestions).set({
+    routedTo: "main", risk: "normal", riskReasons: null, state: "open", escalatedAt: null, mainDeadlineAt: deadlineAt,
+  }).where(and(eq(taskQuestions.id, id), inArray(taskQuestions.state, ["open", "escalated", "orphaned"]), eq(taskQuestions.routedTo, "owner"), isNull(taskQuestions.ownerQuestionJson))).run().changes === 1
 }
 
 /** The run that held the question is gone: it can still be answered, but only as a message to the task. */
@@ -240,7 +257,7 @@ export function cancelTaskQuestions(taskId: string, now: number): number {
 
 // ── orchestrator inbox ──────────────────────────────────────────────────────
 
-export type InboxKind = "task_update" | "question" | "supervisor"
+export type InboxKind = "task_update" | "question" | "supervisor" | "stalled"
 
 export interface InboxRow {
   id: string
@@ -292,6 +309,11 @@ export function enqueueInbox(input: {
     orchestratorChatId: input.orchestratorChatId, kind: input.kind, taskId: input.taskId ?? null, questionId: input.questionId ?? null,
     text: input.text, decision: input.decision ? 1 : 0, dedupeKey: input.dedupeKey ?? null, createdAt: now,
   }).returning().get())
+}
+
+/** Whether the main agent was ever given a row about this question (delivered or not). */
+export function hasInboxForQuestion(questionId: string): boolean {
+  return Boolean(getDatabase().select({ id: orchestratorInbox.id }).from(orchestratorInbox).where(eq(orchestratorInbox.questionId, questionId)).limit(1).get())
 }
 
 export function listUndeliveredInbox(orchestratorChatId?: string): InboxRow[] {

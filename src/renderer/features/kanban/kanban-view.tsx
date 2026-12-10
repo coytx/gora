@@ -35,6 +35,13 @@ import { useStableCards } from "./lib/stable-cards"
 import { mergeNeedsInput, mergeWorking } from "./lib/merge-activity"
 import { openBoardCard } from "./lib/open-card"
 import { useOpenChat } from "../sidebar/use-open-chat"
+import { useBackgroundTasks } from "../background-tasks/use-background-tasks"
+import { subagentList } from "../background-tasks/subagent-list"
+import { SUBAGENT_SUMMARY, subagentBoardCards } from "./lib/subagent-cards"
+import { dockScopeAtom } from "../dock/dock-atoms"
+import { HUB_DOCK_KEY, hubDockContext } from "../dock/dock-model"
+import { useDock } from "../dock/use-dock"
+import { dashboardSectionAtom } from "../agents/atoms"
 import { useNewChatDrafts } from "../agents/lib/drafts"
 import { exportChat, copyChat } from "../agents/lib/export-chat"
 import { AgentsRenameSubChatDialog } from "../agents/components/agents-rename-subchat-dialog"
@@ -50,6 +57,8 @@ export function KanbanView() {
   const setShowNewChatForm = useSetAtom(showNewChatFormAtom)
   const setDesktopView = useSetAtom(desktopViewAtom)
   const setRootView = useSetAtom(rootViewAtom)
+  const setDashboardSection = useSetAtom(dashboardSectionAtom)
+  const dockScope = useAtomValue(dockScopeAtom)
   const openChat = useOpenChat()
 
   // Sidebar state for header controls
@@ -294,8 +303,25 @@ export function KanbanView() {
 
     return result
   }, [chats, drafts, projectsMap, workspacesLoading, workspacesWithPendingQuestions, workspacesWithPendingApprovals, unseenChanges, workspaceFileStats, pinnedChatIds, selectedChatIds])
+  // The main agent's sub-agents (Hub chat): their own cards, apart from the project chats and from the Gora project tasks
+  const hub = trpc.chats.hubId.useQuery(undefined, { staleTime: 5 * 60_000, retry: false })
+  const hubChatId = hub.data?.id ?? null
+  const { openPanel: openHubPanel } = useDock({ projectKey: HUB_DOCK_KEY, ctx: hubDockContext(dockScope), chatId: hubChatId })
+  const hubTasks = useBackgroundTasks(hubChatId ?? "", { enabled: !!hubChatId, primary: true })
+  const hubSubagents = useMemo(() => subagentList(hubTasks), [hubTasks])
+  const laneName = t("shell.board.subagent.lane")
+  // A minute clock for the 24 h cut-off of finished sub-agent cards
+  const [clock, setClock] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setClock(Date.now()), 60_000)
+    return () => clearInterval(timer)
+  }, [])
+  const subagentCards = useMemo(
+    () => (hubChatId ? subagentBoardCards(hubSubagents, { hubChatId, laneName, now: clock, grouping, summaryName: (count) => t("shell.board.subagent.summary", { count }) }) : []),
+    [hubChatId, hubSubagents, laneName, clock, grouping, t],
+  )
   // Unchanged cards keep their object, so the memoised cards skip the render after a refetch
-  const cards = useStableCards(rawCards)
+  const cards = useStableCards(useMemo(() => [...rawCards, ...subagentCards], [rawCards, subagentCards]))
 
   // Pins go to the server too: the auto-archive never takes a pinned chat
   const syncPins = trpc.kanban.syncPins.useMutation()
@@ -366,6 +392,15 @@ export function KanbanView() {
         return
       }
 
+      // A sub-agent opens beside the main chat: the Hub, with that helper in the right panel
+      if (card.subagent) {
+        setDesktopView(null)
+        setRootView("dashboard")
+        setDashboardSection("chat")
+        openHubPanel("tasks", card.subagent.itemId === SUBAGENT_SUMMARY ? undefined : { reveal: { kind: "task", taskId: card.subagent.itemId } })
+        return
+      }
+
       // One click opens the card's chat: leaves the board, claims the chat, switches to the workspace
       openBoardCard(card, {
         openChat: (chatId) => void openChat(chatId),
@@ -378,7 +413,7 @@ export function KanbanView() {
         },
       })
     },
-    [openChat, setSelectedChatId, setSelectedDraftId, setShowNewChatForm, setDesktopView, setRootView, isMultiSelectMode, toggleChatSelection]
+    [openChat, setSelectedChatId, setSelectedDraftId, setShowNewChatForm, setDesktopView, setRootView, setDashboardSection, openHubPanel, isMultiSelectMode, toggleChatSelection]
   )
 
   // Checkbox click handler for multi-select

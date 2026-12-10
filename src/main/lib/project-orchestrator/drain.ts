@@ -125,3 +125,81 @@ export function takeOrchestratorCut(chatId: string): boolean {
     return true
   } catch { return false }
 }
+
+// ── helpers (child runs) stopped together with their task ─────────────────────
+
+/** The reason a helper (subagent, workflow agent, API-agent child) is cancelled with when the drain stops its task. */
+export const DRAIN_CHILD_REASON = "Stopped by a server update"
+
+/** A run that belongs to a parent turn: a subagent, or any run recorded under a parent run. */
+export function isChildRun(run: { target: string; parentRunId?: string | null }): boolean {
+  return run.target === "subagent" || Boolean(run.parentRunId)
+}
+
+export interface DrainStoppedChild {
+  id: string
+  label: string
+}
+
+const childrenKey = (taskId: string) => `task_drain_children:${taskId}`
+
+/** Remember (persisted: a restart follows) that the drain stopped this helper of the task. */
+export function addDrainStoppedChild(taskId: string, child: DrainStoppedChild): void {
+  try {
+    const list = readDrainStoppedChildren(taskId).filter((item) => item.id !== child.id)
+    list.push({ id: child.id, label: child.label.slice(0, 120) })
+    kv.set(childrenKey(taskId), JSON.stringify(list.slice(-20)))
+  } catch { /* best effort: the task still resumes, just without the list */ }
+}
+
+function readDrainStoppedChildren(taskId: string): DrainStoppedChild[] {
+  try {
+    const raw = kv.get(childrenKey(taskId))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is DrainStoppedChild => Boolean(item) && typeof (item as DrainStoppedChild).id === "string")
+  } catch { return [] }
+}
+
+/** Read and clear the list: the note goes into the task's next prompt once. */
+export function takeDrainStoppedChildren(taskId: string): DrainStoppedChild[] {
+  const list = readDrainStoppedChildren(taskId)
+  if (list.length) { try { kv.set(childrenKey(taskId), null) } catch { /* best effort */ } }
+  return list
+}
+
+const chatChildrenKey = (chatId: string) => `orchestrator_drain_children:${chatId}`
+
+/** Remember (persisted) that the drain stopped this helper of a project chat (the main agent's own background helper). */
+export function addDrainStoppedChatChild(chatId: string, child: DrainStoppedChild): void {
+  try {
+    const raw = kv.get(chatChildrenKey(chatId))
+    const old = raw ? (JSON.parse(raw) as DrainStoppedChild[]) : []
+    const list = (Array.isArray(old) ? old : []).filter((item) => item && typeof item.id === "string" && item.id !== child.id)
+    list.push({ id: child.id, label: child.label.slice(0, 120) })
+    kv.set(chatChildrenKey(chatId), JSON.stringify(list.slice(-20)))
+  } catch { /* best effort */ }
+}
+
+/** Read and clear the project chat's list: the note goes into the main agent's next prompt once. */
+export function takeDrainStoppedChatChildren(chatId: string): DrainStoppedChild[] {
+  try {
+    const raw = kv.get(chatChildrenKey(chatId))
+    if (!raw) return []
+    kv.set(chatChildrenKey(chatId), null)
+    const parsed = JSON.parse(raw) as unknown
+    return Array.isArray(parsed) ? parsed.filter((item): item is DrainStoppedChild => Boolean(item) && typeof (item as DrainStoppedChild).id === "string") : []
+  } catch { return [] }
+}
+
+export function clearDrainStoppedChildren(taskId: string): void {
+  try { if (kv.get(childrenKey(taskId))) kv.set(childrenKey(taskId), null) } catch { /* best effort */ }
+}
+
+// i18n-ignore: text for the agent
+export function drainChildrenNote(children: readonly DrainStoppedChild[]): string {
+  const lines = children.map((child) => `- ${child.label || "helper"} (${child.id})`).join("\n")
+  return "Your helpers (subagents) were stopped by the server update and their results are lost, even if they looked finished:\n" +
+    `${lines}\nLook at what they left behind (their worktrees, files, \`subagent_status {runId}\`) and start them again if their part is still needed.`
+}

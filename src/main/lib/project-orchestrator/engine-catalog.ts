@@ -2,6 +2,7 @@ import { claudeReasoningFallback, REASONING_LEVELS, sortReasoningLevels, type Ul
 import type { SubagentCatalog, SubagentCatalogEntry, SubagentProviderKind } from "../../../shared/subagent-selection"
 import { claudeTaskEfforts, claudeTaskUltra, splitTaskEffort, TASK_EFFORT_MAX_LENGTH, ULTRA_EFFORT, ultraTaskEffort } from "../../../shared/task-effort"
 import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
+import { resolveProfile } from "../../../shared/model-profiles"
 import { isClaudeFullModelId, parseModelId } from "./model-catalog"
 
 /**
@@ -27,6 +28,8 @@ export interface EngineModelView {
    * managed Task children. `ultra:<level>` picks the level where the mode keeps one.
    */
   ultra?: UltraMode
+  /** Slow or unreliable by track record: no task is routed to it unless the owner explicitly asked (pass ownerRequested). */
+  explicitOnly?: boolean
 }
 
 export interface EngineProviderView {
@@ -92,9 +95,11 @@ function groupModels(entry: SubagentCatalogEntry): { models: EngineModelView[]; 
         if (model.ultra && !existing.ultra) existing.ultra = model.ultra
         continue
       }
+      const explicitOnly = (model.profile ?? resolveProfile(entry.id, model.id, { kind: entry.kind })).explicitOnly
       const view: EngineModelView = {
         id: model.id,
         ...(name ? { name } : {}),
+        ...(explicitOnly ? { explicitOnly: true } : {}),
         ...(model.efforts?.length ? { efforts: [...model.efforts] } : {}),
         ...(model.ultra ? { ultra: model.ultra } : {}),
       }
@@ -164,9 +169,10 @@ export function describeEngineLine(view: EngineProviderView): string {
   if (view.limited && !view.limitedAdvisory) return `${head}: ${view.limited}. Tasks on it are refused until then: use another provider.`
   const models = view.models.map(model => {
     const ultra = model.ultra ? `ultra ${model.ultra === "native" ? "native" : "fan-out"}` : null
-    if (!model.efforts?.length) return ultra ? `${model.id} [${ultra}]` : model.id
+    const slow = model.explicitOnly ? " (slow/unreliable: explicit only, only if the owner asked)" : ""
+    if (!model.efforts?.length) return (ultra ? `${model.id} [${ultra}]` : model.id) + slow
     const efforts = model.efforts.map(effort => effort === model.defaultEffort ? `${effort}*` : effort).join("|")
-    return `${model.id} [effort ${efforts}${ultra ? `; ${ultra}` : ""}]`
+    return `${model.id} [effort ${efforts}${ultra ? `; ${ultra}` : ""}]${slow}`
   })
   const list = models.length ? `models: ${models.join(", ")}` : "models: not listed (omit model for its default)"
   const fallback = view.defaultModel ? `; default ${view.defaultModel}` : view.ownDefaultModel ? `; default (model omitted) ${view.ownDefaultModel}` : ""

@@ -224,6 +224,18 @@ export const hub = {
     opening: "Открываю чат",
     openFailed: "Не удалось открыть чат",
     backgroundTasks: "Фоновые задачи",
+    subagents: {
+      label: "Суб-агенты",
+      labelRunning: {
+        one: "Суб-агенты: работает {count}",
+        few: "Суб-агенты: работают {count}",
+        many: "Суб-агенты: работают {count}",
+        other: "Суб-агенты: работают {count}",
+      },
+      running: "Работают",
+      finished: "Завершены",
+      empty: "Суб-агентов нет",
+    },
   },
   memory: {
     kindPlural: {

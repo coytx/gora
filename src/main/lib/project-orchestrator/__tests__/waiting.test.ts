@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { DURABLE_WAIT_MAX_MS } from "../attention-marks"
-import { evaluateWake, trailingScheduleWakeup, waitingFromReport, waitingFromWakeup, WAKEUP_MIN_MS, type WakeProbe } from "../waiting"
+import { evaluateWake, isOwnerReviewWait, TIMER_WAIT_MAX_MINUTES, trailingScheduleWakeup, waitingFromReport, waitingFromWakeup, WAKEUP_MIN_MS, type WakeProbe } from "../waiting"
 import { normalizeReportStatus, normalizeTaskReportInput } from "../report-input"
 import { taskReportSchema } from "../types"
 import { statusAfterTurn } from "../brief"
@@ -32,10 +32,70 @@ describe("a waiting report", () => {
     expect(waiting.until).toBe(NOW + 20 * 60_000)
   })
 
-  it("with no condition is woken after the cap, never left forever", () => {
+  it("with no condition at all it is a review wait: no timer, left to the owner, woken after 24 h at the latest", () => {
     const waiting = waitingFromReport(taskReportSchema.parse({ status: "waiting", summary: "w" }), NOW)
+    expect(waiting.wake?.at).toBeUndefined()
     expect(waiting.until).toBe(NOW + DURABLE_WAIT_MAX_MS)
-    expect(waiting.wake).toBeUndefined()
+  })
+
+  it("a wake.owner wait is not woken by the clock at the 60 minute mark or at 23 hours", () => {
+    const waiting = waitingFromReport(taskReportSchema.parse({ status: "waiting", summary: "Home page ready", wake: { owner: true } }), NOW)
+    expect(waiting.wake?.at).toBeUndefined()
+    expect(evaluateWake(waiting, NOW + 61 * 60_000, probe()).due).toBe(false)
+    expect(evaluateWake(waiting, NOW + 23 * 3_600_000, probe()).due).toBe(false)
+    expect(evaluateWake(waiting, NOW + DURABLE_WAIT_MAX_MS, probe()).due).toBe(true)
+  })
+
+  it("a report that is not a waiting report keeps the 24 h cap", () => {
+    expect(waitingFromReport({ summary: "w" }, NOW).until).toBe(NOW + DURABLE_WAIT_MAX_MS)
+  })
+
+  it("a timer alone is cut to an hour, a wait on work keeps its own time", () => {
+    const timer = waitingFromReport(taskReportSchema.parse({ status: "waiting", summary: "w", wake: { afterMinutes: 90 } }), NOW)
+    expect(timer.until).toBe(NOW + 60 * 60_000)
+    expect(timer.wake?.at).toBe(NOW + 60 * 60_000)
+    const work = waitingFromReport(taskReportSchema.parse({ status: "waiting", summary: "w", wake: { tasks: ["t1"], afterMinutes: 180 } }), NOW)
+    expect(work.wake?.at).toBe(NOW + 180 * 60_000)
+    const job = waitingFromReport(taskReportSchema.parse({ status: "waiting", summary: "w", wake: { backgroundJob: true, afterMinutes: 240 } }), NOW)
+    expect(job.wake?.at).toBe(NOW + 240 * 60_000)
+  })
+})
+
+describe("a result that waits for the owner's look", () => {
+  const report = (over: Record<string, unknown>) => taskReportSchema.parse({ status: "waiting", summary: "Home page ready", ...over })
+
+  it("is a waiting report with wake.owner, a long or no timer, or words that ask the owner", () => {
+    expect(isOwnerReviewWait(report({ wake: { owner: true } }))).toBe(true)
+    expect(isOwnerReviewWait(report({ summary: "Waiting for the owner to review the page", wake: { afterMinutes: 1440 } }))).toBe(true)
+    expect(isOwnerReviewWait(report({}))).toBe(true)
+    expect(isOwnerReviewWait(report({ summary: "Готово, ждём вашего ответа", wake: { afterMinutes: 240 } }))).toBe(true)
+  })
+
+  it("keeps a clock wait: a long timer without words for the owner, or a short timer whatever the text says", () => {
+    expect(isOwnerReviewWait(report({ summary: "Usage limit resets at 14:00", wake: { afterMinutes: 180 } }))).toBe(false)
+    expect(isOwnerReviewWait(report({ summary: "Waiting 20 min for deploy; user login check should pass then", wake: { afterMinutes: 20 } }))).toBe(false)
+    expect(isOwnerReviewWait(report({ summary: "Waiting for the owner to review the page", wake: { afterMinutes: 30 } }))).toBe(false)
+    const quota = waitingFromReport(report({ summary: "Usage limit resets at 14:00", wake: { afterMinutes: 180 } }), NOW)
+    expect(quota.wake?.at).toBe(NOW + TIMER_WAIT_MAX_MINUTES * 60_000)
+  })
+
+  it("is not a wait on work, a short timer, or a report of another status", () => {
+    expect(isOwnerReviewWait(report({ wake: { tasks: ["t1"], afterMinutes: 1440 } }))).toBe(false)
+    expect(isOwnerReviewWait(report({ wake: { backgroundJob: true } }))).toBe(false)
+    expect(isOwnerReviewWait(report({ wake: { subagents: true } }))).toBe(false)
+    expect(isOwnerReviewWait(report({ wake: { untilFile: "x" } }))).toBe(false)
+    expect(isOwnerReviewWait(report({ summary: "Waiting for the CI run", wake: { afterMinutes: 30 } }))).toBe(false)
+    expect(isOwnerReviewWait(taskReportSchema.parse({ status: "completed", summary: "done" }))).toBe(false)
+    expect(isOwnerReviewWait(null)).toBe(false)
+  })
+
+  it("«review» as a status is read as a waiting report for the owner", () => {
+    expect(normalizeReportStatus("review")).toBe("waiting")
+    expect(normalizeReportStatus("ready for review")).toBe("waiting")
+    const input = normalizeTaskReportInput({ status: "review", summary: "Site ready" })
+    expect(input.status).toBe("waiting")
+    expect(input.wake).toEqual({ owner: true })
+    expect(isOwnerReviewWait(taskReportSchema.parse({ ...input, generated: false }))).toBe(true)
   })
 })
 

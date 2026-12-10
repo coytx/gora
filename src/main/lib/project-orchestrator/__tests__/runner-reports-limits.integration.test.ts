@@ -366,7 +366,7 @@ describe.skipIf(!process.versions.electron)("tasks interrupted by a server resta
       const text = updates()
       expect(text).toContain('"T10 importer"')
       expect(text).toContain("The server restarted while this task was running. Gora put it back in the queue and it continues from where it stopped")
-      expect(text).toContain("The server restarted in the middle of a tool call of this task. Gora put it back in the queue once")
+      expect(text).toContain("The server restarted in the middle of a tool call of this task. Gora put it back in the queue (at most twice within half an hour)")
       expect(text).not.toContain("Parked by an earlier restart")
       expect(orchestratorPrompts.every((prompt) => prompt.startsWith(TASK_UPDATE_PREFIX))).toBe(true)
     } finally {
@@ -394,13 +394,13 @@ describe.skipIf(!process.versions.electron)("tasks interrupted by a server resta
     }
   })
 
-  it("does not put a task back in the queue a second time: one that was resumed already stays parked", async () => {
+  it("does not put a task back in the queue again and again: one that was resumed twice within half an hour already stays parked", async () => {
     const looping = await makeTask("Takes the server down")
     append(looping.taskSubChatId!, "assistant", "Working on it.")
     updateTask(looping.id, { status: "running", startedAt: new Date() })
     insertDeadRun(looping)
-    // A first restart already put it back in the queue (the runner counts that), and it was interrupted again.
-    kv.set(`task_restart_resumes:${looping.id}`, "1")
+    // Restarts already put it back in the queue twice just now (the runner counts that), and it was interrupted again.
+    kv.set(`task_restart_resumes:${looping.id}`, `2@${Date.now()}`)
     recoverInterruptedRunsOnStartup({ sqlite: () => getSqlite(), log: () => {} })
 
     const { runner, taskTurns, updates } = fakeEngine(() => ({ failed: false, errorText: null }))
@@ -410,6 +410,49 @@ describe.skipIf(!process.versions.electron)("tasks interrupted by a server resta
       expect(taskTurns).toEqual([])
       expect(getTask(looping.id)!.status).toBe("needs_input")
       expect(updates()).toContain("did not continue it by itself")
+    } finally {
+      runner.stop()
+    }
+  })
+
+  it("puts a task back in the queue at once after a second restart too: only the third repeat in half an hour stays parked", async () => {
+    const twice = await makeTask("Cut by two restarts")
+    append(twice.taskSubChatId!, "assistant", "Working on it.")
+    updateTask(twice.id, { status: "running", startedAt: new Date() })
+    insertDeadRun(twice)
+    kv.set(`task_restart_resumes:${twice.id}`, `1@${Date.now()}`)
+    recoverInterruptedRunsOnStartup({ sqlite: () => getSqlite(), log: () => {} })
+
+    const { runner, taskTurns } = fakeEngine((input) => {
+      append(input.subChatId, "assistant", "Finished.")
+      updateTask(getTaskByChat(input.chatId)!.id, { report: REAL_REPORT })
+      return { failed: false, errorText: null }
+    })
+    runner.start()
+    try {
+      await waitFor(() => getTask(twice.id)!, (t) => t.status === "done")
+      expect(taskTurns[0]!.prompt).toContain("Continue working on this task from where you stopped")
+    } finally {
+      runner.stop()
+    }
+  })
+
+  it("resumes counted long ago do not count: two cuts a day apart are not a crash loop", async () => {
+    const spaced = await makeTask("Cut a day apart")
+    append(spaced.taskSubChatId!, "assistant", "Working on it.")
+    updateTask(spaced.id, { status: "running", startedAt: new Date() })
+    insertDeadRun(spaced)
+    kv.set(`task_restart_resumes:${spaced.id}`, `2@${Date.now() - 24 * 3_600_000}`)
+    recoverInterruptedRunsOnStartup({ sqlite: () => getSqlite(), log: () => {} })
+
+    const { runner } = fakeEngine((input) => {
+      append(input.subChatId, "assistant", "Finished.")
+      updateTask(getTaskByChat(input.chatId)!.id, { report: REAL_REPORT })
+      return { failed: false, errorText: null }
+    })
+    runner.start()
+    try {
+      await waitFor(() => getTask(spaced.id)!, (t) => t.status === "done")
     } finally {
       runner.stop()
     }
@@ -439,7 +482,7 @@ describe.skipIf(!process.versions.electron)("tasks interrupted by a server resta
     append(again.taskSubChatId!, "assistant", "Working on it.")
     updateTask(again.id, { status: "running", startedAt: new Date() })
     insertDeadRun(again, [{ type: "tool-input-available", toolCallId: "call-2", toolName: "Bash", input: { command: "make e2e" } }])
-    kv.set(`task_restart_resumes:${again.id}`, "1")
+    kv.set(`task_restart_resumes:${again.id}`, `2@${Date.now()}`)
     recoverInterruptedRunsOnStartup({ sqlite: () => getSqlite(), log: () => {} })
 
     const { runner, taskTurns, updates } = fakeEngine(() => ({ failed: false, errorText: null }))

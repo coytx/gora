@@ -47,7 +47,7 @@ html[data-viewport="phone"] .gora-pc-send svg { width: 20px; height: 20px; }
 .gora-hubtitle { display: flex; flex: none; align-items: center; gap: 8px; min-height: 56px; padding: calc(4px + var(--phone-safe-top, 0px)) 4px 4px; }
 .gora-hubtitle-btn { display: grid; flex: none; place-items: center; width: var(--phone-target, 44px); height: var(--phone-target, 44px); border-radius: 12px; color: hsl(var(--foreground)); -webkit-tap-highlight-color: transparent; }
 .gora-hubtitle-logo { display: grid; flex: none; place-items: center; width: 36px; height: 36px; overflow: hidden; }
-.gora-hubtitle-logo .golem-anim { margin: 0; }
+.gora-hubtitle-logo .snake-anim { margin: 0; }
 .gora-hubtitle-main { display: flex; flex: 1; flex-direction: column; justify-content: center; min-width: 0; min-height: var(--phone-target, 44px); text-align: left; }
 .gora-hubtitle-name { font-size: 17px; font-weight: 700; line-height: 20px; }
 .gora-hubtitle-sub { display: flex; align-items: center; gap: 2px; max-width: 100%; font-size: var(--phone-meta-text, 13px); line-height: 16px; color: hsl(var(--muted-foreground)); }

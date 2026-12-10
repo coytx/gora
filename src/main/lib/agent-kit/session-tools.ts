@@ -65,8 +65,10 @@ export function createAskUserQuestionTool(context: AskUserContext) {
         const message = response.message || "Skipped"
         report(message)
         if (!response.expired) return message
+        // The owner's default was applied: the agent goes on with it, the turn is not stopped.
+        if (response.proceedDefault) return message
         // Out of time: «continue» lets the agent go on with a safe default, «stop» ends the turn with the question open.
-        if (getAskUserWait().onTimeout === "stop") { context.stopTurn(); return ASK_USER_STOP_MESSAGE }
+        if (getAskUserWait().onTimeout === "stop" || (response as { forceStop?: boolean }).forceStop) { context.stopTurn(); return ASK_USER_STOP_MESSAGE }
         return ASK_USER_CONTINUE_MESSAGE
       }
       const answers = (response.updatedInput as { answers?: unknown } | undefined)?.answers

@@ -184,12 +184,12 @@ describe("a Claude turn ends at the SDK result", () => {
 })
 
 describe("the tail of an ended turn", () => {
-  const watch = async (stream: ReturnType<typeof sdkStream>, liveTasks = new Map([["b1", { description: "Run the crawler" }]])) => {
+  const watch = async (stream: ReturnType<typeof sdkStream>, liveTasks = new Map([["b1", { description: "Run the crawler" }]]), extra: { holdMs?: number } = {}) => {
     const woke: BackgroundTaskNotice[][] = []
     const stop = vi.fn(() => stream.end())
     const done = watchClaudeTail({
       iterator: stream, pending: stream.next(), liveTasks, nestedTaskIds: new Set(), subChatId: "sub", sessionId: "session-1",
-      stop, onWake: (notices) => { woke.push(notices) }, log, settleMs: 10, stopWaitMs: 50,
+      stop, onWake: (notices) => { woke.push(notices) }, log, settleMs: 10, stopWaitMs: 50, ...extra,
     })
     await tick()
     return { woke, stop, done }
@@ -219,11 +219,11 @@ describe("the tail of an ended turn", () => {
     expect(woke[0]).toMatchObject([{ taskId: "b1", status: "completed" }])
   })
 
-  it("reports the tasks that were still running as stopped", async () => {
+  it("reports the tasks that were still running as stopped once the hold cap ran out", async () => {
     const stream = sdkStream()
     const live = new Map([["b1", { description: "Run the crawler" }], ["b2", { description: "Dev server" }]])
-    const { woke, done } = await watch(stream, live)
-    stream.push(shellFinished, init)
+    const { woke, done } = await watch(stream, live, { holdMs: 40 })
+    stream.push(shellFinished)
     await done
     expect(woke[0]).toEqual([
       expect.objectContaining({ taskId: "b1", status: "completed" }),
@@ -495,5 +495,150 @@ describe("tasks of a subagent", () => {
     expect(stop).toHaveBeenCalledOnce()
     expect(woke).toHaveLength(1)
     expect(woke[0]).toEqual([expect.objectContaining({ taskId: "b1", status: "completed" })])
+  })
+})
+
+describe("the prompt (stdin) stays open while background work lives", () => {
+  /** The SDK query that records whether the prompt it was given has ended (the SDK then closes the CLI stdin). */
+  function promptWatchingQuery(stream: ReturnType<typeof sdkStream>) {
+    const state = { ended: false }
+    const query = ((args: { prompt: AsyncIterable<unknown> }) => {
+      void (async () => { for await (const _ of args.prompt) { /* the SDK writes each message to stdin */ } state.ended = true })()
+      return stream
+    }) as never
+    return { state, query }
+  }
+
+  it("keeps the prompt open after the result of a turn with a live background job, so a Workflow's agents get answers to their tool permissions", async () => {
+    const stream = sdkStream()
+    const { state: prompt, query } = promptWatchingQuery(stream)
+    const { done } = turn(stream, { query })
+    stream.push(init, shellStarted, answer, result)
+    const streamed = await within(done, "live background shell")
+    if (streamed.kind !== "completed" || !streamed.tail) throw new Error("expected a tail")
+    await tick()
+    expect(prompt.ended).toBe(false)
+    // The tail letting go (the job ended) closes it.
+    streamed.tail.release!()
+    await tick()
+    expect(prompt.ended).toBe(true)
+  })
+
+  it("closes the prompt at the result when nothing runs in the background", async () => {
+    const stream = sdkStream()
+    const { state: prompt, query } = promptWatchingQuery(stream)
+    const { done } = turn(stream, { query })
+    stream.push(init, answer, result)
+    await tick()
+    expect(prompt.ended).toBe(true)
+    stream.end()
+    await within(done, "plain turn")
+  })
+
+  it("the tail releases the prompt when its process ends", async () => {
+    const stream = sdkStream()
+    const release = vi.fn()
+    const live = new Map([["b1", { description: "x" }]])
+    const woke = awaitClaudeTailWake({
+      iterator: stream, pending: stream.next(), liveTasks: live, nestedTaskIds: new Set(), release,
+      subChatId: "sub-release", sessionId: "s", settleMs: 5, stopWaitMs: 5, stop: () => stream.end(), log,
+    })
+    stream.push(shellFinished)
+    await within(woke, "tail wake")
+    expect(release).toHaveBeenCalled()
+  })
+})
+
+describe("other background jobs survive the first notice", () => {
+  const second = { type: "system", subtype: "task_started", task_id: "b2", description: "Wait for regression", task_type: "local_bash" }
+  const secondFinished = { type: "system", subtype: "task_notification", task_id: "b2", status: "completed", output_file: "/tmp/b2.output", summary: "Wait done" }
+  const ownAnswer = { type: "assistant", uuid: "own-1", message: { model: "claude-test", content: [{ type: "text", text: "The first run is done; the rest still runs." }] } }
+
+  function start(stream: ReturnType<typeof sdkStream>, extra: Record<string, unknown> = {}) {
+    const live = new Map<string, { description?: string }>([["b1", { description: "Run the crawler" }], ["b2", { description: "Wait for regression" }]])
+    const stop = vi.fn(() => { void stream.return() })
+    const woke = awaitClaudeTailWake({
+      iterator: stream, pending: stream.next(), liveTasks: live, nestedTaskIds: new Set(),
+      subChatId: "sub-multi", sessionId: "s-multi", settleMs: 10, stopWaitMs: 20, stop, log, ...extra,
+    })
+    return { woke, stop, live }
+  }
+
+  it("does not stop the process while another job runs; wakes once with both notices", async () => {
+    const stream = sdkStream()
+    const { woke, stop } = start(stream)
+    stream.push(shellFinished)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(stop).not.toHaveBeenCalled()
+    stream.push(secondFinished)
+    const notices = await within(woke, "both notices")
+    expect(notices?.map((notice) => notice.taskId)).toEqual(["b1", "b2"])
+    expect(notices?.every((notice) => notice.status === "completed")).toBe(true)
+    expect(backgroundFollowUpPrompt(notices!)).not.toContain("had to be stopped")
+  })
+
+  it("reads the CLI's own turn to its result instead of stopping the process, and keeps what it said", async () => {
+    const stream = sdkStream()
+    const { woke, stop } = start(stream)
+    stream.push(shellFinished, init, ownAnswer)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(stop).not.toHaveBeenCalled()
+    stream.push(result, secondFinished)
+    const notices = await within(woke, "wake after own turn")
+    expect(notices?.map((notice) => notice.taskId)).toEqual(["b1", "b2"])
+    expect(notices?.[0].cliReply).toContain("the rest still runs")
+    expect(backgroundFollowUpPrompt(notices!)).toContain("the rest still runs")
+  })
+
+  it("stops as before when the CLI starts a turn with no other job running", async () => {
+    const stream = sdkStream()
+    const { woke, stop } = start(stream, { liveTasks: new Map([["b1", { description: "Run the crawler" }]]) })
+    stream.push(shellFinished, init, ownAnswer)
+    const notices = await within(woke, "wake on own turn")
+    expect(stop).toHaveBeenCalledOnce()
+    expect(notices?.map((notice) => notice.taskId)).toEqual(["b1"])
+  })
+
+  it("a subagent's task ending does not count as a job that keeps the others alive", async () => {
+    const stream = sdkStream()
+    const live = new Map([["b1", { description: "Run the crawler" }]])
+    const woke = awaitClaudeTailWake({
+      iterator: stream, pending: stream.next(), liveTasks: live, nestedTaskIds: new Set(["n1"]),
+      subChatId: "sub-nested", sessionId: "s-n", settleMs: 10, stopWaitMs: 20, stop: () => { void stream.return() }, log,
+    })
+    stream.push({ type: "system", subtype: "task_notification", task_id: "n1", status: "completed", summary: "x" }, shellFinished)
+    const notices = await within(woke, "nested ignored")
+    expect(notices?.map((notice) => notice.taskId)).toEqual(["b1"])
+  })
+
+  it("the wait cap still ends the wait: the unfinished job comes back stopped next to the notice", async () => {
+    const stream = sdkStream()
+    const expired = vi.fn()
+    const { woke, stop } = start(stream, { maxWaitMs: 60, onWaitExpired: expired })
+    stream.push(shellFinished)
+    const notices = await within(woke, "cap")
+    expect(expired).toHaveBeenCalledOnce()
+    expect(stop).toHaveBeenCalledOnce()
+    expect(notices?.map((notice) => [notice.taskId, notice.status])).toEqual([["b1", "completed"], ["b2", "stopped"]])
+    expect(notices?.[1].summary).toBe(STOPPED_AFTER_WAIT_SUMMARY)
+  })
+
+  it("the hold cap releases a notice held back for a job that never ends", async () => {
+    const stream = sdkStream()
+    const { woke, stop } = start(stream, { holdMs: 60 })
+    stream.push(shellFinished)
+    const notices = await within(woke, "hold cap")
+    expect(stop).toHaveBeenCalledOnce()
+    expect(notices?.map((notice) => notice.taskId)).toEqual(["b1", "b2"])
+    expect(notices?.[1].summary).toBe(STOPPED_WITH_SESSION_SUMMARY)
+  })
+
+  it("a discarded tail still delivers nothing", async () => {
+    const stream = sdkStream()
+    const { woke } = start(stream)
+    stream.push(shellFinished)
+    await tick()
+    stopClaudeTails()
+    expect(await within(woke, "discarded")).toBeNull()
   })
 })

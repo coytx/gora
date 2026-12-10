@@ -24,7 +24,7 @@ vi.mock("../git", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../git")>()),
   mergeDependencyWork: async (cwd: string) => {
     merges.calls.push(cwd)
-    return { merged: ["prerequisite"], failed: [], uncommitted: [], withoutBranch: [] }
+    return { merged: ["prerequisite"], failed: [], autoCommitted: [], uncommitted: [], withoutBranch: [] }
   },
 }))
 

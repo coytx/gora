@@ -902,6 +902,7 @@ export const DEVICE_PROCEDURE_AREAS: Readonly<Record<string, ProcedureAccessSpec
   "subagents.activePlans": { area: "projects", access: "read" },
   "subagents.activeRuns": { area: "chats", access: "read" },
   "subagents.backgroundRuns": { area: "chats", access: "read" },
+  "subagents.workflowAgents": { area: "chats", access: "read" },
   "subagents.runActivity": { area: "chats", access: "read" },
   "subagents.cancel": { area: "chats", access: "write" },
   "subagents.cancelPlan": { area: "projects", access: "write" },

@@ -30,6 +30,8 @@ export function sameCard(a: KanbanCardData, b: KanbanCardData): boolean {
     a.isDraft === b.isDraft &&
     a.isPinned === b.isPinned &&
     a.isSelected === b.isSelected &&
+    a.lane === b.lane &&
+    sameShallow(a.subagent, b.subagent) &&
     sameTime(a.createdAt, b.createdAt) &&
     sameTime(a.updatedAt, b.updatedAt) &&
     sameShallow(a.stats, b.stats) &&

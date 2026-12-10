@@ -46,7 +46,7 @@ describe("project agent guides", () => {
   })
 
   it("the main agent prefers small tasks with disjoint scopes, parallel research and review, pipelined waves, and ultra for very large work", () => {
-    expect(ORCHESTRATOR_GUIDE).toMatch(/several small tasks \(one deliverable each, one module or a few files, disjoint scopePaths\) over one big one/)
+    expect(ORCHESTRATOR_GUIDE).toMatch(/several small tasks \(one deliverable each, one module or a few files\) with NON-overlapping scopePaths over one big one/)
     // Sized by deliverable and files, not by an estimate of minutes the model cannot make.
     expect(ORCHESTRATOR_GUIDE).not.toMatch(/10-20 minutes|over about 30 minutes/)
     expect(ORCHESTRATOR_GUIDE).toMatch(/Research, audits, reviews and test-writing run in parallel with the implementation/)
@@ -125,5 +125,20 @@ describe("project agent guides", () => {
     expect(ORCHESTRATOR_GUIDE).toMatch(/always pass a one-line rationale/)
     expect(ORCHESTRATOR_GUIDE).toMatch(/Nothing escalates to the owner by itself in that mode/)
     expect(ORCHESTRATOR_GUIDE).toMatch(/physically cannot do without the owner \(a password, credential, 2FA code or access/)
+  })
+
+  it("a task agent fixes a test its own change broke instead of asking, and says so in its report", () => {
+    expect(TASK_AGENT_GUIDE).toMatch(/fails only because of YOUR change/)
+    expect(TASK_AGENT_GUIDE).toMatch(/last migration/)
+    expect(TASK_AGENT_GUIDE).toMatch(/about 20 lines at most, no behaviour change/)
+    expect(TASK_AGENT_GUIDE).toMatch(/Out of scope: <file> - <why>/)
+    expect(ORCHESTRATOR_GUIDE).toMatch(/fixed with the smallest edit and listed under Out of scope in your report, not asked about/)
+  })
+
+  it("a task agent writes its default so Gora can apply it, and a small brief keeps heavy gates for the integration task", () => {
+    expect(TASK_AGENT_GUIDE).toMatch(/"Default if no answer: <what you will do>"/)
+    expect(TASK_AGENT_GUIDE).toMatch(/"\(Recommended\)"/)
+    expect(TASK_AGENT_GUIDE).toMatch(/never applied/)
+    expect(ORCHESTRATOR_GUIDE).toMatch(/heavy gates \(e2e, docker, screenshots at several widths\) belong to one integration task at the end/)
   })
 })

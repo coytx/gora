@@ -5,7 +5,9 @@ import { useTimeAgo } from "../lib/time-ago-clock"
 import { cn } from "../../../lib/utils"
 import type { SubChatStatus } from "../lib/derive-status"
 import { LoadingDot, QuestionIcon, ArchiveIcon } from "../../../components/ui/icons"
-import { Pin } from "../../../icons/gora"
+import { Pin, Subagents } from "../../../icons/gora"
+import type { BackgroundStatus } from "../../background-tasks/model"
+import { SubagentStatusMark } from "../../background-tasks/subagent-status-mark"
 import { Checkbox } from "../../../components/ui/checkbox"
 import { ProjectIcon } from "../../../components/ui/project-icon"
 import {
@@ -39,6 +41,10 @@ export interface KanbanCardData {
   stats?: { fileCount: number; additions: number; deletions: number }
   isPinned?: boolean
   isSelected?: boolean
+  /** A sub-agent of the main agent (not a chat): its card shows the engine and opens that helper beside the main chat. */
+  subagent?: { itemId: string; engine: string; title: string; status: BackgroundStatus; /** Set on the by-status summary card: how many sub-agents it stands for. */ count?: number }
+  /** The swimlane it belongs to when it is not its project's (`group-by-project.ts`). */
+  lane?: string
 }
 
 interface KanbanCardProps {
@@ -209,6 +215,25 @@ export const KanbanCard = memo(function KanbanCard({
       </div>
     </div>
   )
+
+  // A sub-agent is not a chat: no pin, rename, export or archive, only «open». A quiet one-line card (outline, no fill),
+  // so it does not pass for a project chat. The engine is in the tooltip: the card is narrow and the title matters more.
+  if (card.subagent) {
+    const sub = card.subagent
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        data-subagent-card={sub.itemId}
+        title={[sub.title, sub.engine].filter(Boolean).join(" · ")}
+        className="group relative flex w-full cursor-pointer items-center gap-2 rounded-[14px] border border-hairline px-3 py-1.5 text-left transition-colors duration-75 hover:bg-fill-1"
+      >
+        <Subagents className="size-3.5 flex-shrink-0 text-muted-foreground" aria-hidden />
+        <span className="block min-w-0 flex-1 truncate text-body">{card.name}</span>
+        <SubagentStatusMark status={sub.status} label={sub.status === "failed" || sub.status === "interrupted" ? t("shell.board.subagent.failed") : undefined} />
+      </button>
+    )
+  }
 
   // Don't show context menu for drafts
   if (card.isDraft) {

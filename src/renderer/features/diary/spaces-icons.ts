@@ -2,7 +2,7 @@
  * Every icon of the Spaces screen, by what it does. One function, one icon, everywhere on the screen; no icon stands
  * for two functions (spaces-icons.test.ts). A space's own mark is content, picked by the owner (shared/space-icons).
  */
-import { GoraAvatar } from "../../components/ui/golem"
+import { GoraAvatar } from "../../components/ui/snake"
 import {
   Archive, ArrowLeft, ArrowUpRight, AtSign, Box, BoxPlus, CalendarDays, CircleOff, CircleX, Download, FileText, Files, Folder, FolderInput, FolderOpen,
   FolderPlus, History, MessageCircle, LayoutGrid, ListTree, ListX, MessageSquarePlus, MessagesSquare, MoreHorizontal, Paperclip, Pencil, PanelRight, Pin, Plus, Search,

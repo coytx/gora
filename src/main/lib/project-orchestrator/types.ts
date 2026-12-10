@@ -61,6 +61,10 @@ export const taskReportSchema = z.object({
     afterMinutes: z.number().int().min(1).max(24 * 60).optional(),
     untilFile: z.string().min(1).max(500).optional(),
     untilPid: z.number().int().min(1).optional(),
+    subagents: z.boolean().optional(),
+    backgroundJob: z.boolean().optional(),
+    /** The result is ready and only the owner has to look: the main chat is told, the owner is reminded (waiting.ts isOwnerReviewWait). */
+    owner: z.boolean().optional(),
   }).optional(),
   /** The checks the report rests on, as `verify` answered them (cached or ran) with the evidence log: the orchestrator reads these instead of re-running. */
   verification: z.array(taskVerificationSchema).max(50).optional(),

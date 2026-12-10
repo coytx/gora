@@ -29,14 +29,29 @@ const MANAGED_TASK_PART_TYPES: ReadonlySet<string> = new Set([
   "tool-mcp__acp-ai-sdk-tools__Task",
 ])
 
+/** Kimi/Qwen call their delegation tool «Agent»: the same card as Task. */
+const AGENT_PART_TYPES: ReadonlySet<string> = new Set(["tool-Agent"])
+
+/** The ACP proxy's `{ toolCallId, toolName, args }` wrapper around the real input (the parts of Kimi's «Subagent task» keep it). */
+function proxiedArgs(input: any): any {
+  if (input && typeof input === "object" && typeof input.toolName === "string" && input.args && typeof input.args === "object" && !Array.isArray(input.args)) return input.args
+  return input
+}
+
 /**
  * A managed Task reads like the SDK Task tool, whichever provider called it.
  * Codex wraps the call as `{ server, tool, arguments }`: the card reads the
- * arguments. Any other part is returned as it is.
+ * arguments. Kimi's `tool-Agent` and a `tool-Task` that still carries the
+ * proxy wrapper `{ toolCallId, toolName, args }` read the same way. Any other part is returned as it is.
  */
 export function normalizeManagedTaskPart(part: any): any {
-  if (!part || typeof part !== "object" || !MANAGED_TASK_PART_TYPES.has(part.type)) return part
+  if (!part || typeof part !== "object") return part
+  if (part.type === "tool-Task") {
+    const unwrapped = proxiedArgs(part.input)
+    return unwrapped === part.input ? part : { ...part, input: unwrapped }
+  }
+  if (!MANAGED_TASK_PART_TYPES.has(part.type) && !AGENT_PART_TYPES.has(part.type)) return part
   const input = part.input
-  const args = input && typeof input === "object" && input.arguments && typeof input.arguments === "object" ? input.arguments : input
+  const args = input && typeof input === "object" && input.arguments && typeof input.arguments === "object" ? input.arguments : proxiedArgs(input)
   return { ...part, type: "tool-Task", input: args }
 }
