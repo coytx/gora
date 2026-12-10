@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.115 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.116 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 

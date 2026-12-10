@@ -8,6 +8,20 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.116] - 2026-12-10
+
+### Added
+- Sub-agents in the Hub: a header button listing running and finished helper runs, and a lane on the task board.
+- The coil-snake brand: new app, tray, favicon and PWA icons, and pixel-art snake animations in the chat.
+- Updates from GitHub Releases: signed per-platform update manifests are published with each release.
+
+### Fixed
+- A pack of latency fixes in the chat and the task runner.
+- Agent questions now carry the agent's declared default answer, and a task no longer waits for hours on an unanswered question.
+- Background jobs started by a turn survive its end, and the task waits for them instead of reporting done.
+- A restart drain now also waits for helper runs.
+- Task guidance: test only what changed.
+
 ## [0.0.115] - 2026-12-08
 
 ### Fixed
