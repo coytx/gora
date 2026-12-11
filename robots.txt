@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://coytx.github.io/gora/sitemap.xml
