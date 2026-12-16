@@ -8,11 +8,11 @@ import { eq } from "drizzle-orm"
 import path from "node:path"
 import { z } from "zod"
 import { assertDevicePath } from "../../device-file-scope"
-import { chats, getDatabase, projects } from "../../db"
+import { chats, getDatabase, projects, subChats } from "../../db"
 import { claudeHomePath } from "../../claude-home"
 import { claudeConfigDirFor } from "../../engines/claude/config"
 import { getRuntime } from "../../../runtime"
-import { canSeeProject, viewerOf } from "../../project-visibility"
+import { canSeeProject, isOwnerCaller, viewerOf } from "../../project-visibility"
 import { type SessionPanelData, collectSessionEnv, createInstructionFile } from "../../session-panel/info"
 import { publicProcedure, router, type Context } from "../index"
 
@@ -36,9 +36,12 @@ export const sessionPanelRouter = router({
   get: owner.input(input).query(async ({ ctx, input: args }): Promise<SessionPanelData> => {
     const { chat, project, workdir } = chatOf(ctx, args.chatId)
     const hub = chat.kind === "hub"
+    // The config dir is the sub-chat of THIS chat; the owner's ~/.claude/CLAUDE.md is the owner's alone (a member sees the project's files only).
+    const sub = args.subChatId ? getDatabase().select().from(subChats).where(eq(subChats.id, args.subChatId)).get() : null
+    if (args.subChatId && (!sub || sub.chatId !== chat.id)) throw new TRPCError({ code: "NOT_FOUND", message: "Chat not found" })
     const env = await collectSessionEnv({
       workdir: hub ? null : workdir,
-      userClaudeMd: claudeHomePath("CLAUDE.md"),
+      userClaudeMd: isOwnerCaller(ctx) ? claudeHomePath("CLAUDE.md") : null,
       configDir: args.subChatId ? claudeConfigDirFor(args.subChatId) : null,
     })
     return {

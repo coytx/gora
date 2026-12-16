@@ -16,9 +16,14 @@ describe("glass", () => {
     expect(resolveGlass({ enabled: true, dark: true, reducedTransparency: false, electronMac: true }).surface).toBe("native")
     expect(resolveGlass({ enabled: true, dark: true, reducedTransparency: false, electronMac: false }).surface).toBe("mesh")
   })
-  it("never blurs the work surface or the message list", () => {
-    const rule = css.split("}").find((r) => r.includes("> .gora-main-surface")) ?? ""
-    expect(rule).not.toContain("backdrop-filter")
-    expect(css).toContain("backdrop-filter")
+  it("makes only the window background glass: no backdrop-filter, panels stay solid", () => {
+    expect(css).not.toContain("backdrop-filter")
+    const rules = css.split("}")
+    const stage = rules.find((r) => r.includes("[data-dashboard-surface],") && r.includes(".gora-statusbar")) ?? ""
+    expect(stage).toContain("background: transparent")
+    // the panels, the composer and the popovers are never given a transparent fill
+    for (const rule of rules.filter((r) => /gora-main-sidebar|gora-main-surface|composer|popover/.test(r.split("{")[0] ?? ""))) {
+      expect(rule).not.toMatch(/background:\s*transparent/)
+    }
   })
 })

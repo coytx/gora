@@ -23,6 +23,7 @@ export interface PurgeJobLike {
 export function isPurgeConfirmed(typed: string, count: number): boolean {
   const value = typed.trim().toLowerCase()
   if (count <= 0 || value.length === 0) return false
+  // i18n-ignore: the typed confirmation word is matched against the owner's input, not shown
   return value === String(count) || value === "удалить" || value === "delete"
 }
 

@@ -124,7 +124,7 @@ describe("real run", () => {
     expect(report.containersStopped).toBe(1)
     expect(report.containersRemoved).toBe(1)
     expect(report.askFirst.map((a) => a.target)).toEqual(["stray"])
-    expect(report.line).toMatch(/Освобождено .* ГБ, остановлено 1 контейнеров/)
+    expect(report.line).toMatch(/(Освобождено|Freed) .* (ГБ|GB), (остановлено|stopped) 1 /)
   })
 
   it("a dirty worktree is only stripped of ignored regenerable folders", async () => {

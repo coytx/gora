@@ -334,6 +334,8 @@ export const srvMisc: Messages<typeof source> = {
     name: "Server self-cleaning",
     line: "Cleanup: freed {gb} GB, stopped {containers}.",
     containers: { one: "{count} container", other: "{count} containers" },
+    summaryDone: "Freed {gb} GB, stopped {count} containers",
+    summaryDry: "Can free {gb} GB, stop {count} containers",
     asks: { one: "{count} finding is not covered by the rules: write \"clean up\" and I will ask.", other: "{count} findings are not covered by the rules: write \"clean up\" and I will ask." },
   },
 }

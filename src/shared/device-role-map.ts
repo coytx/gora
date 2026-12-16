@@ -690,9 +690,10 @@ export const DEVICE_PROCEDURE_AREAS: Readonly<Record<string, ProcedureAccessSpec
   "projects.deleteMany": { area: "projects", access: "write" },
   "projects.deletePlan": { area: "projects", access: "read" },
   "projects.ensureHome": { area: "projects", access: "write" },
-  "projects.purgeJobs": { area: "projects", access: "read", ownerOnly: true },
+  // owner-only reads classed as writes so ownerOnly bites (see designFigma below)
+  "projects.purgeJobs": { area: "projects", access: "write", ownerOnly: true },
   "projects.purgeMany": { area: "projects", access: "write", ownerOnly: true },
-  "projects.purgePlan": { area: "projects", access: "read", ownerOnly: true },
+  "projects.purgePlan": { area: "projects", access: "write", ownerOnly: true },
   "projects.get": { area: "projects", access: "read" },
   "projects.list": { area: "projects", access: "read" },
   "projects.listServerDirectories": { area: "projects", access: "read" },

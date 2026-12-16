@@ -105,6 +105,7 @@ vi.mock("../../../ui/dropdown-menu", () => {
   return Object.fromEntries(["DropdownMenu", "DropdownMenuContent", "DropdownMenuItem", "DropdownMenuSeparator", "DropdownMenuSub", "DropdownMenuSubContent", "DropdownMenuSubTrigger", "DropdownMenuTrigger"].map(name => [name, Wrapper]))
 })
 // Model choice lives in the shared models pane, covered by its own tests.
+vi.mock("../../../../features/settings/janitor-settings", () => ({ JanitorSettings: () => null })) // its own queries are not under test here
 vi.mock("../../../../features/settings/models/models-settings-pane", () => ({ ModelsSettingsPane: () => { fixture.queries.push("models"); return <div>MODELS_PANE</div> } }))
 vi.mock("../../../ui/switch", () => ({ Switch: ({ checked }: { checked: boolean }) => <input type="checkbox" checked={checked} readOnly /> }))
 

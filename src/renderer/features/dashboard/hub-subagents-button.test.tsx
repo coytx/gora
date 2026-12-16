@@ -69,11 +69,13 @@ describe("the Hub header's sub-agents button", () => {
   })
 
   it("draws every status its own way: stopped is grey, failed red with its reason, stalled amber", async () => {
+    // Fixed finish times: the list is newest-first, and two Date.now() calls can land on the same or the next millisecond.
+    const finishedAt = Date.now()
     tasks = {
-      running: [item({ status: "stalled" }), item({ id: "run:q", status: "queued" })],
+      running: [item({ status: "stalled", startedAt: finishedAt - 60_000 }), item({ id: "run:q", status: "queued", startedAt: finishedAt - 61_000 })],
       finished: [
-        item({ id: "run:s", status: "stopped", reason: "Остановлен", finishedAt: Date.now() }),
-        item({ id: "run:u", status: "uncertain", reason: "Итог неизвестен", finishedAt: Date.now() }),
+        item({ id: "run:s", status: "stopped", reason: "Остановлен", finishedAt }),
+        item({ id: "run:u", status: "uncertain", reason: "Итог неизвестен", finishedAt: finishedAt - 1000 }),
       ],
     }
     await render()

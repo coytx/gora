@@ -17,6 +17,7 @@ import {
   attributeContainer, cacheDirsOf, type Attribution, decideContainer, formatGb, hasReapingInit, porcelainCountsAsWork, isProtectedContainer, isRegenerableName, isSafeArtifactPath, isSafeWorktreePath,
   IGNORED_ONLY_DIRS, overCap, selectArtifacts, selectWorktrees, zombiesByParent, DAY_MS, GB, type ArtifactEntry, type JContainer, type TaskScope, type WorktreeRow,
 } from "./policy"
+import { tm } from "../i18n"
 import { normalizeJanitorSettings, readJanitorSettings, type JanitorSettings } from "./settings"
 
 export type JanitorArea = "containers" | "localModel" | "worktrees" | "artifacts" | "docker" | "caches" | "processes"
@@ -472,7 +473,7 @@ async function sweepProcesses(deps: JanitorDeps, dryRun: boolean, actions: Janit
 }
 
 export function summaryLine(report: Pick<JanitorReport, "freedBytes" | "containersStopped" | "dryRun">): string {
-  return `${report.dryRun ? "Можно освободить" : "Освобождено"} ${formatGb(report.freedBytes)} ГБ, остановлено ${report.containersStopped} контейнеров`
+  return tm(report.dryRun ? "srvMisc.janitor.summaryDry" : "srvMisc.janitor.summaryDone", { gb: formatGb(report.freedBytes), count: report.containersStopped })
 }
 
 export async function runJanitor(deps: JanitorDeps, options: { dryRun: boolean; trigger?: JanitorReport["trigger"]; areas?: readonly JanitorArea[] }): Promise<JanitorReport> {

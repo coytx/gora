@@ -47,6 +47,7 @@ export const DESKTOP_API_DECISIONS: Readonly<Record<string, { handling: DesktopA
   claimChat: { handling: "substitute", note: "always granted (cross-tab lock: phase 5)" },
   releaseChat: { handling: "substitute", note: "no-op" },
   focusChatOwner: { handling: "substitute", note: "false" },
+  setGlass: { handling: "hide", note: "macOS vibrancy only; the web paints its own mesh" },
   toggleDevTools: { handling: "hide", note: "browser devtools" },
   unlockDevTools: { handling: "hide", note: "browser devtools" },
   setBadge: { handling: "substitute", note: "navigator.setAppBadge" },

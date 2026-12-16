@@ -3,8 +3,10 @@
  * the task's scope (overlap, failing, red, broken, не работает ...), the agent gets ONE nudge back to fix it or
  * to say why it is not its own. The check never repeats for the same task, so a report is never blocked forever.
  */
+// i18n-ignore: patterns over agent report text, not interface text
 const OWN_DEFECT_WORDS = /overlap|\bfail(s|ed|ing)?\b|\bred\b|broken|\bbroke\b|doesn'?t work|not working|не работа|перекрыва|перекрыт|сломан|падает|падают|упал/i
 /** Items that already say why they are not the task's own are left alone. */
+// i18n-ignore: patterns over agent report text, not interface text
 const OWN_DEFECT_JUSTIFIED = /out of scope|outside (my|the|this) (task'?s? )?scope|not (mine|my scope)|blocked on|belongs to|pre-?existing|вне (моей |зоны|скоупа|задачи)|не моя|не в моей|блокиру|ждёт|ждет/i
 
 const nudged = new Set<string>()

@@ -331,6 +331,7 @@
   "runtime.whoami",
   "serviceJobs.chatOf",
   "serviceJobs.start",
+  "sessionPanel.get",
   "sharedFiles.list",
   "sharedFiles.read",
   "sharedFiles.write",

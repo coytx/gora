@@ -586,6 +586,7 @@ export const projectsRouter = router({
     .input(z.object({ ids: z.array(z.string()).min(1).max(200), confirm: z.string().max(40) }))
     .mutation(async ({ input }) => {
       const typed = input.confirm.trim().toLowerCase()
+      // i18n-ignore: the typed confirmation word is matched against the owner's input, not shown
       if (typed !== String(new Set(input.ids).size) && typed !== "удалить" && typed !== "delete") {
         throw new TRPCError({ code: "BAD_REQUEST", message: tm("srvConnection.projects.purgeConfirm") })
       }

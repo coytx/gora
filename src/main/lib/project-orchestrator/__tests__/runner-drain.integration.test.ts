@@ -32,6 +32,9 @@ vi.mock("../../db", async (importOriginal) => {
     if (db) return db
     sqlite = new Database(join(state.dir, "agents.db"))
     sqlite.pragma("foreign_keys = ON")
+    // A throwaway database: no fsync per write (a slow CI disk made every task step take seconds and the waits below time out).
+    sqlite.pragma("synchronous = OFF")
+    sqlite.pragma("journal_mode = MEMORY")
     registerSqliteFunctions(sqlite)
     db = drizzle(sqlite, { schema })
     migrateDatabase(db, REPO_MIGRATIONS_DIR)
