@@ -23,7 +23,7 @@ html[data-glass="on"] #root { background: transparent !important; }
 html[data-glass="on"] [data-dashboard-titlebar],
 html[data-glass="on"] [data-dashboard-surface],
 html[data-glass="on"] .gora-statusbar { background: transparent; }
-html[data-glass="on"][data-glass-surface="native"] [data-dashboard-titlebar] { background: hsl(225 22% 5% / 0.58); }
+html[data-glass="on"][data-glass-surface="native"] [data-dashboard-titlebar] { background: hsl(225 18% 6% / 0.82); }
 html[data-glass="on"][data-glass-surface="mesh"] [data-dashboard-titlebar] { background: hsl(226 22% 6% / 0.35); }
 
 /* The panels float on the glass: a hairline edge and a soft shadow so they read as separate solid sheets */
