@@ -29,6 +29,9 @@ export const SERVER_EXTERNALS = [
   "@openai/codex",
   "@openai/codex-*",
   "ws",
+  // ssh2's optional native addons: left as failing requires, so ssh2 uses its pure-JS fallbacks
+  "cpu-features",
+  "*.node",
 ]
 
 /** Fail the build on any import of "electron" (or "electron/...") from server code. */

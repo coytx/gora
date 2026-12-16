@@ -55,6 +55,9 @@ export default defineConfig({
           "better-sqlite3",
           "@prisma/client",
           "@anthropic-ai/claude-agent-sdk", // ESM module - must use dynamic import
+          // ssh2's optional native addons (cpu-features, sshcrypto.node): left out so its pure-JS fallbacks load
+          "cpu-features",
+          /\.node$/,
         ],
         output: {
           format: "cjs",

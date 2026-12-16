@@ -73,7 +73,7 @@ beforeAll(async () => {
   await build({ entryPoints: [join(repo, "src/server/release-cli.ts")], outfile: cliBundle, bundle: true, platform: "node", target: "node20", format: "cjs", define: { GORA_RELEASE_CLI_MAIN: "true" }, logLevel: "error" })
   const serverBundle = join(work, "update-server.cjs")
   await build({
-    entryPoints: [join(repo, "src/main/updater/__tests__/e2e/server-entry.ts")], outfile: serverBundle, bundle: true, platform: "node", target: "node22", format: "cjs", logLevel: "error", keepNames: true,
+    entryPoints: [join(repo, "src/main/updater/__tests__/e2e/server-entry.ts")], outfile: serverBundle, bundle: true, platform: "node", target: "node22", format: "cjs", logLevel: "error", keepNames: true, external: ["cpu-features", "*.node"],
     // The same bundling choices as scripts/build-server.mjs (bundled ESM packages call createRequire(import.meta.url)).
     banner: { js: 'const __gora_import_meta_url = require("node:url").pathToFileURL(__filename).href;' },
     define: { "process.env.GORA_SERVER_VERSION": JSON.stringify(VERSION), "import.meta.url": "__gora_import_meta_url", "import.meta.env": "{}" },
