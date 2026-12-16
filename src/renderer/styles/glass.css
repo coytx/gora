@@ -2,17 +2,10 @@
  * Liquid glass (dark theme). One switch: <html data-glass="on"> (lib/glass.ts writes it: the «Стекло» setting is on, the theme
  * is dark, the system does not ask for reduced transparency). <html data-glass-surface> says what is behind the app:
  *   native  macOS desktop: the BrowserWindow is transparent with vibrancy, so the blurred desktop is the backdrop
- *   mesh    web, phone, Windows and Linux: nothing to blur, so a soft gradient «mesh» is painted behind the panels
- * Blur sits only on fixed chrome (sidebar, dock, composer, popovers, status bar, phone bars). The work surface and the
- * message list get a translucent fill and no backdrop-filter, so scrolling a long chat never re-blurs anything.
+ *   mesh    web, phone, Windows and Linux: nothing to blur, so a soft gradient «mesh» is painted instead
+ * Only the window's own background (the stage around the panels, the strip above them, the status bar) is glass.
+ * The panels themselves (sidebar, chat, dock, composer, menus) keep their solid fills.
  */
-html[data-glass="on"] {
-  --glass-edge: hsl(0 0% 100% / 0.08);
-  --glass-edge-soft: hsl(0 0% 100% / 0.05);
-  --glass-fill: 220 10% 15%;
-  --glass-blur: blur(30px) saturate(160%);
-  --glass-shadow: 0 6px 20px hsl(0 0% 0% / 0.28);
-}
 
 /* The backdrop of the web / phone / non-mac window */
 html[data-glass="on"][data-glass-surface="mesh"]:root,
@@ -23,71 +16,21 @@ html[data-glass="on"][data-glass-surface="mesh"]:root body {
     radial-gradient(62% 48% at 72% 104%, hsl(192 90% 48% / 0.26), transparent 72%),
     hsl(226 22% 6%) fixed !important;
 }
-html[data-glass="on"][data-glass-surface="mesh"]:root #root { background: transparent !important; }
+html[data-glass="on"]:root body,
+html[data-glass="on"] #root { background: transparent !important; }
 
-/* The stage: the window itself. Native: a dark tint over the vibrancy; mesh: nothing, the gradient is the stage */
+/* The stage: the window itself. Native: a light dark tint over the blurred desktop; mesh: the gradient shows through */
 html[data-glass="on"] [data-dashboard-titlebar],
-html[data-glass="on"] [data-dashboard-surface] { background: transparent; }
-html[data-glass="on"][data-glass-surface="native"] [data-dashboard-titlebar] { background: hsl(225 20% 5% / 0.5); }
-html[data-glass="on"] [data-dashboard-surface] { --glass-a: 0.4; }
+html[data-glass="on"] [data-dashboard-surface],
+html[data-glass="on"] .gora-statusbar { background: transparent; }
+html[data-glass="on"][data-glass-surface="native"] [data-dashboard-titlebar] { background: hsl(225 22% 5% / 0.58); }
+html[data-glass="on"][data-glass-surface="mesh"] [data-dashboard-titlebar] { background: hsl(226 22% 6% / 0.35); }
 
-/* Panels: lighter translucent fill, hairline highlight, soft shadow. Blur only on the small fixed ones */
-html[data-glass="on"] .gora-main-sidebar {
-  background: hsl(var(--glass-fill) / 0.5);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: inset 0 1px 0 var(--glass-edge), inset 0 0 0 1px var(--glass-edge-soft), var(--glass-shadow);
-}
+/* The panels float on the glass: a hairline edge and a soft shadow so they read as separate solid sheets */
+html[data-glass="on"] .gora-main-sidebar,
 html[data-glass="on"] [data-dashboard-surface] > .gora-main-surface {
-  background: hsl(220 12% 10% / 0.56);
-  box-shadow: 0 0 0 1px var(--glass-edge-soft), var(--glass-shadow);
-}
-html[data-glass="on"] [data-right-dock][data-dock-frame] {
-  background: hsl(var(--glass-fill) / 0.58);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: inset 1px 0 0 var(--glass-edge-soft), inset 0 1px 0 var(--glass-edge);
-}
-html[data-glass="on"] .gora-statusbar,
-html[data-glass="on"] .gora-settings-workspace,
-html[data-glass="on"] .settings-header { background: transparent; }
-/* The dock engine paints its groups and tab strip with --tl-background; the frame's glass fill must show through */
-html[data-glass="on"] [data-dock-frame] .dv-dockview,
-html[data-glass="on"] [data-dock-frame] .dv-groupview,
-html[data-glass="on"] [data-dock-frame] .dv-tabs-and-actions-container,
-html[data-glass="on"] [data-dock-frame] .dv-grid-view { background: transparent; }
-
-/* The composer lies on the chat: a frosted pill with a light edge */
-html[data-glass="on"] .gora-composer {
-  background: hsl(var(--glass-fill) / 0.5);
-  border-color: var(--glass-edge);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: inset 0 1px 0 var(--glass-edge), var(--glass-shadow);
+  box-shadow: 0 0 0 1px hsl(0 0% 100% / 0.06), 0 8px 28px hsl(0 0% 0% / 0.35);
 }
 
-/* Popovers and menus (overlay-styles.ts): about 80% opaque, so the text keeps AA contrast over any backdrop */
-html[data-glass="on"] .gora-glass-pop {
-  background: hsl(222 12% 12% / 0.8);
-  border-color: var(--glass-edge);
-  -webkit-backdrop-filter: blur(34px) saturate(170%);
-  backdrop-filter: blur(34px) saturate(170%);
-  box-shadow: inset 0 1px 0 var(--glass-edge), 0 12px 36px hsl(0 0% 0% / 0.4);
-}
-
-/* Phone: the same glass on the bars and sheets, the mesh behind */
-html[data-glass="on"][data-viewport="phone"] .gora-phone-stage,
-html[data-glass="on"][data-viewport="phone"] .gora-phone-screen { background: transparent; --glass-a: 0.55; }
-html[data-glass="on"][data-viewport="phone"] .gora-pb,
-html[data-glass="on"][data-viewport="phone"] .gora-pj-head {
-  background: hsl(var(--glass-fill) / 0.62);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
-}
-html[data-glass="on"][data-viewport="phone"] .gora-ps {
-  background: hsl(222 12% 12% / 0.84);
-  -webkit-backdrop-filter: blur(34px) saturate(170%);
-  backdrop-filter: blur(34px) saturate(170%);
-  box-shadow: inset 0 1px 0 var(--glass-edge);
-}
+/* Phone: the mesh behind the screen, the bars and sheets stay solid */
+html[data-glass="on"][data-viewport="phone"] .gora-phone-stage { background: transparent; }

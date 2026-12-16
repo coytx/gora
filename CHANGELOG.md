@@ -19,7 +19,7 @@ Nothing yet.
 - Owner questions from the main agent only: a card in the main chat, a «Questions for you» block on the board and on «All projects», and Telegram; helpers no longer ask the owner directly.
 - Private projects behind a 4–6 digit PIN, sidebar ordering by hand or by last message.
 - Telegram messages keep their formatting (code, bold, lists).
-- Liquid glass: the dark theme gets a frosted, blurred background (vibrancy on macOS, a soft gradient on web and phone), with a «Glass» setting.
+- Liquid glass: the window background around the panels becomes frosted dark glass (vibrancy on macOS, a soft gradient on web and phone); the panels stay solid, with a «Glass» setting.
 
 ### Fixed
 - A stale model pick sent by a client no longer breaks a Hub turn; the chat's stored model or the default is used instead.
