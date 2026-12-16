@@ -220,7 +220,7 @@ it("with the engine's report, a tab is on screen when the engine says so and the
   expect(isTabShown(open, "tasks", ctx)).toBe(true)
   expect(isTabShown(open, "changes", ctx)).toBe(false)
   // a closed dock shows nothing, whatever the engine last reported
-  expect(isTabShown(defaultDockState(), "files", ctx)).toBe(false)
+  expect(isTabShown(dockReducer(defaultDockState(), { type: "close", dock: "right" }, ctx), "files", ctx)).toBe(false)
 })
 
 it("with the engine's report, the key of a tab that is on screen hides the whole dock, even for a former section", () => {

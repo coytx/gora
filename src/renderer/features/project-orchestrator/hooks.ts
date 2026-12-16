@@ -76,6 +76,7 @@ export function useProjectOrchestratorEvents() {
     const u = utilsRef.current
     // The task board's «В работе» / «Нужен ответ» follow the same run and task events
     void u.kanban.activity.invalidate()
+    void u.projectOrchestrator.ownerQuestions.invalidate()
     if (batch.overview) {
       void u.projectOrchestrator.overview.invalidate()
       void u.projectOrchestrator.headlessRuns.invalidate()

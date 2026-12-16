@@ -33,8 +33,8 @@ class NoopResizeObserver {
   disconnect() {}
 }
 
-// «Сведения» starts closed (DEFAULT_CLOSED): it is under «+»; the other four are in the one default group
-const TABS: TabId[] = ["preview", "changes", "files", "tasks", "details"]
+// «Цель» starts closed (DEFAULT_CLOSED): it is under «+»; the other four are in the one default group
+const TABS: TabId[] = ["preview", "changes", "files", "tasks", "goal"]
 const SCOPE = "chat-1"
 const PROJECT = "p1"
 
@@ -165,7 +165,7 @@ const groupsOf = (a: DockviewApi) => a.groups.map((g) => g.panels.map((p) => p.i
 it("shows the default arrangement of the tabs that apply and publishes what is on screen", async () => {
   await mount()
   expect(api).toBeTruthy()
-  // One group, the tabs that start open in strip order; «Сведения» is closed
+  // One group, the tabs that start open in strip order; «Цель» is closed
   expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks"]])
   expect(store.get(dockV2ShownAtom)[PROJECT]).toEqual(["preview"])
 })
@@ -241,7 +241,7 @@ it("a narrow window shows every tab in one group and leaves the saved layout alo
 it("a chat without a working copy parks its tabs and gets them back in the same group", async () => {
   seedTwoGroups()
   const rerender = await mount()
-  await rerender({ applicable: ["files", "tasks", "details"] })
+  await rerender({ applicable: ["files", "tasks", "goal"] })
   await act(async () => void (await sleep(20)))
   expect(groupsOf(api!)).toEqual([["files"], ["tasks"]])
   await rerender({ applicable: TABS })
@@ -260,13 +260,13 @@ it("«Открыть X» brings the tab forward in its group", async () => {
 
 it("«Открыть X» for a closed tab reopens it in its group and shows it", async () => {
   await mount()
-  expect(api!.getPanel("details")).toBeUndefined()
-  await act(async () => void store.set(dockV2ActivateAtom, { projectKey: PROJECT, tab: "details", nonce: 1 }))
+  expect(api!.getPanel("goal")).toBeUndefined()
+  await act(async () => void store.set(dockV2ActivateAtom, { projectKey: PROJECT, tab: "goal", nonce: 1 }))
   await act(async () => void (await sleep(40)))
-  expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks", "details"]])
-  expect(api!.getPanel("details")!.group.activePanel?.id).toBe("details")
-  expect(store.get(dockV2ShownAtom)[PROJECT]).toEqual(["details"])
-  expect(readDockStoreV2().projects[PROJECT].closed).not.toContain("details")
+  expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks", "goal"]])
+  expect(api!.getPanel("goal")!.group.activePanel?.id).toBe("goal")
+  expect(store.get(dockV2ShownAtom)[PROJECT]).toEqual(["goal"])
+  expect(readDockStoreV2().projects[PROJECT].closed).not.toContain("goal")
 })
 
 const WITH_ARTIFACT: TabId[] = [...TABS, "artifact"]
@@ -325,7 +325,7 @@ it("a layout from a different generation of dockview data is not trusted: bad tr
   writeProfileItem(DOCK_V2_STORAGE_KEY, JSON.stringify({ v: 2, projects: { [PROJECT]: bad } }))
   resetDockV2ForTests()
   await mount()
-  // files is there once, the rest of the applicable tabs were placed around it; «Сведения» stays closed
+  // files is there once, the rest of the applicable tabs were placed around it; «Цель» stays closed
   expect(treeTabs(dockviewToTree(api!.toJSON())).sort()).toEqual(["changes", "files", "preview", "tasks"])
 })
 
@@ -499,7 +499,7 @@ it("× closes a tab: it leaves the group, is saved as closed and is listed under
   expect(readDockStoreV2().projects[PROJECT].closed).toContain("files")
   expect(getDockPortalNode(id)).toBe(node)
   await pointerDown(document.querySelector("[data-dock-add-tab]")!)
-  expect(Array.from(document.querySelectorAll("[data-dock-add-item]")).map((n) => n.getAttribute("data-dock-add-item"))).toEqual(["files", "details"])
+  expect(Array.from(document.querySelectorAll("[data-dock-add-item]")).map((n) => n.getAttribute("data-dock-add-item"))).toEqual(["files", "goal"])
 })
 
 it("closing the shown tab shows its right neighbour", async () => {
@@ -526,12 +526,12 @@ it("«+» sits in the group's left actions after the tabs, lists the closed tabs
   expect(add.getAttribute("aria-label")).toBe("Добавить вкладку")
   expect(add.closest(".dv-left-actions-container")).not.toBeNull()
   await pointerDown(add)
-  expect(Array.from(document.querySelectorAll("[data-dock-add-item]")).map((n) => n.getAttribute("data-dock-add-item"))).toEqual(["details"])
-  await act(async () => void (document.querySelector('[data-dock-add-item="details"]') as HTMLElement).click())
+  expect(Array.from(document.querySelectorAll("[data-dock-add-item]")).map((n) => n.getAttribute("data-dock-add-item"))).toEqual(["goal"])
+  await act(async () => void (document.querySelector('[data-dock-add-item="goal"]') as HTMLElement).click())
   await act(async () => void (await sleep(40)))
-  expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks", "details"]])
-  expect(api!.getPanel("details")!.group.activePanel?.id).toBe("details")
-  expect(readDockStoreV2().projects[PROJECT].closed).not.toContain("details")
+  expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks", "goal"]])
+  expect(api!.getPanel("goal")!.group.activePanel?.id).toBe("goal")
+  expect(readDockStoreV2().projects[PROJECT].closed).not.toContain("goal")
   // Nothing is closed any more: no «+»
   expect(document.querySelector("[data-dock-add-tab]")).toBeNull()
 })
@@ -542,9 +542,9 @@ it("a closed tab opened from «+» of the second group joins that group", async 
   const adds = document.querySelectorAll("[data-dock-add-tab]")
   expect(adds.length).toBe(2)
   await pointerDown(adds[1])
-  await act(async () => void (document.querySelector('[data-dock-add-item="details"]') as HTMLElement).click())
+  await act(async () => void (document.querySelector('[data-dock-add-item="goal"]') as HTMLElement).click())
   await act(async () => void (await sleep(40)))
-  expect(groupsOf(api!)).toEqual([["preview", "files"], ["changes", "tasks", "details"]])
+  expect(groupsOf(api!)).toEqual([["preview", "files"], ["changes", "tasks", "goal"]])
 })
 
 it("there is no «+» while no applicable tab is closed", async () => {
@@ -606,7 +606,7 @@ it("«Сбросить раскладку» in the «⋯» menu brings back the 
   await act(async () => void (document.querySelector("[data-dock-reset]") as HTMLElement).click())
   await act(async () => void (await sleep(40)))
   expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks"]])
-  expect(readDockStoreV2().projects[PROJECT].closed).toEqual(["details", "results", "goal", "structure", "artifact", "verify"])
+  expect(readDockStoreV2().projects[PROJECT].closed).toEqual(["results", "goal", "structure", "artifact", "verify"])
 })
 
 it("the side of the chat is in the «⋯» menu too", async () => {

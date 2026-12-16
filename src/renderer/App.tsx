@@ -8,6 +8,7 @@ import { ProjectQuickSettings } from "./features/work-projects/project-quick-set
 import { Provider as JotaiProvider, useAtom, useAtomValue, useSetAtom } from "jotai"
 import { ThemeProvider, useTheme } from "next-themes"
 import { useEffect, useMemo, useRef, useState } from "react"
+import { useGlassEffect } from "./lib/glass"
 import { Toaster } from "sonner"
 import { TooltipProvider } from "./components/ui/tooltip"
 import { ConfirmDialogHost } from "./components/ui/confirm-dialog"
@@ -57,6 +58,7 @@ import { TransferredProfileScreen } from "./components/transferred-profile-scree
  */
 function ThemedToaster() {
   const { resolvedTheme } = useTheme()
+  useGlassEffect()
 
   return (
     <Toaster

@@ -24,7 +24,8 @@ describe("dock atoms", () => {
     store.set(a.dockDispatchAtom, { type: "open", tab: "files" })
     store.set(a.dockDispatchAtom, { type: "open", tab: "terminal" })
     expect(store.get(a.dockStateAtomFamily("p1")).layout.right).toMatchObject({ open: true, activeUpper: "files" })
-    expect(store.get(a.dockStateAtomFamily("p2")).layout.right.open).toBe(false)
+    // a project nobody touched starts from the default: the session panel is open
+    expect(store.get(a.dockStateAtomFamily("p2")).layout.right.open).toBe(true)
     expect(store.get(a.dockStateAtomFamily("hub")).layout.sections.terminal.open).toBe(false)
     const saved = JSON.parse(localStorage.getItem("local:gora:dock:v1")!)
     expect(Object.keys(saved.projects)).toEqual(["p1"])
@@ -36,7 +37,7 @@ describe("dock atoms", () => {
     const store = createStore()
     store.set(a.dockDispatchAtom, { type: "open", tab: "tasks", projectKey: "hub", ctx: { hub: true } })
     expect(store.get(a.dockStateAtomFamily("hub")).layout.right.open).toBe(true)
-    expect(store.get(a.dockStateAtomFamily("none")).layout.right.open).toBe(false)
+    expect(store.get(a.dockStateAtomFamily("none")).layout.right.open).toBe(true)
   })
 
   it("does not persist maximize or the level-C side", async () => {
@@ -46,8 +47,8 @@ describe("dock atoms", () => {
     store.set(a.dockDispatchAtom, { type: "toggleMaximize", dock: "right" })
     expect(store.get(a.dockStateAtomFamily("p1")).maximized).toBe("right")
     const saved = JSON.parse(localStorage.getItem("local:gora:dock:v1")!)
-    expect(saved.projects.p1.maximized).toBeUndefined()
-    expect(saved.projects.p1.narrowSide).toBeUndefined()
+    expect(saved?.projects?.p1?.maximized).toBeUndefined()
+    expect(saved?.projects?.p1?.narrowSide).toBeUndefined()
     const fresh = await load()
     expect(createStore().get(fresh.dockStateAtomFamily("p1")).maximized).toBeNull()
     expect(createStore().get(fresh.dockStateAtomFamily("p1")).layout.right.open).toBe(true)
@@ -146,7 +147,7 @@ describe("dock atoms", () => {
     store.set(a.dockScopeAtom, { projectKey: "p1", chatId: "c1", ctx: { hasWorktree: true } })
     expect(store.get(a.dockStoreAtom).seed).toBeUndefined()
     expect(store.get(a.dockStateAtomFamily("p1")).layout).toMatchObject({ right: { open: true }, sections: { tasks: { open: true } } })
-    expect(store.get(a.dockStateAtomFamily("p2")).layout).toMatchObject({ right: { open: false }, sections: { tasks: { open: false } } })
+    expect(store.get(a.dockStateAtomFamily("p2")).layout).toMatchObject({ right: { open: true }, sections: { tasks: { open: false } } })
     expect(JSON.parse(localStorage.getItem("local:gora:dock:v1")!).seed).toBeUndefined()
   })
 

@@ -3,7 +3,6 @@ import { Provider, createStore } from "jotai"
 import React, { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { sessionInfoAtom } from "../../../lib/atoms"
 import { TooltipProvider } from "../../../components/ui/tooltip"
 import { currentTodosAtomFamily } from "../../agents/atoms"
 import { overviewCollapsedAtom } from "./tab-state"
@@ -19,6 +18,11 @@ vi.mock("../../../lib/trpc", () => ({
 }))
 vi.mock("../../details-sidebar/widget-section", () => ({
   WidgetSection: ({ children }: { children: React.ReactNode }) => <section>{children}</section>,
+}))
+vi.mock("../../session-panel/session-panel", () => ({
+  SessionPanel: (props: { chatId: string; subChatId: string | null; onOpenMcpSettings?: () => void }) => (
+    <button data-testid="session-panel" data-chat={props.chatId} data-sub={props.subChatId ?? ""} onClick={props.onOpenMcpSettings} />
+  ),
 }))
 vi.mock("../../details-sidebar/sections/plans-widget", () => ({ PlansWidget: () => <div data-testid="plan-runs" /> }))
 
@@ -141,44 +145,19 @@ describe("Запуски плана", () => {
   })
 })
 
-describe("MCP", () => {
-  const sessionWith = (statuses: Array<"connected" | "failed" | "needs-auth" | "pending">) =>
-    ({
-      tools: [],
-      plugins: [],
-      skills: [],
-      mcpServers: statuses.map((status, i) => ({ name: `s${i}`, status })),
-    }) as never
-
-  it("is one line: server count and errors", async () => {
-    const store = createStore()
-    store.set(sessionInfoAtom, { "sc-1": sessionWith(["connected", "connected", "connected", "failed"]) })
-    await render(baseProps(), store)
-    expect(text()).toContain("MCP · 4 сервера, 1 с ошибкой")
+describe("Сессия", () => {
+  it("opens with the session panel of the active sub-chat, above the steps", async () => {
+    await render(baseProps(), withSteps())
+    const panel = document.querySelector('[data-testid="session-panel"]') as HTMLElement
+    expect(panel.dataset.chat).toBe("chat-1")
+    expect(panel.dataset.sub).toBe("sc-1")
+    expect(panel.compareDocumentPosition(button("Шаги")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it("opens the MCP settings on a click", async () => {
+  it("hands the MCP settings to the panel's connectors", async () => {
     const onOpenMcpSettings = vi.fn()
-    const store = createStore()
-    store.set(sessionInfoAtom, { "sc-1": sessionWith(["connected"]) })
-    await render(baseProps({ onOpenMcpSettings }), store)
-    await act(async () => button("MCP · 1 сервер")!.click())
+    await render(baseProps({ onOpenMcpSettings }))
+    await act(async () => (document.querySelector('[data-testid="session-panel"]') as HTMLElement).click())
     expect(onOpenMcpSettings).toHaveBeenCalledTimes(1)
-  })
-
-  it("says so when the session has no servers", async () => {
-    const store = createStore()
-    store.set(sessionInfoAtom, { "sc-1": sessionWith([]) })
-    await render(baseProps(), store)
-    expect(text()).toContain("MCP · не подключены")
-  })
-
-  it("never shows another sub-chat's session", async () => {
-    const store = createStore()
-    // The last session of another chat (another project) reported two servers.
-    store.set(sessionInfoAtom, { "sc-other": sessionWith(["connected", "connected"]) })
-    await render(baseProps(), store)
-    expect(text()).toContain("MCP · сессия ещё не запускалась")
-    expect(text()).not.toContain("2 сервера")
   })
 })

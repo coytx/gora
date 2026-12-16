@@ -376,3 +376,27 @@ describe("a waiting report", () => {
     expect(resolveTaskExecution(task, runs).status).toBe("needs_input")
   })
 })
+
+describe("background wake turns", () => {
+  const wake = (overrides: Partial<TaskExecutionRun> = {}) =>
+    run({ status: "completed", finishedAt: 21_000, backgroundWake: true, ...overrides })
+
+  it("keeps done when a wake turn ended without a report", () => {
+    const result = resolveTaskExecution(task(), [wake()])
+    expect(result).toMatchObject({ status: "done", finishedAt: 10_000 })
+  })
+
+  it("keeps done when the wake turn ended with a non-blocking report", () => {
+    const report = { ...oldReport, runId: "current-root" }
+    expect(resolveTaskExecution(task({ report }), [wake()]).status).toBe("done")
+  })
+
+  it("lets a wake turn that reports a block reopen the task", () => {
+    const report = { ...oldReport, status: "blocked" as const, runId: "current-root" }
+    expect(resolveTaskExecution(task({ report }), [wake()]).status).toBe("needs_input")
+  })
+
+  it("still reopens done after an ordinary follow-up turn without a report", () => {
+    expect(resolveTaskExecution(task(), [wake({ backgroundWake: false })]).status).toBe("needs_input")
+  })
+})

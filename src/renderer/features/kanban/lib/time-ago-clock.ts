@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react"
-import { formatTimeAgo } from "../../../lib/utils/format-time-ago"
+import { useT } from "../../../lib/i18n"
+import { formatAgo } from "../../work-projects/work-projects-model"
 
 /**
  * One shared clock for every relative time on the board: a single 30 s timer (only while a card is mounted and the
@@ -40,11 +41,9 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useTimeAgo(timestamp: Date | undefined): string {
-  return useSyncExternalStore(
-    subscribe,
-    () => formatTimeAgo(timestamp),
-    () => formatTimeAgo(timestamp),
-  )
+  const t = useT()
+  const label = () => (timestamp ? formatAgo(timestamp, t) : t("shell.sidebar.ago.now"))
+  return useSyncExternalStore(subscribe, label, label)
 }
 
 /** Test hook: how many components wait on the clock. */

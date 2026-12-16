@@ -11,7 +11,7 @@ import { firstLine, type TaskAttention } from "../../../shared/task-attention"
 import { currentLocale, translate } from "../../lib/i18n"
 import { formatLimitErrorMessage } from "../../../shared/usage-limits-format"
 import { parseLimitError, stripLimitTag } from "../../../shared/usage-limits-parse"
-import { isWaitingForMain, taskReasonText, taskStatusLabel } from "../project-orchestrator/task-status"
+import { isWaitingForMain, isWaitingOwnJob, taskReasonText, taskStatusLabel } from "../project-orchestrator/task-status"
 import { providerLabel } from "./engine-label"
 
 export { engineLabel, providerLabel, runModelLabel } from "./engine-label"
@@ -33,6 +33,10 @@ export interface BackgroundTaskSource {
   dismissed?: boolean
   /** Whose answer an open question waits for (`main`: the project's main agent). */
   waitingFor?: "main" | "owner" | null
+  /** The open question that waits for the owner (shown as the row's reason; the card is in the main chat). */
+  ownerQuestion?: { items: Array<{ question: string }> } | null
+  /** The project's main chat, where an owner question's card is. */
+  orchestratorChatId?: string | null
   /** The system agent the task runs as (`gora_agents.id`). */
   agentId?: string | null
   /** The tasks it waits for (they start it by themselves when done). */
@@ -42,7 +46,7 @@ export interface BackgroundTaskSource {
   /** A server restart interrupted it and it has not run since. */
   interruptedByRestart?: boolean
   /** The task said it is waiting for something (a lock, a deploy it watches). */
-  waiting?: { reason: string; until: number } | null
+  waiting?: { reason: string; until: number; durable?: boolean; wake?: { backgroundJob?: boolean } | null } | null
   /** Why it is parked without having asked anything (no report, an empty result, a lost question). */
   parkedReason?: string | null
   /** The newest tool call of its current run. */
@@ -104,7 +108,7 @@ export interface BackgroundItem {
   task: BackgroundTaskSource | null
   /** A running task's newest tool call and its own «waiting» declaration: the row's live line. */
   liveStep?: { tool: string; label: string | null; at: number } | null
-  waiting?: { reason: string; until: number } | null
+  waiting?: { reason: string; until: number; durable?: boolean; wake?: { backgroundJob?: boolean } | null } | null
 }
 
 export interface BackgroundTasks {
@@ -306,9 +310,17 @@ function cancelledReason(task: BackgroundTaskSource): string | null {
   return key ? translate(key) : null
 }
 
+/** The owner's question text instead of the generic «ждёт ответа владельца» (cut to a line). */
+function ownerQuestionReason(task: BackgroundTaskSource): string | null {
+  if (task.status !== "needs_input" || task.waitingFor !== "owner") return null
+  const line = (task.ownerQuestion?.items[0]?.question ?? "").replace(/\s+/g, " ").trim()
+  return line ? (line.length > 120 ? `${line.slice(0, 119).trimEnd()}…` : line) : null
+}
+
 function taskItem(task: BackgroundTaskSource, children: BackgroundItem[], all: readonly BackgroundTaskSource[] = []): BackgroundItem {
   // A task parked on a question for the main agent waits like a queued one: it needs nothing from the owner.
-  const status = isWaitingForMain(task) ? "queued" : TASK_STATUS[task.status] ?? "stopped"
+  // One that waits for its own background run is working, not asking anybody.
+  const status = isWaitingForMain(task) ? "queued" : isWaitingOwnJob(task) ? "running" : TASK_STATUS[task.status] ?? "stopped"
   const running = isRunningStatus(status)
   return {
     id: `task:${task.id}`,
@@ -318,7 +330,7 @@ function taskItem(task: BackgroundTaskSource, children: BackgroundItem[], all: r
     model: null,
     effort: null,
     status,
-    reason: cancelledReason(task) ?? (task.status === "needs_input" ? task.parkedReason ?? null : null) ?? taskReasonText(task) ?? waitingForText(task, all) ?? (status === "queued" || status === "stopped" ? taskStatusLabel(task) : null),
+    reason: ownerQuestionReason(task) ?? cancelledReason(task) ?? (task.status === "needs_input" ? task.parkedReason ?? null : null) ?? taskReasonText(task) ?? waitingForText(task, all) ?? (status === "queued" || status === "stopped" ? taskStatusLabel(task) : null),
     createdAt: task.createdAt,
     startedAt: task.startedAt,
     finishedAt: running ? null : task.finishedAt ?? task.updatedAt,
@@ -327,7 +339,7 @@ function taskItem(task: BackgroundTaskSource, children: BackgroundItem[], all: r
     output: task.report?.summary ?? (status === "failed" ? task.attention?.error ?? task.lastError : null),
     children,
     stop: running ? { kind: "task", taskId: task.id } : null,
-    openChatId: task.taskChatId,
+    openChatId: task.waitingFor === "owner" && task.ownerQuestion && task.orchestratorChatId ? task.orchestratorChatId : task.taskChatId,
     task,
     liveStep: task.status === "running" || task.status === "stalled" ? task.currentStep ?? null : null,
     waiting: task.waiting ?? null,

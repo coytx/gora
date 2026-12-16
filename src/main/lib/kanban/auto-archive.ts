@@ -14,10 +14,14 @@
  * chat at once: the board announces them («Ещё N уйдут в архив через …») and they go when their time comes. The worktree is kept. The archiving is
  * `archiveWorkspaceChat`, the code `chats.archive` runs, so «Отменить» and the archive popover work for it.
  *
- * Held too long is not held forever: a chat quiet for `STALE_HOLD_DAYS` (7 like auto-apply's window, or the setting if longer) no longer waits
- * for a result card, an unaccepted version or uncommitted tracked files, because nothing ever settles those for work
- * that old (auto-apply skips it). Its worktree and branch stay and «Архив» restores it, so no work is lost. A running
- * task, a running run, a pending plan, a task waiting for an answer and pinned/`off` chats are held for as long as they last.
+ * Held too long is not held forever. In a project where auto-apply is on (nothing asks the owner to accept any more),
+ * a chat quiet for the setting no longer waits for a result card, an unaccepted version or uncommitted tracked files:
+ * auto-apply either took the work or cannot (partial or cancelled work, a main folder with unsaved edits in the same
+ * files), and the card would hold the chat for ever. In a project kept by hand the limit is `STALE_HOLD_DAYS` (7, or the
+ * setting if longer). Its worktree and branch stay and «Архив» restores it, so no work is lost; the project's main chat
+ * gets one line naming what was archived with work not added. A running task, a running run, a plan waiting in a
+ * chat that is not a finished task's, a task waiting for an answer and pinned/`off` chats are held for as long as they
+ * last. The plan of a finished (done, failed, cancelled) task is its deliverable, so it does not hold the chat.
  * Untracked files (build artefacts, screenshots, lockfiles) do not count as uncommitted work; a worktree whose git cannot
  * be read keeps its chat and says why in the log.
  *
@@ -30,6 +34,9 @@ import { getSqlite } from "../db"
 import { getJson, setJson } from "../db/kv"
 import { archiveWorkspaceChat } from "../chat-archive"
 import { chatHasOpenVersion, chatResultStates } from "../preview-results"
+import { tm } from "../i18n"
+import { postOrchestratorStatus } from "../project-orchestrator/status-note"
+import { autoApplyOn, readAutoApply, setApplyError } from "../preview-results/apply-state"
 import { getRunRegistry } from "../runs/registry"
 import { subChatIdsOfChats } from "../sub-chat-transcript-cache"
 import { pendingPlanApprovalsOfSubChats } from "../project-orchestrator/chat-attention"
@@ -190,6 +197,10 @@ export interface ArchiveSignals {
   isDirty(candidate: ArchiveCandidate): Promise<boolean>
   /** The chat's work holds changes the owner has not accepted or rejected yet. */
   hasOpenVersion(chatId: string): Promise<boolean>
+  /** Auto-apply takes finished work of this project by itself (read live). Missing = off: the old, longer hold. */
+  autoApplyOn?(projectId: string): boolean
+  /** Projects that keep «Принять в сайт» by hand right now (read live; toggling a project later is respected). */
+  autoApplyOff?(): string[]
 }
 
 /** Gora's own metadata folder at the worktree root; it is not the owner's work. */
@@ -250,11 +261,28 @@ export function defaultSignals(): ArchiveSignals {
         return true
       }
     },
+    autoApplyOn: (projectId) => autoApplyOn(projectId),
+    autoApplyOff: () => {
+      try {
+        return readAutoApply().off
+      } catch {
+        return []
+      }
+    },
   }
 }
 
 const TERMINAL_RUN_STATUSES = "'completed','failed','cancelled','interrupted','uncertain'"
 const OPEN_TASK_STATUSES = "'queued','running','needs_input','stalled'"
+const TERMINAL_TASK_STATUSES = "'done','failed','cancelled'"
+
+/** Task chats whose task is over: a plan waiting in one is the task's deliverable, nobody can approve it any more. */
+function finishedTaskChatIds(sqlite: Sqlite, chatIds: readonly string[]): Set<string> {
+  if (chatIds.length === 0) return new Set()
+  const rows = sqlite.prepare(`SELECT task_chat_id AS id FROM project_tasks WHERE status IN (${TERMINAL_TASK_STATUSES})`).all() as Array<{ id: string | null }>
+  const wanted = new Set(chatIds)
+  return new Set(rows.flatMap((row) => (row.id && wanted.has(row.id) ? [row.id] : [])))
+}
 
 interface Row {
   id: string
@@ -317,12 +345,14 @@ export async function selectAutoArchive(options: {
   const waiting = signals.waitingResultChatIds()
 
   const off = options.off ?? new Set<string>()
-  const staleMs = Math.max(options.days, STALE_HOLD_DAYS) * DAY_MS
+  const liveOff = new Set(signals.autoApplyOff?.() ?? [])
+  const byHandMs = Math.max(options.days, STALE_HOLD_DAYS) * DAY_MS
   const held = { waitingResult: 0, dirty: 0, openVersion: 0 }
-  // A waiting result card holds a chat only until it is stale: nothing settles the card of work that old
-  const isStale = (row: Row) => now - row.lastAt >= staleMs
+  // A waiting result card holds a chat only until it is stale. With auto-apply on nothing asks the owner to decide, and
+  // the work auto-apply cannot take (partial, cancelled, blocked by unsaved edits) never settles: stale = the setting
+  const isStale = (row: Row) => now - row.lastAt >= (signals.autoApplyOn?.(row.projectId) ? quietFor : byHandMs)
   let rows = doneChatRows(sqlite).filter((row) => {
-    if (options.pinned.has(row.id) || off.has(row.projectId) || busy.has(row.id)) return false
+    if (options.pinned.has(row.id) || off.has(row.projectId) || liveOff.has(row.projectId) || busy.has(row.id)) return false
     if (waiting.has(row.id) && !isStale(row)) {
       if (now - row.lastAt >= quietFor) held.waitingResult++
       return false
@@ -331,7 +361,8 @@ export async function selectAutoArchive(options: {
   })
   if (rows.length === 0) return { due: [], upcoming: [], held, staleWaiting: [] }
   const planChats = await signals.pendingPlanChatIds(subChatIdsOfChats(sqlite, rows.map((row) => row.id)))
-  rows = rows.filter((row) => !planChats.has(row.id))
+  const finishedTasks = planChats.size > 0 ? finishedTaskChatIds(sqlite, [...planChats]) : new Set<string>()
+  rows = rows.filter((row) => !planChats.has(row.id) || finishedTasks.has(row.id))
 
   const candidates: ArchiveCandidate[] = rows.map((row) => ({
     id: row.id,
@@ -340,7 +371,9 @@ export async function selectAutoArchive(options: {
     branch: row.branch,
     lastActivityAt: row.lastAt,
     eligibleAt: Math.max(row.lastAt, options.since ?? 0) + quietFor,
-    stale: isStale(row),
+    // Only a waiting card that auto-apply left unsettled is let go at the setting without the git checks; any other chat
+    // (an unmerged version or tracked changes with no card, auto-apply still retrying) keeps them until the long limit.
+    stale: waiting.has(row.id) ? isStale(row) : now - row.lastAt >= byHandMs,
   }))
   const dueCheap = candidates.filter((candidate) => candidate.eligibleAt <= now)
   const upcoming = candidates.filter((candidate) => candidate.eligibleAt > now)
@@ -400,6 +433,38 @@ export async function autoArchiveStatus(options: { now?: number; signals?: Archi
   return { days, last, upcoming, active: pins.synced, total }
 }
 
+/** The apply errors of chats that are archived, trashed or gone: nothing will retry them, they only fill the store. */
+function clearErrorsOfArchivedChats(sqlite: Sqlite): void {
+  try {
+    const stored = getJson<Record<string, unknown>>("results.applyErrors", sqlite) ?? {}
+    for (const chatId of Object.keys(stored)) {
+      const row = sqlite.prepare("SELECT archived_at AS archivedAt, deleted_at AS deletedAt FROM chats WHERE id = ?").get(chatId) as { archivedAt: number | null; deletedAt: number | null } | undefined
+      if (!row || row.archivedAt !== null || row.deletedAt !== null) setApplyError(chatId, null)
+    }
+  } catch (error) {
+    console.warn("[kanban] auto-archive: apply errors not cleaned:", error instanceof Error ? error.message : error)
+  }
+}
+
+/** One line per project's main chat: which chats went to the archive with work that was not added to the site. */
+function noteArchivedWithWork(sqlite: Sqlite, chatIds: string[]): void {
+  try {
+    const byMain = new Map<string, string[]>()
+    for (const chatId of chatIds) {
+      const row = sqlite
+        .prepare("SELECT t.orchestrator_chat_id AS main, c.name AS name FROM project_tasks t JOIN chats c ON c.id = t.task_chat_id WHERE t.task_chat_id = ?")
+        .get(chatId) as { main: string | null; name: string | null } | undefined
+      if (!row?.main) continue
+      byMain.set(row.main, [...(byMain.get(row.main) ?? []), row.name?.trim() || chatId])
+    }
+    for (const [main, names] of byMain) {
+      postOrchestratorStatus(main, tm("srvMisc.orchestrator.archivedWithWork", { count: names.length, names: names.slice(0, 5).map((name) => `«${name}»`).join(", ") }))
+    }
+  } catch {
+    /* a courtesy line */
+  }
+}
+
 let running = false
 
 /** One pass: archive what is due. Returns the archived chat ids. */
@@ -439,7 +504,9 @@ export async function autoArchivePass(options: { now?: number; signals?: Archive
       setJson(TOTAL_KEY, { count: readAutoArchiveTotal(sqlite) + archived.length }, sqlite)
       console.log(`[kanban] auto-archive: ${archived.length} finished chat(s) quiet for ${days} day(s) archived`)
     }
+    clearErrorsOfArchivedChats(sqlite)
     if (staleWaiting.length > 0) {
+      noteArchivedWithWork(sqlite, staleWaiting.filter((id) => archived.includes(id)))
       console.log(`[kanban] auto-archive: archived with a result card still waiting (restore from Архив): ${staleWaiting.join(", ")}`)
     }
     if (held.waitingResult + held.dirty + held.openVersion > 0) {

@@ -361,7 +361,7 @@ const showSpend = () => {
   section?.focus({ preventScroll: true })
 }
 
-/** Leaves settings for Space → Студия with its connections on show. */
+/** Leaves settings for Me → Студия with its connections on show. */
 function useOpenStudioConnections() {
   const setDesktop = useSetAtom(desktopViewAtom)
   const setRoot = useSetAtom(rootViewAtom)

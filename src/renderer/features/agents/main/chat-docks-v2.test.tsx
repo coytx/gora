@@ -96,7 +96,9 @@ describe("ChatDocks with the dock engine", () => {
 
   it("«Открыть X» opens the dock on that tab, the key again hides the dock", async () => {
     const { out, store } = await mount()
-    expect(q("[data-dock-frame=v2]")!.getAttribute("data-open")).toBe("false")
+    // the dock is open by default (the session panel); «Файлы» is not on screen yet
+    expect(q("[data-dock-frame=v2]")!.getAttribute("data-open")).toBe("true")
+    expect(out.dock!.dock.isShown("files")).toBe(false)
     await act(async () => void out.dock!.dock.openPanel("files"))
     await settle()
     expect(q("[data-dock-frame=v2]")!.getAttribute("data-open")).toBe("true")

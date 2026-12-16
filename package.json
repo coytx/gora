@@ -1,6 +1,6 @@
 {
   "name": "gora-desktop",
-  "version": "0.0.116",
+  "version": "0.0.117",
   "private": true,
   "productName": "Gora",
   "description": "Gora — рабочее место для ИИ-агентов",
@@ -72,8 +72,11 @@
     "pidtree": "^0.6.0",
     "pptxgenjs": "4.0.1",
     "simple-git": "^3.28.0",
+    "socks": "2.8.9",
+    "ssh2": "1.17.0",
     "three": "^0.187.0",
     "typescript": "^5.4.5",
+    "undici": "6.27.0",
     "unique-names-generator": "^4.7.1",
     "ws": "8.22.0",
     "zod": "^3.24.1"
@@ -134,6 +137,7 @@
     "@types/react": "^19.0.7",
     "@types/react-dom": "^19.0.3",
     "@types/three": "^0.187.0",
+    "@types/ssh2": "1.15.6",
     "@types/ws": "8.18.1",
     "@vitejs/plugin-react": "^4.3.4",
     "@welldone-software/why-did-you-render": "^10.0.1",

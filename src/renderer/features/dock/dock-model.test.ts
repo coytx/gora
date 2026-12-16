@@ -54,10 +54,13 @@ function overlaps(a: DockZone, b: DockZone): boolean {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
+/** A project whose owner closed the right dock (the default is open). */
+const closedLayout = () => ({ ...defaultDockLayout(), right: { ...defaultDockLayout().right, open: false } })
+
 describe("catalog (rule 1)", () => {
   it("has exactly eleven tabs, each with one home: nine on top, two sections", () => {
     expect(DOCK_TABS.map((t) => t.id)).toEqual(["details", "changes", "files", "preview", "results", "goal", "structure", "artifact", "verify", "plan", "tasks", "terminal"])
-    expect(DOCK_TABS.map((t) => t.label)).toEqual(["Сведения", "Изменения", "Файлы", "Превью", "Результаты", "Цель", "Схема", "Артефакт", "Проверки", "План", "Задачи", "Терминал"])
+    expect(DOCK_TABS.map((t) => t.label)).toEqual(["Сессия", "Изменения", "Файлы", "Превью", "Результаты", "Цель", "Схема", "Артефакт", "Проверки", "План", "Задачи", "Терминал"])
     expect(DOCK_TABS.filter((t) => t.home === "section.tasks").map((t) => t.id)).toEqual(["tasks"])
     expect(DOCK_TABS.filter((t) => t.home === "section.terminal").map((t) => t.id)).toEqual(["terminal"])
   })
@@ -106,11 +109,11 @@ describe("applicability (rule 2)", () => {
     expect(s.layout.right.activeUpper).toBe("files") // opening an inapplicable tab is a no-op
   })
 
-  it("Hub has only «Фоновые» in the right dock, as its one tab on top, and no sections (rule 16)", () => {
+  it("Hub has the session panel and «Фоновые» in the right dock, both as tabs on top, and no sections (rule 16)", () => {
     const hub: DockContext = { hub: true }
     let s = run(defaultDockState(), [open("tasks")], hub)
     const view = resolveDock(s, hub)
-    expect(view.right.upper.tabs).toEqual(["tasks"])
+    expect(view.right.upper.tabs).toEqual(["details", "tasks"])
     expect(view.right.upper.active).toBe("tasks")
     expect(view.right.sections).toEqual([])
     expect(isTabShown(s, "tasks", hub)).toBe(true)
@@ -479,16 +482,16 @@ describe("storage schema", () => {
 
   it("a project without its own layout starts from the migrated seed, Hub from the default", () => {
     const seed = { ...defaultDockLayout(), right: { ...defaultDockLayout().right, open: true } }
-    const store = sanitizeDockStore({ v: 1, projects: { a: defaultDockLayout() }, seed })
+    const store = sanitizeDockStore({ v: 1, projects: { a: closedLayout() }, seed })
     expect(layoutForProject(store, "a").right.open).toBe(false)
     expect(layoutForProject(store, "b").right.open).toBe(true)
-    expect(layoutForProject(store, "hub").right.open).toBe(false)
+    expect(layoutForProject(store, "hub")).toEqual(defaultDockLayout())
     expect(layoutForProject(sanitizeDockStore(undefined), "b")).toEqual(defaultDockLayout())
   })
 
   it("adoptSeed gives the seed to the first real project only, then drops it", () => {
     const seed = { ...defaultDockLayout(), right: { ...defaultDockLayout().right, open: true } }
-    const store = sanitizeDockStore({ v: 1, projects: { a: defaultDockLayout() }, seed })
+    const store = sanitizeDockStore({ v: 1, projects: { a: closedLayout() }, seed })
     expect(adoptSeed(store, "hub")).toBeNull()
     expect(adoptSeed(store, "none")).toBeNull()
     const adopted = adoptSeed(store, "b")!

@@ -1,5 +1,6 @@
 "use client"
 
+import { SnakeAnim } from "../../../components/ui/snake"
 import { useT, translate } from "../../../lib/i18n"
 import { useCallback, useMemo, useEffect, useRef, useState } from "react"
 import { subChatDisplayName } from "../utils/sub-chat-name"
@@ -13,11 +14,9 @@ import {
 import { trpc } from "../../../lib/trpc"
 import { X } from "../../../icons/gora"
 import {
-  IconSpinner,
   PlanIcon,
   AgentIcon,
   PinFilledIcon,
-  QuestionIcon,
 
 } from "../../../components/ui/icons"
 import { cn } from "../../../lib/utils"
@@ -493,10 +492,10 @@ export function SubChatSelector({ chatId: _chatId }: SubChatSelectorProps) {
                           <div className="flex-shrink-0 w-4 h-4 flex items-center justify-center relative">
                             {hasPendingQuestion ? (
                               // Waiting for user answer: show question icon (highest priority)
-                              <QuestionIcon className="w-4 h-4 text-primary" />
+                              <SnakeAnim kind="question" size={16} />
                             ) : isLoading ? (
                               // Loading: show spinner
-                              <IconSpinner className="w-4 h-4 text-muted-foreground" />
+                              <SnakeAnim kind="working" size={16} />
                             ) : (
                               <>
                                 {/* Main mode icon */}

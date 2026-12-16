@@ -94,6 +94,21 @@ describe("kanban activity", () => {
     expect(sorted(mod.computeKanbanActivity(deps()))).toEqual({ working: ["t1"], needsInput: ["t2"] })
   })
 
+  it("a task waiting for its own background job is working, not a question for the owner", async () => {
+    for (const id of ["o", "t1", "t2"]) addChat(id)
+    addTask("t1", "o", "needs_input")
+    addTask("t2", "o", "needs_input")
+    const { setTaskWaiting } = await import("../../project-orchestrator/attention-marks")
+    const until = NOW + 3_600_000
+    setTaskWaiting("task-t1", { reason: "build", until, durable: true, since: NOW, wake: { backgroundJob: true } })
+    setTaskWaiting("task-t2", { reason: "other task", until, durable: true, since: NOW, wake: { tasks: ["x"] } })
+    try {
+      expect(sorted(mod.computeKanbanActivity(deps()))).toEqual({ working: ["t1"], needsInput: ["t2"] })
+    } finally {
+      sqlite().exec("DELETE FROM hub_runtime WHERE key LIKE 'project-task:waiting:%'")
+    }
+  })
+
   it("a chat waiting for an answer is not also working", () => {
     for (const id of ["o", "t1"]) addChat(id)
     addTask("t1", "o", "needs_input")

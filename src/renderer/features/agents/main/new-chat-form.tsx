@@ -6,6 +6,7 @@ import { openRuntimeProjectFolder } from "../../../lib/project-folder-picker"
 import { useVirtualizer } from "@tanstack/react-virtual"
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { FolderOpen, Plus } from "../../../icons/gora"
+import { buildBranchRows } from "./branch-picker-rows"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Button } from "../../../components/ui/button"
@@ -647,16 +648,22 @@ export function NewChatForm() {
     })
   }, [branchesQuery.data])
 
-  // Filter branches based on search
-  const filteredBranches = useMemo(() => {
-    if (!branchSearch.trim()) return branches
-    const search = branchSearch.toLowerCase()
-    return branches.filter((b) => b.name.toLowerCase().includes(search))
-  }, [branches, branchSearch])
+  const [taskBranchesOpen, setTaskBranchesOpen] = useState(false)
+  // Rows: default and open-work branches first, task branches in a group.
+  const branchRows = useMemo(
+    () =>
+      buildBranchRows(branches, {
+        checkedOut: branchesQuery.data?.checkedOutBranches ?? {},
+        search: branchSearch,
+        selected: selectedBranch || null,
+        groupOpen: taskBranchesOpen,
+      }),
+    [branches, branchesQuery.data?.checkedOutBranches, branchSearch, selectedBranch, taskBranchesOpen],
+  )
 
   // Virtualizer for branch list - only active when popover is open
   const branchVirtualizer = useVirtualizer({
-    count: filteredBranches.length,
+    count: branchRows.length,
     getScrollElement: () => branchListRef.current,
     estimateSize: () => 28, // Each item is h-7 (28px)
     overscan: 5,
@@ -1689,7 +1696,7 @@ export function NewChatForm() {
                           </div>
 
                           {/* Virtualized branch list */}
-                          {filteredBranches.length === 0 ? (
+                          {branchRows.length === 0 ? (
                             <div className="py-6 text-center text-body text-muted-foreground">
                               {t("chat.newChat.noBranches")}
                             </div>
@@ -1699,7 +1706,7 @@ export function NewChatForm() {
                               className="overflow-auto py-1 scrollbar-hide"
                               style={{
                                 height: Math.min(
-                                  filteredBranches.length * 32 + 8,
+                                  branchRows.length * 32 + 8,
                                   300,
                                 ),
                               }}
@@ -1714,8 +1721,25 @@ export function NewChatForm() {
                                 {branchVirtualizer
                                   .getVirtualItems()
                                   .map((virtualItem) => {
-                                    const branch =
-                                      filteredBranches[virtualItem.index]
+                                    const row = branchRows[virtualItem.index]
+                                    if (row.kind === "group") {
+                                      return (
+                                        <button
+                                          key="task-branches"
+                                          type="button"
+                                          onClick={() => setTaskBranchesOpen((v) => !v)}
+                                          className="flex items-center gap-2 w-[calc(100%-8px)] mx-1 px-2 text-body text-left absolute left-0 top-0 rounded-md cursor-default select-none outline-none text-muted-foreground hover:bg-muted hover:text-foreground"
+                                          style={{
+                                            height: `${virtualItem.size}px`,
+                                            transform: `translateY(${virtualItem.start}px)`,
+                                          }}
+                                        >
+                                          <IconChevronDown className={cn("h-3 w-3 shrink-0 transition-transform", !row.open && "-rotate-90")} />
+                                          <span className="truncate">{t("chat.newChat.taskBranches", { count: row.count })}</span>
+                                        </button>
+                                      )
+                                    }
+                                    const branch = row.branch
                                     const isSelected =
                                       (selectedBranch === branch.name &&
                                         selectedBranchType === branch.type) ||
@@ -1723,6 +1747,7 @@ export function NewChatForm() {
                                     return (
                                       <button
                                         key={`${branch.type}-${branch.name}`}
+                                        title={branch.name}
                                         onClick={() => {
                                           setSelectedBranch(branch.name, branch.type)
                                           setBranchPopoverOpen(false)
@@ -1771,7 +1796,7 @@ export function NewChatForm() {
                       </Popover>
                       )
                       const isNonDefaultBranch = (!!selectedBranch && selectedBranch !== (branchesQuery.data?.defaultBranch || "main") && selectedBranch !== "master")
-                      return isNonDefaultBranch ? (branchNode) : (
+                      return isNonDefaultBranch || branchPopoverOpen ? (branchNode) : (
                         <span className="hidden group-hover/row:inline-flex group-focus-within/row:inline-flex">{branchNode}</span>
                       )
                     })()

@@ -4,7 +4,8 @@ import { getDatabase, orchestratorInbox, taskPendingMessages, taskQuestions } fr
 import type { TaskQuestionState } from "../db/schema"
 import type { AgentOrigin } from "../../../shared/agent-origin"
 
-export type QuestionSource = "ask_user" | "acp_permission" | "report" | "child" | "api_agent"
+/** `main_ask`: the project's main agent used the engine's own question tool; it has no task and goes straight to the owner. */
+export type QuestionSource = "ask_user" | "acp_permission" | "report" | "child" | "api_agent" | "main_ask"
 
 export interface StoredQuestion {
   question: string
@@ -21,7 +22,8 @@ export interface OwnerQuestionPayload {
 
 export interface TaskQuestion {
   id: string
-  taskId: string
+  /** Null for a question of the main agent itself (source main_ask). */
+  taskId: string | null
   projectId: string
   orchestratorChatId: string
   subChatId: string | null
@@ -75,7 +77,7 @@ export function toQuestion(row: Row): TaskQuestion {
 export const UNANSWERED_STATES: readonly TaskQuestionState[] = ["open", "escalated", "orphaned"]
 
 export interface NewQuestion {
-  taskId: string
+  taskId: string | null
   projectId: string
   orchestratorChatId: string
   subChatId?: string | null
@@ -94,7 +96,7 @@ export interface NewQuestion {
 
 export function insertQuestion(input: NewQuestion): TaskQuestion {
   const row = getDatabase().insert(taskQuestions).values({
-    taskId: input.taskId, projectId: input.projectId, orchestratorChatId: input.orchestratorChatId,
+    taskId: input.taskId ?? null, projectId: input.projectId, orchestratorChatId: input.orchestratorChatId,
     subChatId: input.subChatId ?? null, runId: input.runId ?? null, rootRunId: input.rootRunId ?? null, toolUseId: input.toolUseId ?? null,
     source: input.source, questionsJson: JSON.stringify(input.questions), risk: input.risk,
     riskReasons: input.riskReasons.length ? JSON.stringify(input.riskReasons) : null,

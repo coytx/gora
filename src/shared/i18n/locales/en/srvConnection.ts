@@ -146,6 +146,8 @@ export const srvConnection: Messages<typeof source> = {
     pickButton: "Choose",
     cloneRunning: "Cloning is still in progress — the project will appear in the list when it finishes",
     deleteFoldersOwnerOnly: "Only the owner can delete project folders",
+    purgeOwnerOnly: "Only the owner can delete projects for good",
+    purgeConfirm: "Type the number of projects or the word delete to confirm",
     deleteBusy: "Project “{name}” was not deleted: tasks or runs are in progress ({items}). Stop them and try again.",
   },
   macMirror: {

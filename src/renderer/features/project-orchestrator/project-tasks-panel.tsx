@@ -1,4 +1,3 @@
-import { ArrowUpRight } from "../../icons/gora"
 import { memo } from "react"
 import { cn } from "../../lib/utils"
 import { useT } from "../../lib/i18n"
@@ -12,6 +11,7 @@ import {
   taskStatusLabel,
 } from "./task-status"
 import { TaskAttentionActions } from "./task-actions"
+import { MainChatButton } from "./main-chat-button"
 
 /**
  * Shown above the messages: a task chat's status strip. A main chat and a plain project chat show nothing here (the
@@ -58,12 +58,13 @@ function TaskStrip({ chatId }: { chatId: string }) {
   const data = task.data
   const queueText = useQueueText(data?.id, data?.status)
   if (!data) return null
-  const reason = queueText ?? taskReasonText(data)
+  const holderText = data.status === "needs_input" && data.waitingFor ? t(data.waitingFor === "main" ? "macDock.tasksPanel.questionAtMain" : "macDock.tasksPanel.questionAtOwner") : null
+  const reason = queueText ?? holderText ?? taskReasonText(data)
   return (
     <div className="flex-shrink-0 max-w-2xl w-full mx-auto px-2 pt-3">
       <div className="flex items-center gap-2 px-1 min-h-8 text-meta text-muted-foreground"
         title={data.attention?.error ?? reason ?? undefined}>
-        <TaskStatusDot status={data.status} waitingFor={data.waitingFor} waiting={(data as { waiting?: { durable?: boolean; reason?: string; until?: number } | null }).waiting} />
+        <TaskStatusDot snake status={data.status} waitingFor={data.waitingFor} waiting={(data as { waiting?: { durable?: boolean; reason?: string; until?: number } | null }).waiting} />
         <span className="min-w-0 truncate" title={taskEngineLabel(data)}>
           {taskStatusLabel(data)} · {taskEngineLabel(data)}
         </span>
@@ -72,14 +73,7 @@ function TaskStrip({ chatId }: { chatId: string }) {
         )}
         <span className="flex-1" />
         <TaskAttentionActions task={data} />
-        <button
-          type="button"
-          className="flex items-center gap-1 hover:text-foreground"
-          onClick={() => openChat(data.orchestratorChatId)}
-        >
-          {t("macDock.tasksPanel.mainChat")}
-          <ArrowUpRight className="h-4 w-4" />
-        </button>
+        <MainChatButton onClick={() => openChat(data.orchestratorChatId)} />
       </div>
     </div>
   )

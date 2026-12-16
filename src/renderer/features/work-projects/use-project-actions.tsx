@@ -24,6 +24,7 @@ import type { EntityAction } from "../dashboard/entity-actions"
 import { summarizeProjectDeletes } from "../project-orchestrator/bulk-project-actions"
 import { useProjectArchive } from "../project-orchestrator/use-project-archive"
 import { DeleteProjectsDialog, type DeleteDialogProject } from "../project-orchestrator/delete-projects-dialog"
+import { PurgeProjectsDialog } from "../project-orchestrator/purge-projects-dialog"
 import { useDefaultOrchestratorEngine } from "../project-orchestrator/hooks"
 import { PrivateProjectAccessDialog } from "../project-orchestrator/private-project-access-dialog"
 import { PINNED_CHATS_KEY, useIdSet } from "../project-orchestrator/project-prefs"
@@ -49,6 +50,9 @@ export interface ProjectActions {
   missingProjectIds: ReadonlySet<string>
   missingLabel: string
   restoreProjects: (ids: readonly string[]) => void
+  archiveProjects: (ids: readonly string[]) => void
+  /** «Удалить навсегда…»: opens the confirmation for these projects (owner only on the server). */
+  purgeProjects: (projects: DeleteDialogProject[], onStarted?: (ids: string[]) => void) => void
   dialogs: ReactNode
 }
 
@@ -82,6 +86,7 @@ export function useProjectActions(): ProjectActions {
   const [renamingChat, setRenamingChat] = useState<{ id: string; name: string } | null>(null)
   const [renameLoading, setRenameLoading] = useState(false)
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialogProject[] | null>(null)
+  const [purgeDialog, setPurgeDialog] = useState<{ projects: DeleteDialogProject[]; onStarted?: (ids: string[]) => void } | null>(null)
   const [accessProject, setAccessProject] = useState<{ id: string; name: string } | null>(null)
   const [hiddenProjectIds, setHiddenProjectIds] = useState<ReadonlySet<string>>(() => new Set())
   const [archiveDialog, setArchiveDialog] = useState<{ chatId: string; processes: number; worktree: boolean; uncommitted: number } | null>(null)
@@ -196,6 +201,7 @@ export function useProjectActions(): ProjectActions {
       missingProjectIds.has(project.id)
         ? { id: "delete", separatorBefore: hideArchive, label: t("macDock.projects.menu.removeFromList"), icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: () => void removeMissing(asDeletable) }
         : { id: "delete", separatorBefore: hideArchive, label: t("macDock.projects.menu.deleteProject"), icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: () => setDeleteDialog([asDeletable]) },
+      { id: "purge", hidden: missingProjectIds.has(project.id), label: t("macDock.workProjects.selectMode.purge"), icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: () => setPurgeDialog({ projects: [asDeletable] }) },
     ]
   }, [archivedProjectIds, missingProjectIds, opening, newChatIn, openProject, changeVisibility, archiveProjects, restoreProjects, removeMissing, projectPins, openQuickSettings, t])
 
@@ -313,6 +319,7 @@ export function useProjectActions(): ProjectActions {
         onCancel={() => setDeleteDialog(null)}
         onConfirm={(deleteFolders) => { const list = deleteDialog; setDeleteDialog(null); if (list) scheduleDelete(list, deleteFolders) }}
       />
+      <PurgeProjectsDialog projects={purgeDialog?.projects ?? null} onClose={() => setPurgeDialog(null)} onStarted={(ids) => purgeDialog?.onStarted?.(ids)} />
       {accessProject && <PrivateProjectAccessDialog projectId={accessProject.id} projectName={accessProject.name} open onOpenChange={(open) => { if (!open) setAccessProject(null) }} />}
       <AgentsRenameSubChatDialog isOpen={renamingProject !== null} onClose={() => setRenamingProject(null)} onSave={saveProjectName} currentName={renamingProject?.name ?? ""} isLoading={renameLoading} />
       <AgentsRenameSubChatDialog isOpen={renamingChat !== null} onClose={() => setRenamingChat(null)} onSave={saveChatName} currentName={renamingChat?.name ?? ""} isLoading={renameLoading} />
@@ -327,5 +334,7 @@ export function useProjectActions(): ProjectActions {
     </>
   )
 
-  return { projectActions, chatActions, opening, openProject, hiddenProjectIds, archivedProjectIds, pinnedChatIds, pinnedProjectIds: projectPins.ids, missingProjectIds, missingLabel, restoreProjects, dialogs }
+  const purgeProjects = useCallback((list: DeleteDialogProject[], onStarted?: (ids: string[]) => void) => setPurgeDialog({ projects: list, onStarted }), [])
+
+  return { projectActions, chatActions, opening, openProject, hiddenProjectIds, archivedProjectIds, pinnedChatIds, pinnedProjectIds: projectPins.ids, missingProjectIds, missingLabel, restoreProjects, archiveProjects, purgeProjects, dialogs }
 }

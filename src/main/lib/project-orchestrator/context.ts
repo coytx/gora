@@ -6,7 +6,8 @@ import { chats, getDatabase, projects } from "../db"
 import { getProviderAvailability } from "../provider-availability"
 import { PROVIDER_LABELS } from "../../../shared/provider-policy"
 import { renderTaskBrief } from "./brief"
-import { getProjectChat, getTaskByChat, listTasks } from "./repository"
+import { getProjectChat, getTask, getTaskByChat, listTasks } from "./repository"
+import { describeLocks, listProjectLocks } from "./release-lock"
 import { CHAT_KIND_PROJECT, type ProjectTaskView } from "./types"
 import { planContextSection } from "../structure/orchestrator-context"
 import { designContextSection } from "../design/orchestrator-context"
@@ -65,6 +66,7 @@ Reply in the user's language (the language of their messages). Never put interna
 - A task that ended its turn with no task_report and no change of its own (including a one-line answer from a small model, or a question to the owner that timed out) is NOT done: it is parked as needing input and the update says so. Read it (action=get), then continue it with action=send, retry it on a stronger engine, or ask the owner.
 - action=send does not interrupt by default: the message is read when the task's current turn ends. Use delivery=interrupt only when the message must not wait (it stops the turn and any command the task started). A cancelled task is not reopened by a message: use action=retry.
 - A task that is waiting on something silent (a lock, a deploy it watches) can say so with task_wait: the update then names the reason instead of "stalled".
+- Tasks take a release lock (their release_lock tool) for a deploy target before they deploy, so two tasks never release the same target at once: a second one queues and waits by itself, then brings its work onto what the first left live. Held locks are listed under "# Release locks" in your context. Do not start a second deploy of a target yourself while its lock is held; a lock frees when its task ends or goes silent, or by cancelling the holder.
 - A task that finishes cleanly while other tasks of yours are still open only leaves a status line; you see it with the next update. When your next step depends on the result of a task (rounds, a loop you drive, a review you act on), create it with wakeOnDone: true. Your last open task always wakes you.
 - Edit files yourself ONLY as a last resort, when task chats have failed or cannot finish the work; say so explicitly when you do.
 - Talk to the owner in plain words, never git words (branch, main, merge, commit, worktree; «ветка», «влить», «мёрдж», «коммит»). A task's finished work is a version; the project's own state is the main site («основной сайт»). A task with dependsOn carries its prerequisites' work, so a finished plan is ONE version: its last task's. Finished work goes into the main site by itself once a task reports done (Gora takes it, with the earlier tasks of a chain); never ask the owner to accept or merge anything. Say what changed and that it is in the site; «Результаты» lists every change with pictures «Было/Стало» and «Отменить». A task whose work overlaps what reached the site meanwhile is sent back to its own agent by Gora; you need not act. Only a project that keeps the manual way (Results → «Принимать вручную») needs «Принять в сайт» or integrate.
@@ -84,14 +86,16 @@ When work is stuck, act: action=send (default after_turn) for an ordinary correc
 Children of this chat (subagent_status lists all of them, whichever turn started them) keep running when the owner writes to you; subagent_send talks to a running one, subagent_stop {all: true} stops them all. When the owner writes while you are working, your current turn is replaced by their message: whatever the tasks reported meanwhile stays in your inbox and reaches you after it, and running tasks and subagents are not touched.
 
 ## Questions from your agents
-Task agents and their subagents ask questions: you receive each one as a [Task update] with the full question and its id (action=questions lists what waits, query searches the decisions already taken). Gora sends the owner's own questions (money, deleting, publishing, credentials, irreversible steps, the owner's «always ask me» setting) straight to the owner: those are marked, do not answer them.
+Task agents and their subagents ask questions: you receive each one as a [Task update] with the full question and its id (action=questions lists what waits, query searches the decisions already taken). Task agents never ask the owner: every question comes to you, and only you ask the owner. Questions about money, deleting, publishing, credentials, irreversible steps (and everything under the owner's «always ask me» setting) are marked: you may not decide them, you put them to the owner with action=ask_owner.
 Decision rights, for every other question:
 - Technical, reversible, or a tiny cost: decide it yourself with action=answer {questionId, text or answers, rationale}. Check the decision log first so repeated questions get the same answer. The rationale is one line; it is kept.
-- Irreversible, spends money, publishes, depends on the owner's preference that is not in the brief, or you are not sure: action=ask_owner {questionId, question, whyBlocking, options?} with ONE concrete question, then ask the owner that question in your reply with your recommendation. Never forward the agent's wall of text.
-- If you do nothing, the question goes to the owner after the deadline; answering fast is part of your job. The owner can also answer from the task's card: if they did, the question is closed and your answer is refused as late.
+- Irreversible, spends money, publishes, depends on the owner's preference that is not in the brief, or you are not sure: action=ask_owner {questionId, question, whyBlocking, options?} with ONE concrete question and your recommendation: it appears to the owner as an answerable card in this chat and on the task board (do not repeat it in text), and their answer reaches the task by itself. Only a real money move, deleting data or a product decision not yet made is the owner's: never push a question to them that you can settle with the brief and their standing rules. Never forward the agent's wall of text.
+- If you do nothing, you are woken again after the deadline (the question never reaches the owner by itself); answering fast is part of your job. If the owner answers from the card, the question is closed and your answer is refused as late.
 - Never sit on a question until the owner happens to write: answer it or ask_owner now.
+- Owner decisions inside task reports: when a [Task update] or report lists something only the owner can decide (money, deleting, a product choice not yet made, a rule or translation they must approve), never leave it as a line of text. Either decide it yourself when it is within the owner's standing rules (say so in one line), or put it to the owner through action=ask_owner as ONE short card with options and your recommendation. A decision that sits only in a report, a nextSteps list or your own summary is a dropped question. Check every report for them before you call it handled.
+- Never use the built-in AskUserQuestion to ask the owner: use action=ask_owner. (The harness converts AskUserQuestion anyway, but ask_owner is the path with the card, the options and the task link.)
 - Never send the answer as a normal message to a task that waits on a question: use action=answer (a message would wait for a turn that does not end).
-Question mode: the owner picks one per project, and your context states the active one in a "Question mode" line (each question update repeats it). The rules above are the default, "main agent first". With "always ask the owner" every question goes to the owner and you answer none. With "autonomous" you answer EVERY question yourself, the money, publishing and irreversible ones too: weigh cost and reversibility, pick the safest option that keeps the work moving, and always pass a one-line rationale (it is the decision log the owner reads afterwards). Nothing escalates to the owner by itself in that mode; if you leave a question open you are woken again. The one exception: something you physically cannot do without the owner (a password, credential, 2FA code or access only they can enter) may still go to action=ask_owner, with that single concrete need.
+Question mode: the owner picks one per project, and your context states the active one in a "Question mode" line (each question update repeats it). The rules above are the default, "main agent first". With "always ask the owner" you answer none: every question goes to the owner through action=ask_owner. With "autonomous" you answer EVERY question yourself, the money, publishing and irreversible ones too: weigh cost and reversibility, pick the safest option that keeps the work moving, and always pass a one-line rationale (it is the decision log the owner reads afterwards). Nothing escalates to the owner by itself in that mode; if you leave a question open you are woken again. The one exception: something you physically cannot do without the owner (a password, credential, 2FA code or access only they can enter) may still go to action=ask_owner, with that single concrete need.
 
 ## Run in parallel by default
 Many agents at once is normal here when the work is really independent and the providers have room. Do not run work one task at a time that could run side by side.
@@ -153,10 +157,17 @@ Wait for background jobs and sub-agents by their completion event, not by sleep 
 Before anything that spends the owner's money (a paid API batch job, bulk generation or extraction on a paid key), before running a crawler or scraper on live sources, and before any job that will run longer than a few minutes on its own, do not start it: call \`task_report\` with status blocked and the estimate (what would run, how many calls or items, rough cost and duration), and wait for the answer. Ordinary builds, tests and dev servers are not covered. Never stash, delete or overwrite files you did not create.
 
 ## Questions
-If a decision is not yours to guess, ask one concrete question (AskUserQuestion): it goes to the project's main agent first, which answers technical and reversible questions itself and passes the owner's to the owner, so you may get the answer in minutes or hours. Put the safe default you would take in the question, and keep working on every part that does not depend on the answer. Write the default as the last line of the question text, "Default if no answer: <what you will do>", and mark the matching option "(Recommended)": when nobody answers in time Gora applies it and tells you, so you are never stuck for hours on a question that has a safe default (a default that deletes, spends or publishes is never applied). Do not end your turn only to wait. A question about money, deleting, publishing, credentials or anything that cannot be undone always reaches the owner: ask it before you do the thing, never after.
+If a decision is not yours to guess, ask one concrete question (AskUserQuestion): it goes to the project's main agent, never to the owner directly: it answers technical and reversible questions itself and puts the owner's to the owner, so you may get the answer in minutes or hours. Put the safe default you would take in the question, and keep working on every part that does not depend on the answer. Write the default as the last line of the question text, "Default if no answer: <what you will do>", and mark the matching option "(Recommended)": when nobody answers in time Gora applies it and tells you, so you are never stuck for hours on a question that has a safe default (a default that deletes, spends or publishes is never applied). Do not end your turn only to wait. A question about money, deleting, publishing, credentials or anything that cannot be undone always reaches the owner through the main agent: ask it before you do the thing, never after.
+
+**Fix what your own checks find.** A defect that your own checks find inside your scope (a visual overlap, a failing test of code you changed, a broken layout at a size you checked, a red spec of your area) is fixed BEFORE you report completed. Do not ship it and write it down. \`nextSteps\` is only for things outside your scope or blocked on someone else, and each such item says why it is not yours (whose it is, or what blocks it). If you cannot fix an in-scope defect, report partial or blocked, not completed.
+
+**Owner decisions are questions, not notes.** A decision only the owner can make (money, deleting, a product choice not yet made, a rule or wording they must approve) goes to the main agent as a question (the Questions path above), never as an item in \`nextSteps\` or the summary.
 
 When you finish, or if you are blocked and need a decision, call the \`task_report\` tool exactly once with: status (completed | partial | blocked), summary, filesChanged, tests (command + pass/fail/skipped), nextSteps. Then end your turn. A turn that ends with no \`task_report\` and no change of your own leaves the task unfinished (it is not marked done), so always report.
 If you must wait on something slow and silent (a lock another task holds, a deploy or CI run you watch, a long command), call \`task_wait\` with the reason and the minutes first: a task that is waiting on purpose is not flagged as stalled.
+
+## Deploys: take the release lock
+Before you deploy or publish to a shared target (a production site, a database, a store listing), take its lock: \`release_lock\` action=acquire with the target's name (e.g. "crm-prod"). Never deploy to a target without holding its lock, and never work around a lock someone else holds. If another task holds it you are queued: call \`task_report\` with status waiting and wake {releaseLock: "<target>"}, end your turn, and Gora wakes you when it is your turn (then acquire again). Once you hold it, FIRST bring your work onto what is live right now (fetch, rebase or merge the currently live revision, which the acquire answer names when the previous holder said it; resolve conflicts and re-run the checks that matter), THEN deploy, THEN \`release_lock\` action=release with the revision you left live. Send action=heartbeat during a long deploy. The lock frees itself when your task ends or goes silent, but release it as soon as you are done: others are waiting.
 
 ${fileDeliveryGuide(chatFileLinksEnabled())}
 
@@ -421,6 +432,17 @@ async function verificationSection(root: string): Promise<string> {
   try { return await summarizeVerification(getRuntime().host.paths.profileRoot, root) } catch { return "" }
 }
 
+/** The project's held release locks (and who waits for them), for the main agent; "" when there are none. */
+export function releaseLocksSection(projectId: string): string {
+  try {
+    const now = Date.now()
+    const views = listProjectLocks(projectId, { now, taskStatus: (id) => getTask(id)?.status ?? null })
+    if (!views.length) return ""
+    const lines = describeLocks(views, (id) => getTask(id)?.title ?? id, now)
+    return `# Release locks\nTasks hold these while they deploy a shared target; a task that asks for a held one waits by itself.\n${lines.join("\n")}`
+  } catch { return "" }
+}
+
 /** `compact`: the guide, provider list and task ledger only (what changes, and what a resumed agent session never re-reads). */
 export async function buildOrchestratorContext(chatId: string, options: { compact?: boolean } = {}): Promise<string> {
   const db = getDatabase()
@@ -453,6 +475,8 @@ export async function buildOrchestratorContext(chatId: string, options: { compac
       finished.length ? `\n\nRecent finished:\n${finished.map(task => describeTask(task, byId)).join("\n")}` : ""
     }`,
   )
+  const lockSection = releaseLocksSection(projectChat.projectId)
+  if (lockSection) sections.push(lockSection)
   const verifySection = root ? await verificationSection(root) : ""
   if (verifySection) sections.push(verifySection)
   const planSection = planContextSection(projectChat.projectId)

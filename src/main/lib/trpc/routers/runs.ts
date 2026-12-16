@@ -35,6 +35,7 @@ import { ASK_USER_WAIT_MODES } from "../../../../shared/ask-user-wait"
 import { getAskUserWaitMode, setAskUserWaitMode } from "../../runs/ask-user-wait"
 import { leadRelayAdapter, planLeadRelay } from "../../project-orchestrator/lead-relay"
 import { isProjectChat } from "../../project-orchestrator/repository"
+import { releasePendingQuestions } from "../../engines/claude/approvals"
 import { OwnerMessageQueue, type OwnerQueueBody } from "../../runs/owner-queue"
 
 /**
@@ -252,6 +253,8 @@ async function startTurn<Q = never>(
     const started = await (async () => {
       if (isOpenAICompatibleProviderId(input.provider)) {
         const compatible = startOpenAICompatibleSchema.parse(input)
+        // A managed local model that was stopped (idle) starts now; the turn waits for it.
+        await (await import("../../local-models/idle")).ensureLocalModelForProvider(compatible.provider)
         return startEngineRun(via(openaiCompatibleAdapter),
           { ...compatible.input, providerId: compatible.provider, userMessageId: compatible.clientMessageId },
           { clientMessageId: compatible.clientMessageId, ...noteOption })
@@ -270,7 +273,13 @@ async function startTurn<Q = never>(
     return { ...started, resolved }
     }
     const subChatId = ownerBody.input.subChatId
+    // A message that has to wait for the turn in flight must not wait for an unanswered question of that turn for hours:
+    // the question's wait ends (the turn stops, the question stays open and answerable) and the message starts the next turn.
+    const releaseQuestionWait = () => {
+      if (!ownerBody.clientMessageId.startsWith(AGENT_CLIENT_MESSAGE_PREFIX) && releasePendingQuestions(subChatId) > 0) console.log(`[runs] ${subChatId}: a new owner message ended the wait for a question`)
+    }
     if (asQueued && ownerQueue.shouldHold(subChatId)) {
+      releaseQuestionWait()
       // `runs.queue` (the CLI, scripts): the message waits for the turn in flight and starts the next one, like the owner's
       // own messages; the caller gets the acknowledgement at once, not after the whole turn.
       const activeRunId = getRunRegistry().activeForSubChat(subChatId)?.id ?? null
@@ -286,7 +295,10 @@ async function startTurn<Q = never>(
       )
       return asQueued({ queued: true, status: "queued", subChatId, activeRunId, position: ownerQueue.list(subChatId).length })
     }
-    if (holdsForOwner(ownerBody) && ownerQueue.shouldHold(subChatId)) return ownerQueue.submit(ownerBody, startNow)
+    if (holdsForOwner(ownerBody) && ownerQueue.shouldHold(subChatId)) {
+      releaseQuestionWait()
+      return ownerQueue.submit(ownerBody, startNow)
+    }
     return startNow(ownerBody)
 }
 

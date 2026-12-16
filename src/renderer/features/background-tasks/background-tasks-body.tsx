@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { Check, ChevronRight, CircleStop } from "../../icons/gora"
 import { IconAction } from "../../components/ui/icon-action"
+import { SnakeAnim } from "../../components/ui/snake"
 import { trpc } from "../../lib/trpc"
 import { useT } from "../../lib/i18n"
 import { cn } from "../../lib/utils"
@@ -295,7 +296,9 @@ function ItemRow({ item, now, onStop, showProvider, selectedTaskId, onOpen }: {
   const toggle = () => setExpanded((value) => !value)
   const failure = item.status === "failed" || item.status === "interrupted"
   const liveLine = item.kind === "task" && item.status === "running"
-    ? item.waiting && item.waiting.until > now
+    ? item.waiting && item.waiting.durable && item.waiting.wake?.backgroundJob
+      ? t("shell.background.helper.waitingOwnJob")
+      : item.waiting && item.waiting.until > now
       ? t("shell.background.helper.waiting", { reason: item.waiting.reason })
       : item.liveStep
         ? t("shell.background.helper.now", { what: activityVerb(item.liveStep.tool, item.liveStep.label), elapsed: formatElapsed(Math.max(0, now - item.liveStep.at)) })
@@ -320,6 +323,11 @@ function ItemRow({ item, now, onStop, showProvider, selectedTaskId, onOpen }: {
         </button>
         {item.status === "done" ? (
           <Check role="img" aria-label={backgroundStatusLabel(item.status)} className="-mx-0.5 size-3 shrink-0 text-muted-foreground" />
+        ) : item.status === "running" ? (
+          // The working snake in the slot of the 8 px dot: a 16 px sprite whose negative margin keeps the layout of the row
+          <span role="img" aria-label={backgroundStatusLabel(item.status)} className="-mx-1 inline-flex size-4 shrink-0 items-center justify-center">
+            <SnakeAnim kind="working" size={16} />
+          </span>
         ) : (
           <span
             role="img"

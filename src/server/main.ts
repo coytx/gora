@@ -72,6 +72,7 @@ import { registerMemoryProbe } from "./memory-probes"
 import { getAgentProcessSupervisor, startAgentProcessJanitor } from "../main/lib/agent-processes/service"
 import { activeOperations } from "../main/lib/active-ops"
 import { releaseOwnNodeEnv } from "./child-env"
+import { initEgressProxy } from "../main/lib/egress-proxy/service"
 import { createServerHttp } from "./http"
 import { webConfigFromEnv } from "./web/web-config"
 import { WebAuthService } from "./web/web-auth"
@@ -491,9 +492,13 @@ async function main(): Promise<void> {
     void import("../main/lib/mac-mirror").then(({ startMacMirror }) => startMacMirror(onApplied, { profileId }))
   })
   // Generations of a design plugin that were running when the process stopped are polled again (their state is in the project).
+  // A «Удалить навсегда» job a restart interrupted goes on from its snapshot
+  void import("../main/lib/projects/purge").then(({ resumeProjectPurges }) => resumeProjectPurges()).catch((error) => console.warn(`[projects-purge] boot resume failed: ${error instanceof Error ? error.message : String(error)}`))
   void import("../main/lib/design/provider/boot").then(({ resumeDesignJobsAtBoot }) => resumeDesignJobsAtBoot()).catch((error) => console.warn(`[design-plugin] boot resume failed: ${error instanceof Error ? error.message : String(error)}`))
   // Finished chats quiet for the board's chosen days go to the archive by themselves
   void import("../main/lib/kanban/auto-archive").then(({ startAutoArchive }) => startAutoArchive())
+  // Cleanup of what agents leave behind: task containers and the idle local model every few minutes, the whole pass nightly (the self-cleaning agent)
+  void import("../main/lib/janitor/job").then(({ startJanitor }) => startJanitor()).catch((error) => console.warn(`[server] Janitor did not start: ${error instanceof Error ? error.message : String(error)}`))
   // Default agent tools (CLI-Anything): installed in the background, a failure never blocks the start
   void import("../main/lib/agent-tools/startup").then(({ startServerAgentTools }) => startServerAgentTools()).catch((error) => console.warn(`[server] Default agent tools did not start: ${error instanceof Error ? error.message : String(error)}`))
   // Agents' Docker apps are published on another address: redirects to it are the dev server itself, like localhost ones.
@@ -718,6 +723,8 @@ async function main(): Promise<void> {
   startReminderAgentRunner()
   // «Автоматизации» run on the same timer, after the reminders of each tick.
   startAutomations()
+  // «Прокси / VDS»: the saved route of the outbound traffic, before the first agent or bot request.
+  await initEgressProxy()
   // The Telegram bot (when the owner switched it on and gave it a token): only where the profile lives.
   void startTelegramIfEnabled()
   try { getTelegramService().whatsapp.start() } catch (error) { console.warn("[whatsapp] could not start:", error instanceof Error ? error.message : error) }

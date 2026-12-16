@@ -7,7 +7,7 @@ import { trpcClient } from "../../../../lib/trpc"
 import { pinSubChatProvider } from "../sub-chat-provider-overrides"
 import { handleLimitErrorChunk } from "../../../limits/limit-error"
 import { publishFailedNotice, publishRouteNote } from "../run-replay"
-import { hasUserPick } from "../chat-choice-writer"
+import { isExplicitPickFor } from "../chat-choice-writer"
 import {
   attachRun,
   reconnectToRun,
@@ -233,7 +233,7 @@ export abstract class RunChatTransport<C extends RunChatTransportConfig = RunCha
           messageId: lastUser?.id,
           provider: this.provider,
           input: turn.files?.length ? { ...prepared.input, files: turn.files } : prepared.input,
-          ...(hasUserPick(this.config.subChatId) ? { providerSource: "user" as const } : {}),
+          ...(isExplicitPickFor(this.config.subChatId, this.provider) ? { providerSource: "user" as const } : {}),
           log: (line) => this.log(`run ${line}`),
         }),
       abortSignal: options.abortSignal,

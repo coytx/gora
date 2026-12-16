@@ -127,7 +127,7 @@ const REMOVE_TITLE: Record<StudioKind, string> = {
   image: "studio.remove.titleImage", video: "studio.remove.titleVideo", audio: "studio.remove.titleAudio", transcript: "studio.remove.titleTranscript",
 }
 
-/** Space → Студия: the owner generates pictures, videos, sound and transcripts himself. */
+/** Me → Студия: the owner generates pictures, videos, sound and transcripts himself. */
 export function StudioView() {
   const t = useT()
   const utils = trpc.useUtils()

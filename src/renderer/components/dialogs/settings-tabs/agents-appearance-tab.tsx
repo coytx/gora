@@ -41,6 +41,7 @@ import {
   SelectGroup,
 } from "../../../components/ui/select"
 import { Switch } from "../../../components/ui/switch"
+import { glassEnabledAtom } from "../../../lib/glass"
 
 const BACKDROP_CHOICES = ["binary-quiet", "binary", "binary-bright", "relief", "dots", "none"] as const
 type BackdropChoice = (typeof BACKDROP_CHOICES)[number]
@@ -148,6 +149,7 @@ export function AgentsAppearanceTab({ embedded = false }: { embedded?: boolean }
 
   const [sidebarIcons, setSidebarIcons] = useAtom(sidebarIconsAtom)
   const [statusBar, setStatusBar] = useAtom(statusBarEnabledAtom)
+  const [glass, setGlass] = useAtom(glassEnabledAtom)
   const [chatBackdrop, setChatBackdrop] = useAtom(chatBackdropAtom)
   const [chatBackdropIntensity, setChatBackdropIntensity] = useAtom(chatBackdropIntensityAtom)
   const backdropChoice: BackdropChoice = chatBackdrop === "binary" ? (chatBackdropIntensity === "quiet" ? "binary-quiet" : chatBackdropIntensity === "bright" ? "binary-bright" : "binary") : chatBackdrop
@@ -637,6 +639,13 @@ export function AgentsAppearanceTab({ embedded = false }: { embedded?: boolean }
             <span className="text-meta text-muted-foreground">{t("settingsGeneral.appearanceTab.statusBarHint")}</span>
           </div>
           <Switch aria-label={t("settingsGeneral.appearanceTab.statusBar")} checked={statusBar} onCheckedChange={setStatusBar} />
+        </div>
+        <div className="settings-row flex items-center justify-between gap-3 py-4">
+          <div className="flex flex-col space-y-1">
+            <span className="text-caption font-medium text-foreground">{t("settingsGeneral.appearanceTab.glass")}</span>
+            <span className="text-meta text-muted-foreground">{t("settingsGeneral.appearanceTab.glassHint")}</span>
+          </div>
+          <Switch aria-label={t("settingsGeneral.appearanceTab.glass")} checked={glass} onCheckedChange={setGlass} />
         </div>
         <div className="settings-row flex flex-col items-start justify-between gap-3 py-4 sm:flex-row sm:items-center">
           <div className="flex flex-col space-y-1">

@@ -57,6 +57,7 @@ import {
 } from "../life/mcp-handlers"
 import { createServerAcpTools, createServerMcpTools } from "../servers/agent-tools"
 import { getTaskExecutionView, getTaskExecutionViews } from "./execution-view"
+import { acquireLock, heartbeatLock, listProjectLocks, queuedLockTarget, releaseLock as releaseLockRecord, normalizeLockTarget, LOCK_MAX_TTL_MS, type LockContext } from "./release-lock"
 import { clearTaskWaiting, isTaskCancelledByAgent, loadTaskBaseCommit, markTaskCancelledByAgent, setTaskWaiting } from "./attention-marks"
 import { waitingFromReport } from "./waiting"
 import { describeTaskActions } from "./task-policy"
@@ -93,6 +94,7 @@ import * as structureTool from "../structure/tool-registration"
 import * as designTool from "../design/tool-registration"
 import * as canvasTool from "../design/canvas-tool-registration"
 import { designClosingBlock } from "../design/closing"
+import { ownDefectNudge } from "./report-nudge"
 import { GOAL_BOARD_TOOL_NAME } from "../../../shared/goal-board"
 
 import { PROJECT_WORKSPACE_TOOL_DESCRIPTION, PROJECT_WORKSPACE_TOOL_NAME, projectWorkspaceToolShape, runProjectWorkspaceTool } from "./workspace-tool"
@@ -100,6 +102,7 @@ import { PROJECT_WORKSPACE_TOOL_DESCRIPTION, PROJECT_WORKSPACE_TOOL_NAME, projec
 export const PROJECT_TASKS_TOOL_NAME = "project_tasks"
 export const TASK_REPORT_TOOL_NAME = "task_report"
 export const TASK_WAIT_TOOL_NAME = "task_wait"
+export const RELEASE_LOCK_TOOL_NAME = "release_lock"
 export const PROJECT_MCP_SERVER_NAME = GORA_PROJECT_MCP_SERVER
 
 /** One task of a create call: the fields of a single create, plus its prerequisites. */
@@ -139,7 +142,7 @@ export const projectTasksToolShape = {
     .enum(["providers", "create", "list", "get", "send", "cancel", "retry", "integrate", "questions", "answer", "ask_owner", "reassign", "monitor", "update"])
     .describe(
       "providers: engines for tasks (provider ids, models, efforts, what each is good at, availability, usage limits). create: start task chats: one (title, objective), or a whole plan in ONE call with tasks[] (each task with its own idempotencyKey, provider/model/effort, scopePaths and dependsOn; independent tasks start together, dependents start by themselves when their prerequisites are done; tasks beyond the free slots are queued and say why). list: compact, one short row per task (paged: limit/offset, status filter; detail=true for full rows); get: one task in full. send: follow-up message to a task; a task that has not started yet stores it and the agent reads it with its first turn (the message does not start it earlier; a task held by a cancelled prerequisite - state held, never failed - is started by it). update: change a task that has not started (queued): dependsOn / addDependsOn / removeDependsOn (ids or idempotencyKeys, no cycles; e.g. insert a new task into a chain) and notes for its first turn. cancel: stop a task. retry: run a failed or cancelled task again in its own chat and worktree, optionally on another provider/model/effort (e.g. after its provider hit a usage limit); on a queued task it only moves it to another engine. Retrying a prerequisite lets the dependents that waited for it continue; a held task can also be re-pointed with retry {taskId, dependsOn}. integrate: merge finished task branches (dryRun first). " +
-      "questions: the questions your tasks' agents (and their subagents) ask, waiting for you, plus earlier decisions (query searches them). answer: answer one (questionId, text or answers, rationale) when it is technical and reversible: the agent gets it at once. ask_owner: hand one to the owner (questionId, ONE concrete question, whyBlocking, options), then ask them in your reply. reassign: stop a running task WITHOUT cancelling it and continue its worktree on another engine (provider, model, effort, handover) or, with none named, on its own (also for an interrupted, parked or finished task). A task that ends a turn without task_report is never done: it is parked, nudged once, and you are told; a task that waits uses task_report status waiting. monitor: one digest per open task: age, last step, silence, pending question, blockers, queue reason.",
+      "questions: the questions your tasks' agents (and their subagents) ask, waiting for you, plus earlier decisions (query searches them). answer: answer one (questionId, text or answers, rationale) when it is technical and reversible: the agent gets it at once. ask_owner: put one to the owner (questionId, ONE concrete question, whyBlocking, options): it becomes an answerable card in this chat and on the task board, so do not repeat it in text; their answer reaches the task by itself. reassign: stop a running task WITHOUT cancelling it and continue its worktree on another engine (provider, model, effort, handover) or, with none named, on its own (also for an interrupted, parked or finished task). A task that ends a turn without task_report is never done: it is parked, nudged once, and you are told; a task that waits uses task_report status waiting. monitor: one digest per open task: age, last step, silence, pending question, blockers, queue reason.",
     ),
   title: z.string().min(1).max(200).optional().describe("create: short task title."),
   objective: z.string().max(4_000).optional().describe("create: what the task must achieve."),
@@ -261,6 +264,7 @@ export const taskReportToolShape = {
     untilPid: z.number().optional().describe("Wake when this process id has exited (a host pid; not one inside a docker/sandbox)."),
     subagents: z.boolean().optional().describe("Wake when every sub-agent you started has finished (use this instead of a blind afterMinutes wait)."),
     backgroundJob: z.boolean().optional().describe("Wake when your background job (a run_in_background shell, Monitor, workflow) has finished. Your background process is kept alive while you wait, and its end wakes you."),
+    releaseLock: z.string().optional().describe("Wake when the release lock with this target (release_lock) is free and it is your turn. Use it after release_lock acquire answered that someone else holds it."),
     owner: z.boolean().optional().describe("The result is ready and only the owner has to look at it: the main chat is told at once and the owner is reminded. Use this (or status completed with screenshots) instead of a long afterMinutes timer."),
   }).passthrough().optional().describe("status waiting only: when Gora wakes you; the first condition that holds wakes you. With no condition you are woken after 24 hours."),
 }
@@ -1178,13 +1182,22 @@ export async function runTaskReportTool(
     const blocked = await designClosingBlock(context.chatId)
     if (blocked) return blocked
   }
+  // A completed report whose own nextSteps name a defect in the task's scope gets ONE nudge back to fix or justify.
+  if (normalized.status === "completed") {
+    const nudge = ownDefectNudge(task.id, normalized.nextSteps)
+    if (nudge) return nudge
+  }
   const report = taskReportSchema.parse({
     ...normalized, generated: false,
     runId: reportRunId ?? undefined,
   })
   const updated = updateTask(task.id, { report })
   // A waiting report parks the task durably: Gora wakes it by itself (survives a restart), nothing behind it starts.
-  if (report.status === "waiting") setTaskWaiting(task.id, waitingFromReport(report, Date.now()))
+  if (report.status === "waiting") {
+    // A task queued for a release lock is woken by that lock even when its report did not say so.
+    const queuedFor = report.wake?.releaseLock ? null : queuedLockTarget(task.projectId, task.id)
+    setTaskWaiting(task.id, waitingFromReport(queuedFor ? { ...report, wake: { ...report.wake, releaseLock: queuedFor } } : report, Date.now()))
+  }
   else clearTaskWaiting(task.id)
   // A blocked report is a question for the project's main agent (or the owner, when the hard rules say it is theirs):
   // the broker keeps it, routes it with a deadline, and the answer reaches the task as its next message.
@@ -1223,6 +1236,67 @@ export function runTaskWaitTool(rawInput: unknown, context: ProjectToolContext):
   const until = Date.now() + (input.minutes ?? TASK_WAIT_DEFAULT_MINUTES) * 60_000
   setTaskWaiting(task.id, { reason: input.reason.trim(), until })
   return { ok: true, waitingUntil: new Date(until).toISOString(), note: "Marked as waiting: it is not flagged as stalled until then. Keep working, or end your turn with task_report when you are done." }
+}
+
+const RELEASE_LOCK_DESCRIPTION =
+  "Release lock: take a named lock for a deploy target (e.g. \"crm-prod\") BEFORE you deploy or publish to it, so two tasks never release the same target at once. action=acquire {target, ttlMinutes?, note?}: you get it, or the answer says who holds it and you are queued (then call task_report status waiting with wake {releaseLock: target} and end your turn: Gora wakes you when it is your turn, then acquire again). After acquiring, bring your work onto what is live NOW (rebase or merge the currently live revision, re-run the checks that matter), deploy, then action=release {target, revision?, note?} naming the revision you left live. action=heartbeat {target} while a long deploy runs; action=status lists the project's locks. The lock is freed by itself when your task ends or goes silent for its TTL."
+
+export const releaseLockToolShape = {
+  action: z.enum(["acquire", "heartbeat", "release", "status"]).describe("acquire | heartbeat | release | status"),
+  target: z.string().optional().describe("The deploy target's name, e.g. crm-prod (acquire, heartbeat, release)."),
+  ttlMinutes: z.number().int().min(1).max(LOCK_MAX_TTL_MS / 60_000).optional().describe("acquire / heartbeat: how long the lock lasts without a heartbeat (default 30, at most 240)."),
+  note: z.string().max(300).optional().describe("acquire: what you deploy; release: what you left live."),
+  revision: z.string().max(200).optional().describe("release: the revision (commit, tag, version) that is live now; the next holder starts from it."),
+}
+
+const lockContext = (): LockContext => ({ now: Date.now(), taskStatus: (id) => getTask(id)?.status ?? null })
+
+/** A task takes, keeps, releases or lists the project's release locks (release-lock.ts). */
+export function runReleaseLockTool(rawInput: unknown, context: ProjectToolContext): Record<string, unknown> {
+  const task = getTaskByChat(context.chatId)
+  if (!task) return { ok: false, error: "This chat is not a project task." }
+  const input = z.object(releaseLockToolShape).parse(rawInput)
+  const ctx = lockContext()
+  const titleOf = (id: string) => getTask(id)?.title ?? id
+  if (input.action === "status") {
+    return {
+      ok: true,
+      locks: listProjectLocks(task.projectId, ctx).map((lock) => ({
+        target: lock.target,
+        heldBy: lock.holder ? { taskId: lock.holder.taskId, title: titleOf(lock.holder.taskId), sinceMinutes: Math.round((ctx.now - lock.holder.since) / 60_000), mine: lock.holder.taskId === task.id } : null,
+        waiting: lock.queue.map((entry) => entry.taskId),
+        lastRevision: lock.last?.revision ?? null,
+      })),
+    }
+  }
+  const target = normalizeLockTarget(input.target)
+  if (!target) return { ok: false, error: "Give a target: a short name of what you deploy to (letters, digits, - _ . : /), e.g. crm-prod." }
+  const ttlMs = input.ttlMinutes ? input.ttlMinutes * 60_000 : undefined
+  if (input.action === "heartbeat") {
+    return heartbeatLock({ projectId: task.projectId, target, taskId: task.id, ttlMs }, ctx)
+      ? { ok: true, target, note: "Lock kept." }
+      : { ok: false, error: `You do not hold the lock "${target}" (it expired or was never taken): acquire it again before you deploy.` }
+  }
+  if (input.action === "release") {
+    return releaseLockRecord({ projectId: task.projectId, target, taskId: task.id, revision: input.revision, note: input.note }, ctx)
+      ? { ok: true, target, released: true }
+      : { ok: true, target, released: false, note: "You did not hold this lock (it may have expired); nothing to release." }
+  }
+  const result = acquireLock({ projectId: task.projectId, target, taskId: task.id, ttlMs, note: input.note }, ctx)
+  if (result.acquired) {
+    clearTaskWaiting(task.id)
+    return {
+      ok: true, acquired: true, target, ttlMinutes: Math.round((result.record.holder?.ttlMs ?? 0) / 60_000),
+      lastRelease: result.last ? { byTask: result.last.taskId, revision: result.last.revision ?? null, note: result.last.note ?? null, minutesAgo: Math.round((ctx.now - result.last.at) / 60_000) } : null,
+      next: "Before you deploy, bring your work onto what is live now: fetch, rebase or merge the currently live revision (lastRelease.revision, or what the target serves), resolve conflicts, re-run the checks that matter. Then deploy, then release_lock release with the revision you left live. Call heartbeat during a long deploy.",
+    }
+  }
+  return {
+    ok: true, acquired: false, target,
+    heldBy: result.holder ? { taskId: result.holder.taskId, title: titleOf(result.holder.taskId), sinceMinutes: Math.round((ctx.now - result.holder.since) / 60_000), note: result.holder.note ?? null } : null,
+    queuePosition: result.position,
+    next: `Do not deploy. You are queued. Call task_report with status "waiting", a short summary and wake {releaseLock: "${target}"}, then end your turn: Gora wakes you when the lock is yours to take. Then call release_lock acquire again.`,
+  }
 }
 
 export function toMcpContent(result: Record<string, unknown>) {
@@ -1406,6 +1480,9 @@ export async function createProjectMcpServer(context: ProjectToolContext) {
           tool(TASK_WAIT_TOOL_NAME, TASK_WAIT_DESCRIPTION, taskWaitToolShape, async (args) =>
             toMcpContent(await safely(async () => runTaskWaitTool(args, toolContext))),
           ),
+          tool(RELEASE_LOCK_TOOL_NAME, RELEASE_LOCK_DESCRIPTION, releaseLockToolShape, async (args) =>
+            toMcpContent(await safely(async () => runReleaseLockTool(args, toolContext))),
+          ),
         ]
   const memory = MEMORY_TOOLS.map((definition) =>
     tool(definition.name, definition.description, definition.shape, async (args) => definition.handler(args)),
@@ -1476,6 +1553,11 @@ export function createProjectAcpTools(context: ProjectToolContext): Record<strin
         description: TASK_WAIT_DESCRIPTION,
         inputSchema: z.object(taskWaitToolShape),
         execute: async (args) => toMcpContent(await safely(async () => runTaskWaitTool(args, toolContext))),
+      }),
+      [RELEASE_LOCK_TOOL_NAME]: aiTool({
+        description: RELEASE_LOCK_DESCRIPTION,
+        inputSchema: z.object(releaseLockToolShape),
+        execute: async (args) => toMcpContent(await safely(async () => runReleaseLockTool(args, toolContext))),
       }),
     }
   }

@@ -16,6 +16,8 @@ import { serviceJobAcpTools, serviceJobMcpTools } from "../service-jobs/tools"
 import { executeVerifyTool, VERIFY_TOOL_NAME, verifyToolDefinition } from "../verify/tools"
 import { executeHeavySlotTool, executeServerStatusTool, HEAVY_SLOT_TOOL_NAME, heavySlotToolDefinition, SERVER_STATUS_TOOL_NAME, serverStatusToolDefinition } from "../server-resources/tools"
 import { AGENT_PROCESSES_TOOL_NAME, agentProcessesToolDefinition, executeAgentProcessesTool } from "../agent-processes/tools"
+import { executeJanitorTool, JANITOR_TOOL_NAME, janitorToolDefinition } from "../janitor/tools"
+import { isCleanerChat } from "../janitor/system-agent"
 import {
   createTaskMcpTool,
   executeTaskMcpTool,
@@ -404,6 +406,14 @@ async function agentProcessesResult(raw: unknown, context: ManagedSubagentToolCo
   }
 }
 
+async function janitorResult(raw: unknown) {
+  try {
+    return content(JSON.stringify(await executeJanitorTool(raw)))
+  } catch (error) {
+    return { ...content(error instanceof Error ? error.message : String(error)), isError: true }
+  }
+}
+
 async function verifyResult(raw: unknown, context: ManagedSubagentToolContext) {
   const snapshot = { ...context, parent: { ...context.parent } }
   try {
@@ -477,6 +487,11 @@ export function createManagedAcpTools(context: ManagedSubagentToolContext) {
       inputSchema: agentProcessesToolDefinition.schema,
       execute: input => agentProcessesResult(input, context),
     }) }),
+    ...(isCleanerChat(context.parent.chatId) ? { [JANITOR_TOOL_NAME]: aiTool({
+      description: describeWithRequiredArguments(janitorToolDefinition.description, janitorToolDefinition.schema),
+      inputSchema: janitorToolDefinition.schema,
+      execute: input => janitorResult(input),
+    }) } : {}),
     [SERVER_STATUS_TOOL_NAME]: aiTool({
       description: describeWithRequiredArguments(serverStatusToolDefinition.description, serverStatusToolDefinition.schema),
       inputSchema: serverStatusToolDefinition.schema,
@@ -625,6 +640,8 @@ export async function createManagedClaudeMcpServer(context: ManagedSubagentToolC
       ...(serviceJobMcpTools(tool, context.parent) as any[]),
       ...(context.noPreview ? [] : [tool(AGENT_PROCESSES_TOOL_NAME, describeWithRequiredArguments(agentProcessesToolDefinition.description, agentProcessesToolDefinition.schema), agentProcessesToolDefinition.schema.shape,
         input => agentProcessesResult(input, context))]),
+      ...(isCleanerChat(context.parent.chatId) ? [tool(JANITOR_TOOL_NAME, describeWithRequiredArguments(janitorToolDefinition.description, janitorToolDefinition.schema), janitorToolDefinition.schema.shape,
+        input => janitorResult(input))] : []),
       tool(SERVER_STATUS_TOOL_NAME, describeWithRequiredArguments(serverStatusToolDefinition.description, serverStatusToolDefinition.schema), serverStatusToolDefinition.schema.shape,
         input => serverResourcesResult("status", input, context)),
       tool(HEAVY_SLOT_TOOL_NAME, describeWithRequiredArguments(heavySlotToolDefinition.description, heavySlotToolDefinition.schema), heavySlotToolDefinition.schema.shape,

@@ -60,6 +60,12 @@ function buildWindowsPath(): string {
 	return paths.join(pathSeparator);
 }
 
+/** Forgets the cached login-shell environment (the proxy variables changed). */
+export function resetShellEnvironmentCache(): void {
+	cachedEnv = null;
+	cacheTime = 0;
+}
+
 /**
  * Gets the full shell environment with proper PATH for all platforms.
  *

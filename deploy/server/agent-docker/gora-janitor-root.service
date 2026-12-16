@@ -1,0 +1,9 @@
+[Unit]
+Description=Gora janitor: prune root Docker build cache and dangling images
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gora-janitor-root
+Nice=10
+IOSchedulingClass=idle

@@ -7,6 +7,7 @@ import { and, eq, inArray } from "drizzle-orm"
 import type { GoalBoardView, GoalItemState, GoalItemView } from "../../../shared/goal-board"
 import { chats, getDatabase } from "../db"
 import { chatHasOpenVersion, listCards } from "../preview-results"
+import { durableWaitings, isOwnJobWait } from "../project-orchestrator/attention-marks"
 import { findActiveProjectChat, getTaskByIdempotencyKey } from "../project-orchestrator/repository"
 import { loadBoard } from "./store"
 
@@ -33,7 +34,7 @@ export async function boardView(projectId: string): Promise<GoalBoardView> {
     if (task) {
       if (task.status === "queued") state = "waiting"
       else if (task.status === "running" || task.status === "stalled") state = "working"
-      else if (task.status === "needs_input") state = "you"
+      else if (task.status === "needs_input") state = isOwnJobWait(durableWaitings([task.id]).get(task.id)) ? "working" : "you"
       else if (task.status === "failed" || task.status === "cancelled") { state = "you"; problem = true }
       else if (card) state = card.state === "accepted" ? "done" : card.state === "working" ? "working" : "you"
       else state = (await chatHasOpenVersion(task.taskChatId)) ? "you" : "done"

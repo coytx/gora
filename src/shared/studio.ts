@@ -1,5 +1,5 @@
 /**
- * Студия: the owner's own image and video generation section (Space → Студия).
+ * Студия: the owner's own image and video generation section (Me → Студия).
  *
  * The owner picks a model from a connected provider, writes a prompt, optionally adds reference images (an edit, or the
  * first frame of a video), and Gora runs the job on the server: it submits to the provider, polls long jobs, downloads the

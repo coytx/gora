@@ -6,6 +6,7 @@ import { getDatabase, isDatabaseOpen } from "./db"
 import { chats, projectAccessGrants, projectTasks, projects, subChats } from "./db/schema"
 import type { CallerIdentity } from "./trpc"
 import { getRuntime } from "../runtime"
+import { isIdentityLocked } from "./projects/private-lock"
 
 type ProjectIdentity = { id: string; path: string }
 
@@ -80,7 +81,17 @@ export const OWNER_VIEWER: Viewer = { owner: true }
 /** The Hub, background jobs and any other agent-like caller without a project. */
 export const AGENT_VIEWER: Viewer = { owner: false }
 
+/**
+ * An owner device that has not entered the private-projects code: it sees what an agent sees (no private project).
+ * Owner-only operations still ask `ownerViewerOf`, which ignores the lock.
+ */
 export function viewerOf(ctx: VisibilityCaller): Viewer {
+  const viewer = ownerViewerOf(ctx)
+  return viewer.owner && isIdentityLocked(ctx.identity) ? AGENT_VIEWER : viewer
+}
+
+/** Who is looking, the code lock not applied: `owner` means an owner device or the local window. */
+export function ownerViewerOf(ctx: VisibilityCaller): Viewer {
   const identity = ctx.identity
   switch (identity.kind) {
     case "local-renderer":
@@ -133,7 +144,12 @@ export function viewerForChat(chatId: string | null | undefined, db: Db = getDat
 }
 
 export function isOwnerCaller(ctx: VisibilityCaller): boolean {
-  return viewerOf(ctx).owner
+  return ownerViewerOf(ctx).owner
+}
+
+/** True for an owner device that must enter the private-projects code before private projects show. */
+export function isLockedOwner(ctx: VisibilityCaller): boolean {
+  return ownerViewerOf(ctx).owner && isIdentityLocked(ctx.identity)
 }
 
 /** Throws FORBIDDEN unless the caller is an owner device or the local window. */

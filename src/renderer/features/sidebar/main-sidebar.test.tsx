@@ -33,7 +33,7 @@ const restoreProject = vi.fn()
 const openNewProjectDialog = vi.hoisted(() => vi.fn())
 vi.mock("../../components/new-project-dialog", () => ({ openNewProjectDialog }))
 const model: { current: SidebarModel } = { current: { projects: [], archivedProjects: [], openProjectId: null, chats: [], moreCount: 0 } }
-vi.mock("./use-sidebar-projects", () => ({ useSidebarProjects: () => ({ ...model.current, openChat, openProject, newChat, pinProject, renameProject, archiveProject, restoreProject }) }))
+vi.mock("./use-sidebar-projects", () => ({ useSidebarProjects: () => ({ ...model.current, openChat, openProject, newChat, pinProject, renameProject, archiveProject, restoreProject, order: { sort: "activity", ids: [] }, setSort: vi.fn(), reorder: vi.fn(), lockDialog: null }) }))
 
 let root: Root
 let host: HTMLDivElement

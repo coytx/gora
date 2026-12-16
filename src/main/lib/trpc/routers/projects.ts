@@ -17,13 +17,20 @@ import {
   filterByProject,
   grantedProjectIds,
   internalServiceProjectIds,
+  hasPrivateProjects,
   invalidatePrivateProjectsCache,
+  isLockedOwner,
   isMemberViewer,
   isOwnerCaller,
+  privateProjectIds,
+  projectIdOfChat,
   PROJECT_VISIBILITIES,
   setProjectAccessGrants,
   viewerOf,
 } from "../../project-visibility"
+import { readSidebarOrder, SIDEBAR_SORTS, writeSidebarOrder } from "../../projects/sidebar-order"
+import { listOwnerWaitingQuestions } from "../../project-orchestrator/question-store"
+import { clearPin, grantUnlock, isPinConfigured, PIN_PATTERN, retryAfterSec, revokeUnlock, setPin, touchUnlock, unlockedUntil, verifyPin } from "../../projects/private-lock"
 import { assertApprovedProjectPath, listApprovedDirectories, projectsRoot } from "../../project-roots"
 import { getRuntime } from "../../../runtime"
 import {
@@ -39,6 +46,7 @@ import { readPinnedProjects, setProjectPinned } from "../../projects/pins"
 import { tm } from "../../i18n"
 import { assertDeviceDrivePath, assertDevicePath, deviceScopeOf, isPathInScope } from "../../device-file-scope"
 import { deleteProjects, planProjectDeletes, type ProjectDeleteDeps } from "../../projects/delete"
+import { getPurgeJob, listPurgeJobs, planProjectPurge, startProjectPurge } from "../../projects/purge"
 import { getFileManager } from "./runtime-services"
 import { DEVICE_PROCEDURE_AREAS } from "../../../../shared/device-role-map"
 import { decideDeviceProcedure } from "../../../../shared/device-roles"
@@ -62,6 +70,12 @@ async function stopProjectPreviews(ids: string[]): Promise<void> {
  */
 const ownerProcedure = publicProcedure.use(({ ctx, next }) => {
   if (ctx.identity.kind === "agent") throw new TRPCError({ code: "FORBIDDEN", message: tm("srvConnection.projects.ownerOnly") })
+  return next()
+})
+
+/** Purging projects for good: the owner only (an agent token, a member or a restricted device is refused). */
+const purgeProcedure = ownerProcedure.use(({ ctx, next }) => {
+  if (!isOwnerCaller(ctx)) throw new TRPCError({ code: "FORBIDDEN", message: tm("srvConnection.projects.purgeOwnerOnly") })
   return next()
 })
 
@@ -182,6 +196,115 @@ export const projectsRouter = router({
       invalidatePrivateProjectsCache()
       return row
     }),
+
+  /** The order of the sidebar's projects: how they are sorted and the order the owner dragged them into. Kept on the runtime. */
+  sidebarOrder: publicProcedure.query(({ ctx }) => {
+    const order = readSidebarOrder()
+    const viewer = viewerOf(ctx)
+    return viewer.owner ? order : { ...order, ids: order.ids.filter((id) => canSeeProject(viewer, id)) }
+  }),
+
+  setSidebarOrder: publicProcedure
+    .input(z.object({ sort: z.enum(SIDEBAR_SORTS).optional(), ids: z.array(z.string().min(1).max(200)).max(500).optional() }).strict())
+    .mutation(({ ctx, input }) => {
+      const db = getDatabase()
+      const viewer = viewerOf(ctx)
+      const existing = new Set(db.select({ id: projects.id }).from(projects).all().map((row) => row.id))
+      // A caller never orders a project it cannot see (that would also confirm that it exists)
+      const ids = input.ids?.filter((id) => existing.has(id) && (viewer.owner || canSeeProject(viewer, id, db)))
+      const order = writeSidebarOrder({ ...(input.sort ? { sort: input.sort } : {}), ...(ids ? { ids } : {}) }, { existing })
+      return viewer.owner ? order : { ...order, ids: order.ids.filter((id) => canSeeProject(viewer, id, db)) }
+    }),
+
+  /**
+   * The code lock of the private projects. A device that has not entered the code is a locked owner: the server hides every
+   * private project from it (see `viewerOf`). `configured` is false until the owner sets a code; with none, nothing is locked.
+   */
+  privateLockStatus: publicProcedure.query(({ ctx }) => {
+    const owner = isOwnerCaller(ctx)
+    const configured = isPinConfigured()
+    const locked = !owner || isLockedOwner(ctx)
+    return {
+      owner,
+      configured,
+      locked,
+      unlockedUntil: owner ? unlockedUntil(ctx.identity) : null,
+      retryAfterSec: owner && configured ? retryAfterSec() : 0,
+      // Whether the lock hides anything: the section shows for a locked device only when there is something behind it
+      hasPrivate: owner && hasPrivateProjects(),
+    }
+  }),
+
+  /** First time: sets the code and unlocks this device. */
+  privateLockSetup: publicProcedure
+    .input(z.object({ pin: z.string().regex(PIN_PATTERN) }).strict())
+    .mutation(({ ctx, input }) => {
+      assertOwnerCaller(ctx)
+      if (ctx.identity.kind === "agent") throw new TRPCError({ code: "FORBIDDEN", message: tm("srvConnection.projects.ownerOnly") })
+      if (isPinConfigured()) return { ok: false as const, reason: "exists" as const }
+      setPin(input.pin)
+      return { ok: true as const, unlockedUntil: grantUnlock(ctx.identity) }
+    }),
+
+  privateLockUnlock: publicProcedure
+    .input(z.object({ pin: z.string().max(32) }).strict())
+    .mutation(({ ctx, input }) => {
+      assertOwnerCaller(ctx)
+      const check = verifyPin(input.pin)
+      if (!check.ok) return check
+      return { ok: true as const, unlockedUntil: grantUnlock(ctx.identity) }
+    }),
+
+  privateLockLock: publicProcedure.mutation(({ ctx }) => {
+    revokeUnlock(ctx.identity)
+    return { ok: true as const }
+  }),
+
+  /** The owner is at the device: the 15 idle minutes start over. */
+  privateLockTouch: publicProcedure.mutation(({ ctx }) => ({ unlockedUntil: isOwnerCaller(ctx) ? touchUnlock(ctx.identity) : null })),
+
+  /** «Сменить код»: needs the current one. */
+  privateLockChange: publicProcedure
+    .input(z.object({ current: z.string().max(32), next: z.string().regex(PIN_PATTERN) }).strict())
+    .mutation(({ ctx, input }) => {
+      assertOwnerCaller(ctx)
+      if (ctx.identity.kind === "agent") throw new TRPCError({ code: "FORBIDDEN", message: tm("srvConnection.projects.ownerOnly") })
+      const check = verifyPin(input.current)
+      if (!check.ok) return check
+      setPin(input.next)
+      return { ok: true as const, unlockedUntil: grantUnlock(ctx.identity) }
+    }),
+
+  /** Forgotten code, from the owner's device only (settings): removes the code; the private projects stay private and a new code is asked next time. */
+  privateLockReset: publicProcedure
+    .input(z.object({ confirm: z.literal(true) }).strict())
+    .mutation(({ ctx }) => {
+      assertOwnerCaller(ctx)
+      // Only the owner's own desktop window: a remote device (even an owner one, locked or not) must never wipe the code and its attempt counters
+      if (ctx.identity.kind !== "local-renderer") throw new TRPCError({ code: "FORBIDDEN", message: tm("srvConnection.projects.ownerOnly") })
+      clearPin()
+      return { ok: true as const }
+    }),
+
+  /** For a locked device: the private projects the owner pinned to the sidebar, as a name only (opening one asks for the code). */
+  privateLockedPinned: publicProcedure.query(({ ctx }) => {
+    if (!isLockedOwner(ctx)) return []
+    const db = getDatabase()
+    const hidden = privateProjectIds(db)
+    const ids = readPinnedProjects().filter((id) => hidden.has(id))
+    if (!ids.length) return []
+    const names = new Map(db.select({ id: projects.id, name: projects.name }).from(projects).all().map((row) => [row.id, row.name]))
+    return ids.map((id) => ({ id, name: names.get(id) ?? "" }))
+  }),
+
+  /** For a locked device: how many of the owner's questions wait in private projects (a count, nothing else). */
+  privateHiddenQuestionCount: publicProcedure.query(({ ctx }) => {
+    if (!isLockedOwner(ctx)) return { count: 0 }
+    const db = getDatabase()
+    const hidden = privateProjectIds(db)
+    if (!hidden.size) return { count: 0 }
+    return { count: listOwnerWaitingQuestions().filter((question) => hidden.has(projectIdOfChat(question.orchestratorChatId, db) ?? "")).length }
+  }),
 
   /** Owner only: the projects whose files the agents of a private project may read. */
   accessGrants: publicProcedure
@@ -447,6 +570,32 @@ export const projectsRouter = router({
         results: await deleteProjects(input.ids, { deleteFolders: input.deleteFolders }, input.deleteFolders ? folderDeleteDeps(ctx) : { fileManager: () => null }),
       }
     }),
+
+  /** What «Удалить навсегда» would remove for each project, and which cannot go (busy, protected): the dialog reads it. */
+  purgePlan: purgeProcedure
+    .input(z.object({ ids: z.array(z.string()).min(1).max(200) }))
+    .query(({ input }) => planProjectPurge(input.ids)),
+
+  /**
+   * Delete projects completely (src/main/lib/projects/purge.ts): database rows, runtime keys, assets, automations,
+   * the repo folder with its history, worktrees, task-artifacts and labelled containers. Owner only. It starts a
+   * background job and returns at once; a project with a running task or run is refused and named in the answer.
+   * `confirm` must be the number of projects or «удалить»/«delete».
+   */
+  purgeMany: purgeProcedure
+    .input(z.object({ ids: z.array(z.string()).min(1).max(200), confirm: z.string().max(40) }))
+    .mutation(async ({ input }) => {
+      const typed = input.confirm.trim().toLowerCase()
+      if (typed !== String(new Set(input.ids).size) && typed !== "удалить" && typed !== "delete") {
+        throw new TRPCError({ code: "BAD_REQUEST", message: tm("srvConnection.projects.purgeConfirm") })
+      }
+      return startProjectPurge(input.ids)
+    }),
+
+  /** Progress and log of purge jobs (one by id, or the latest). */
+  purgeJobs: purgeProcedure
+    .input(z.object({ id: z.string().optional() }).optional())
+    .query(({ input }) => (input?.id ? [getPurgeJob(input.id)].filter((job) => job !== null) : listPurgeJobs().slice(-5))),
 
   /**
    * Refresh git info for a project (in case remote changed)

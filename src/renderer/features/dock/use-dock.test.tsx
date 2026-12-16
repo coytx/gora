@@ -60,7 +60,9 @@ it("an artifact card opens «Артефакт» for the chat that has no record 
 it("useDock follows the provided scope and its actions change the view", () => {
   const out = mount("p1", "c1")
   expect(out.dock!.projectKey).toBe("p1")
-  expect(out.dock!.view.right.open).toBe(false)
+  // open by default: the session panel is on screen, «Файлы» is not yet
+  expect(out.dock!.view.right.open).toBe(true)
+  expect(out.dock!.isShown("files")).toBe(false)
   act(() => {
     out.dock!.openPanel("files", { reveal: { kind: "file", path: "src/a.ts" } })
   })

@@ -120,23 +120,25 @@ describe("default layout, reset, chat side", () => {
   it("is one group in strip order: the tabs that start open, the others closed", () => {
     const l = defaultLayoutV2()
     expect(l.gen).toBe(LAYOUT_GEN)
-    expect(l.tree).toEqual(group(["preview", "changes", "files", "terminal", "tasks", "plan"], "preview"))
-    expect(l.closed).toEqual(["details", "results", "goal", "structure", "artifact", "verify"])
+    expect(l.tree).toEqual(group(["details", "preview", "changes", "files", "terminal", "tasks", "plan"], "details"))
+    expect(l.closed).toEqual(["results", "goal", "structure", "artifact", "verify"])
     expect([...DEFAULT_OPEN, ...DEFAULT_CLOSED].sort()).toEqual([...CATALOG].sort())
     expect(treeGroups(l.tree)).toHaveLength(1)
     expect([...treeTabs(l.tree), ...l.closed].sort()).toEqual([...CATALOG].sort())
     expect(l).toMatchObject({ v: 2, rails: [], parked: {}, chatSide: "left", rev: 0 })
   })
 
-  it("the strip order is preview, changes, files, terminal, tasks, plan, details, results, goal, structure, artifact, verify", () => {
-    expect(TAB_ORDER).toEqual(["preview", "changes", "files", "terminal", "tasks", "plan", "details", "results", "goal", "structure", "artifact", "verify"])
+  it("the strip order is details (the session panel), preview, changes, files, terminal, tasks, plan, results, goal, structure, artifact, verify", () => {
+    expect(TAB_ORDER).toEqual(["details", "preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal", "structure", "artifact", "verify"])
     expect(inStripOrder(["goal", "files", "preview", "nope" as never])).toEqual(["preview", "files", "goal"])
   })
 
   it("a context with a few tabs gets a tree of just those; tabs that start closed are left out", () => {
     expect(defaultTree(["tasks"])).toEqual(group(["tasks"], "tasks"))
     expect(defaultTree([])).toBeNull()
-    expect(defaultTree(["details", "goal"])).toBeNull()
+    expect(defaultTree(["results", "goal"])).toBeNull()
+    // the session panel starts open and first
+    expect(defaultTree(["goal", "details"])).toEqual(group(["details"], "details"))
     expect(defaultTree(["tasks", "preview"])).toEqual(group(["preview", "tasks"], "preview"))
   })
 
@@ -216,8 +218,8 @@ describe("reconcileTabs: tabs that do not apply are parked and come back to the 
   it("a tab whose neighbours are gone goes into the first group at its place in the strip order; with an empty tree it starts one", () => {
     const l = mk(group(["details"], "details"), { parked: { files: { peers: ["gone" as never], index: 0 } } })
     const out = reconcileTabs(l, ["details", "files", "terminal"])
-    // One group: no lower side any more. files and terminal come before details in the strip order
-    expect(out.tree).toEqual(group(["files", "terminal", "details"], "details"))
+    // One group: no lower side any more. details comes first in the strip order
+    expect(out.tree).toEqual(group(["details", "files", "terminal"], "details"))
 
     const empty = reconcileTabs(mk(null), ["tasks"])
     expect(empty.tree).toEqual(group(["tasks"], "tasks"))
@@ -266,7 +268,7 @@ describe("reconcileTabs: tabs that do not apply are parked and come back to the 
 
 describe("singleGroupTree (the narrow window)", () => {
   it("is one group in strip order on the given tab", () => {
-    expect(singleGroupTree(["terminal", "files", "details"], "files")).toEqual(group(["files", "terminal", "details"], "files"))
+    expect(singleGroupTree(["terminal", "files", "details"], "files")).toEqual(group(["details", "files", "terminal"], "files"))
     expect(singleGroupTree(["files"], "terminal")).toEqual(group(["files"], "files"))
     expect(singleGroupTree([])).toBeNull()
   })
@@ -277,8 +279,8 @@ describe("singleGroupTree (the narrow window)", () => {
 // ---------------------------------------------------------------------------------
 
 describe("closed tabs", () => {
-  // The tabs of this chat: the six that start open
-  const SIX = [...DEFAULT_OPEN]
+  // The tabs of this chat: the six that start open besides the session panel
+  const SIX = DEFAULT_OPEN.filter((t) => t !== "details")
   const two = () =>
     mk(split("row", [{ n: group(["preview", "changes", "files"], "changes"), size: 7 }, { n: group(["terminal", "tasks", "plan"], "terminal"), size: 3 }]))
 
@@ -329,10 +331,10 @@ describe("closed tabs", () => {
   it("a tab that starts closed opens into the first group at its place in the strip order", () => {
     const d = defaultLayoutV2()
     const goal = openClosedTab(d, "goal", ALL)
-    expect(goal.tree).toMatchObject({ t: "g", tabs: ["preview", "changes", "files", "terminal", "tasks", "plan", "goal"] })
-    const both = openClosedTab(openClosedTab(d, "results", ALL), "details", ALL)
-    expect((both.tree as { tabs: string[] }).tabs).toEqual(["preview", "changes", "files", "terminal", "tasks", "plan", "details", "results"])
-    expect(both.closed).toEqual(["goal", "structure", "artifact", "verify"])
+    expect(goal.tree).toMatchObject({ t: "g", tabs: ["details", "preview", "changes", "files", "terminal", "tasks", "plan", "goal"] })
+    const both = openClosedTab(openClosedTab(d, "goal", ALL), "results", ALL)
+    expect((both.tree as { tabs: string[] }).tabs).toEqual(["details", "preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal"])
+    expect(both.closed).toEqual(["structure", "artifact", "verify"])
     const middle = openClosedTab(mk(group(["preview", "files", "terminal"], "preview"), { closed: ["changes"] }), "changes", ["preview", "changes", "files", "terminal"])
     expect((middle.tree as { tabs: string[] }).tabs).toEqual(["preview", "changes", "files", "terminal"])
   })
@@ -351,10 +353,10 @@ describe("closed tabs", () => {
 
   it("closedTabs lists the closed tabs that apply, in strip order", () => {
     const l = mk(group(["preview"], "preview"), { closed: ["goal", "files", "details", "terminal"] })
-    expect(closedTabs(l, ALL)).toEqual(["files", "terminal", "details", "goal"])
+    expect(closedTabs(l, ALL)).toEqual(["details", "files", "terminal", "goal"])
     expect(closedTabs(l, applicableTabs({}))).toEqual(["details", "goal"])
-    expect(closedTabs(defaultLayoutV2(), ALL)).toEqual(["details", "results", "goal"])
-    expect(closedTabs(defaultLayoutV2(), CATALOG)).toEqual(["details", "results", "goal", "structure", "artifact", "verify"])
+    expect(closedTabs(defaultLayoutV2(), ALL)).toEqual(["results", "goal"])
+    expect(closedTabs(defaultLayoutV2(), CATALOG)).toEqual(["results", "goal", "structure", "artifact", "verify"])
     // «Структура» is offered in «+» of every project chat, its structure on or off, and never in Hub
     expect(closedTabs(defaultLayoutV2(), applicableTabs({}))).toContain("structure")
     expect(closedTabs(defaultLayoutV2(), applicableTabs({ hasWorktree: true }))).toContain("structure")
@@ -388,7 +390,10 @@ describe("closed tabs", () => {
       chatSide: "left",
       rev: 2,
     }
-    expect(sanitizeProjectLayoutV2(raw)!.closed).toEqual(["goal", "details", "results", "artifact", "verify"])
+    // «Сведения» was in «+» of a layout saved before the session panel: it comes into the strip once (no `ses` mark yet)
+    expect(sanitizeProjectLayoutV2(raw)!.closed).toEqual(["goal", "results", "artifact", "verify"])
+    // a layout that was already brought in keeps its choice: closed stays closed
+    expect(sanitizeProjectLayoutV2({ ...raw, ses: 1 })!.closed).toEqual(["goal", "details", "results", "artifact", "verify"])
     expect(sanitizeProjectLayoutV2({ ...raw, closed: "goal" })!.closed).toEqual(["artifact", "verify"])
     const { closed: _omit, ...without } = raw
     expect(sanitizeProjectLayoutV2(without)!.closed).toEqual(["artifact", "verify"])
@@ -511,7 +516,7 @@ describe("rails: a group folded to an icon strip and unfolded", () => {
   // Two groups: the tabs on top and terminal with tasks under them
   const base = () =>
     mk(split("col", [{ n: group(["preview", "changes", "files"], "preview"), size: 7 }, { n: group(["terminal", "tasks"], "terminal"), size: 3 }]), {
-      closed: [...DEFAULT_CLOSED],
+      closed: ["details", ...DEFAULT_CLOSED],
     })
   const lowerGroup = (l: ProjectLayoutV2) => (l.tree && l.tree.t === "s" ? l.tree.items[1].n : null)
 
@@ -616,7 +621,7 @@ describe("rails: a group folded to an icon strip and unfolded", () => {
     const reset = reconcileTabs(resetLayoutV2(collapseGroup(base(), "terminal", "right")), WORKTREE)
     expect(reset.rails).toEqual([])
     // The tabs that start closed stay closed; the plan does not apply without one
-    expect(treeTabs(reset.tree)).toEqual(["preview", "changes", "files", "terminal", "tasks"])
+    expect(treeTabs(reset.tree)).toEqual(["details", "preview", "changes", "files", "terminal", "tasks"])
     expect(reset.closed).toEqual([...DEFAULT_CLOSED])
   })
 })

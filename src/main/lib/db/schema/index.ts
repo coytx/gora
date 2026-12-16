@@ -277,14 +277,15 @@ export const taskQuestions = sqliteTable(
   "task_questions",
   {
     id: text("id").primaryKey().$defaultFn(() => createId()),
-    taskId: text("task_id").notNull().references(() => projectTasks.id, { onDelete: "cascade" }),
+    /** The task that asked; null for a question the project's main agent asked the owner itself (source main_ask, migration 0072). */
+    taskId: text("task_id").references(() => projectTasks.id, { onDelete: "cascade" }),
     projectId: text("project_id").notNull(),
     orchestratorChatId: text("orchestrator_chat_id").notNull().references(() => chats.id, { onDelete: "cascade" }),
     subChatId: text("sub_chat_id"),
     runId: text("run_id"),
     rootRunId: text("root_run_id"),
     toolUseId: text("tool_use_id"),
-    /** ask_user | acp_permission | report | child | api_agent */
+    /** ask_user | acp_permission | report | child | api_agent | main_ask */
     source: text("source").notNull(),
     /** The questions as the agent asked them (OwnerQuestion[] JSON). */
     questionsJson: text("questions_json").notNull().default("[]"),

@@ -18,7 +18,7 @@ Pluriels CLDR fr : `one` (0 et 1), `many` (millions, repris de `other`), `other`
 | undo «Отменить» | Annuler | « Rétablir » pour redo ; « Retirer l'approbation » pour un-approve |
 | approve / утвердить | Approuver | « Accepter » pour accept (résultats, écrans) |
 | allow / deny | Autoriser / Refuser | |
-| Space / Пространство | Espace | « Espaces » ; mode de la barre latérale « Espace » / « Code » |
+| Space / Пространство | Espace | « Espaces » ; mode de la barre latérale « Moi » (ex-Space) et « Travail » (ex-Code) |
 | Code | Code | |
 | limit / лимит | limite | « plafond » pour cap, limit d'une carte, ceiling de routage |
 | run / запуск | exécution (nom), lancer / démarrer (verbe) | bouton « Run » du schéma : « Lancer » |

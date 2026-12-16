@@ -56,6 +56,7 @@ const ALL_SETTINGS_SECTIONS: SettingsSection[] = [
   page("server", "connection", ["connection", "finder", "vault", "servers"], { collectionTabs: ["servers"], webHidden: true }),
   page("server", "team", ["members", "invites", "access"]),
   page("server", "devices", showsMacOnlySettings() ? ["phone-pairing", "trusted-devices", "mac-access"] : ["phone-pairing", "trusted-devices"]),
+  page("server", "proxy", ["proxy", "status"]),
   page("server", "telegram", ["bot", "access", "chats", "business", "journal"]),
 
   page("about", "version"),

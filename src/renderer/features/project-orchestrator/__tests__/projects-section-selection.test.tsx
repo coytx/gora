@@ -31,6 +31,9 @@ vi.mock("../../../lib/trpc", () => {
       projects: {
         missingPaths: { useQuery: () => ({ data: { ids: [] } }) },
         rename: { useMutation: mutation },
+        purgePlan: { useQuery: () => ({ data: undefined, isLoading: false, error: null }) },
+        purgeMany: { useMutation: () => ({ mutateAsync: async () => ({ jobId: null, projects: [] }) }) },
+        purgeJobs: { useQuery: () => ({ data: [] }) },
         deleteMany: { useMutation: mutation },
         deletePlan: { useQuery: () => ({ data: undefined, isLoading: false, error: null }) },
       },

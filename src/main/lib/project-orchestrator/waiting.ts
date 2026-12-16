@@ -23,7 +23,7 @@ export const MAX_CONDITION_WAKES = 3
 // i18n-ignore: text for the agent
 export const NO_REPORT_NUDGE =
   "[Gora] Your turn ended without a task_report, so the task is not finished. If the work is done, call task_report now (status completed, partial or blocked). " +
-  "If you are waiting for something (other tasks, a long background run, a delay), call task_report with status \"waiting\" and wake: {tasks: [task ids that must report done], subagents: true (your sub-agents finished), backgroundJob: true (your background job finished), afterMinutes, untilFile, untilPid}: Gora wakes you with a message when it holds. " +
+  "If you are waiting for something (other tasks, a long background run, a delay), call task_report with status \"waiting\" and wake: {tasks: [task ids that must report done], subagents: true (your sub-agents finished), backgroundJob: true (your background job finished), releaseLock: <target> (a release lock another task holds is free), afterMinutes, untilFile, untilPid}: Gora wakes you with a message when it holds. " +
   "Do not end a turn with ScheduleWakeup or a plain \"I am waiting\" line instead. " +
   "If the work is finished and only the owner has to look at it, that is not a wait: report status completed (with screenshots or the result), or status waiting with wake {owner: true}, never a long afterMinutes timer."
 
@@ -38,7 +38,7 @@ type WaitingReport = Pick<TaskReport, "summary" | "wake"> & { status?: TaskRepor
 
 /** Whether the wake names something that really ends (tasks, sub-agents, a background job, a file, a pid). */
 export function hasWorkWake(wake: TaskReport["wake"] | undefined): boolean {
-  return Boolean(wake && (wake.tasks?.length || wake.subagents || wake.backgroundJob || wake.untilFile || wake.untilPid !== undefined))
+  return Boolean(wake && (wake.tasks?.length || wake.subagents || wake.backgroundJob || wake.untilFile || wake.untilPid !== undefined || wake.releaseLock))
 }
 
 const ASKS_OWNER = /\b(?:owner|user|reviewer)\b[^.\n]{0,30}\b(?:review|look|approv\w*|confirm\w*|decid\w*|feedback|verdict|sign[- ]?off)\b|\b(?:review|look|approval|feedback|sign[- ]?off)\b[^.\n]{0,40}\b(?:by|from|of)\s+(?:the\s+)?(?:owner|user)\b|\bawaiting\s+(?:the\s+)?(?:owner|user|approval|review|feedback)\b|\bready\s+for\s+(?:the\s+)?(?:owner'?s?\s+|your\s+)?(?:review|look|approval)\b|жд(?:ёт|ём|ем|ут)\s+(?:ваш|владельц|ответ|проверк|ревью)|на\s+(?:ваш\s+(?:взгляд|просмотр)|ревью|проверку)/i // i18n-ignore: pattern over what agents write, not UI
@@ -77,6 +77,7 @@ export function waitingFromReport(report: WaitingReport, now: number): TaskWaiti
   if (input?.untilPid) wake.untilPid = input.untilPid
   if (input?.subagents) wake.subagents = true
   if (input?.backgroundJob) wake.backgroundJob = true
+  if (input?.releaseLock) wake.releaseLock = input.releaseLock
   // No condition at all, or only slow ones: it is woken at the latest after the cap, to decide what to do.
   const until = Math.min(wake.at ?? now + DURABLE_WAIT_MAX_MS, now + DURABLE_WAIT_MAX_MS)
   return { reason: report.summary.trim().slice(0, 300), until, durable: true, since: now, ...(Object.keys(wake).length ? { wake } : {}) }
@@ -134,6 +135,8 @@ export interface WakeProbe {
   backgroundSupported?: boolean
   /** The task was already woken MAX_CONDITION_WAKES times by subagent / background conditions without progress: those conditions are ignored. */
   ignoreConditionWakes?: boolean
+  /** True when the release lock on `target` is this task's to take (free, and it is first in line). */
+  lockFree?(target: string): boolean
 }
 
 export type WakeDecision = { due: false } | { due: true; why: string; /** Woken by a subagent / background condition (counted against MAX_CONDITION_WAKES). */ condition?: boolean }
@@ -152,6 +155,7 @@ export function evaluateWake(waiting: TaskWaiting, now: number, probe: WakeProbe
   const conditions = !probe.ignoreConditionWakes
   if (conditions && wake?.subagents && probe.subagentsRunning && now - (waiting.since ?? now) >= SUBAGENT_WAKE_GRACE_MS && !probe.subagentsRunning()) return { due: true, why: "your sub-agents have finished", condition: true }
   if (conditions && wake?.backgroundJob && probe.backgroundSupported !== false && probe.backgroundJobsRunning && now - (waiting.since ?? now) >= BACKGROUND_WAKE_GRACE_MS && !probe.backgroundJobsRunning()) return { due: true, why: "your background job has finished (or was stopped)", condition: true }
+  if (wake?.releaseLock && probe.lockFree?.(wake.releaseLock)) return { due: true, why: `the release lock "${wake.releaseLock}" is free now: take it with release_lock acquire, then bring your work onto what is live before you deploy` }
   if (wake?.untilFile && probe.fileExists(wake.untilFile)) return { due: true, why: `the file ${wake.untilFile} exists now` }
   // Host pids only: a pid from an agent's sandbox or docker is not visible here, so a "gone" pid in the first minutes is not believed.
   if (wake?.untilPid !== undefined && now - (waiting.since ?? now) >= PID_WAKE_MIN_MS && !probe.pidAlive(wake.untilPid)) return { due: true, why: `process ${wake.untilPid} has exited` }

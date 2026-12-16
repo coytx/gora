@@ -215,6 +215,70 @@ describe("board auto-archive", () => {
     expect(await dueIds(signals, [], 30)).toEqual(["mobile-44d"])
   })
 
+  it("with auto-apply on, a waiting result card stops holding a chat once it is quiet for the setting; changes with no card keep the long hold", async () => {
+    addChat("partial-5d", 5, { worktreePath: "/w/a", branch: "a" })
+    addChat("dirty-5d", 5, { worktreePath: "/w/b", branch: "b" })
+    addChat("young", 0.5, { worktreePath: "/w/y", branch: "y" })
+    addChat("by-hand-5d", 5, { worktreePath: "/w/h", branch: "h" })
+    const signals = quiet({
+      waitingResultChatIds: () => new Set(["partial-5d", "by-hand-5d", "young"]),
+      isDirty: async (c) => c.id === "dirty-5d",
+      hasOpenVersion: async () => true,
+      autoApplyOn: (projectId) => projectId === "p",
+    })
+    const selection = await select(signals, [], 1)
+    expect(selection.due.map((c) => c.id).sort()).toEqual(["partial-5d", "by-hand-5d"].sort())
+    // tracked changes or an unmerged version with no waiting card are not let go at the setting (auto-apply may still retry them)
+    expect(selection.held.dirty).toBe(1)
+    expect(selection.staleWaiting.sort()).toEqual(["by-hand-5d", "partial-5d"])
+    // a project kept by hand (auto-apply off): the old 7 day hold
+    const byHand = await select({ ...signals, autoApplyOn: () => false }, [], 1)
+    expect(byHand.due.map((c) => c.id)).toEqual([])
+    expect(byHand.held.waitingResult).toBe(2)
+  })
+
+  it("reads the projects kept by hand live from auto-apply, not only the copy taken at the first start", async () => {
+    addChat("a", 5)
+    expect((await select(quiet({ autoApplyOff: () => ["p"] }), [], 1)).due).toEqual([])
+    expect((await select(quiet({ autoApplyOff: () => [] }), [], 1)).due.map((c) => c.id)).toEqual(["a"])
+  })
+
+  it("a plan waiting in the chat of a finished task does not hold it; a plan of an ordinary chat still does", async () => {
+    addChat("orch", 30)
+    addChat("done-plan", 30)
+    addChat("failed-plan", 30)
+    addChat("running-plan", 30)
+    addChat("chat-plan", 30)
+    addTask("done-plan", "orch", "done")
+    addTask("failed-plan", "orch", "failed")
+    addTask("running-plan", "orch", "running")
+    const signals = quiet({ pendingPlanChatIds: async () => new Set(["done-plan", "failed-plan", "running-plan", "chat-plan"]) })
+    expect((await dueIds(signals, [], 1)).sort()).toEqual(["done-plan", "failed-plan"])
+  })
+
+  it("a pass clears the apply errors of chats that are archived or gone, and tells the main chat what went with work not added", async () => {
+    startedLongAgo()
+    sqlite().prepare("INSERT OR REPLACE INTO hub_runtime (key, value) VALUES ('kanban.pinnedChats', ?)").run(JSON.stringify({ ids: [] }))
+    addChat("orch", 30)
+    addChat("kept", 0)
+    addChat("quiet-task", 30)
+    addTask("quiet-task", "orch", "done")
+    const err = { code: "main-dirty", conflicts: ["a.md"], at: NOW, fingerprint: "f", agentAsked: false }
+    sqlite().prepare("INSERT OR REPLACE INTO hub_runtime (key, value) VALUES ('results.applyErrors', ?)").run(JSON.stringify({ "quiet-task": err, kept: err, ghost: err }))
+    const archived: string[] = []
+    await mod.autoArchivePass({
+      now: NOW,
+      signals: quiet({ waitingResultChatIds: () => new Set(["quiet-task"]), autoApplyOn: () => true }),
+      archive: (id) => {
+        archived.push(id)
+        sqlite().prepare("UPDATE chats SET archived_at = ? WHERE id = ?").run(NOW, id)
+      },
+    })
+    expect(archived).toEqual(["quiet-task"])
+    const left = JSON.parse((sqlite().prepare("SELECT value FROM hub_runtime WHERE key = 'results.applyErrors'").get() as { value: string }).value)
+    expect(Object.keys(left)).toEqual(["kept"])
+  })
+
   it("still keeps a stale chat that is running, planning, pinned or in an open task", async () => {
     for (const id of ["running", "plan", "pinned", "needs"]) addChat(id, 60)
     addChat("orch", 60)

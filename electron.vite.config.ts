@@ -23,7 +23,11 @@ export default defineConfig({
         // Don't externalize these - bundle them instead
         exclude: ["@ai-sdk/openai-compatible", "superjson", "trpc-electron", "gray-matter", "async-mutex", "ws", "@lezer/markdown",
           // Office and presentation libraries: the Mac app is updated by replacing only out/ inside app.asar, so a package missing from the installed node_modules must be inside the bundle.
-          "pptxgenjs", "exceljs", "docx", "mammoth", "jszip", "fast-xml-parser", "marked"],
+          "pptxgenjs", "exceljs", "docx", "mammoth", "jszip", "fast-xml-parser", "marked",
+          // egress-proxy runtime deps: not in the installed asar node_modules, so bundle them.
+          "undici", "socks", "smart-buffer", "ip-address",
+          // VDS auto-setup SSH client (pure-JS fallbacks; the optional native cpu-features/sshcrypto.node are not installed).
+          "ssh2", "asn1", "bcrypt-pbkdf", "tweetnacl", "safer-buffer"],
       }),
     ],
     // keepNames: preserve class/function `.name` in the minified Node bundle

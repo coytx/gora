@@ -48,10 +48,11 @@ export interface LiveActivity {
  */
 export function liveActivity(
   live: Pick<TaskLiveSteps, "current" | "lastEventAt"> | null,
-  waiting: { reason: string; until: number } | null | undefined,
+  waiting: { reason: string; until: number; durable?: boolean; wake?: { backgroundJob?: boolean } | null } | null | undefined,
   now: number,
   formatSpan: (ms: number) => string,
 ): LiveActivity | null {
+  if (waiting?.durable && waiting.wake?.backgroundJob) return { kind: "waiting", text: translate("shell.background.helper.waitingOwnJob") }
   if (waiting && waiting.until > now) return { kind: "waiting", text: translate("shell.background.helper.waiting", { reason: waiting.reason }) }
   if (!live) return null
   const openFor = live.current ? Math.max(0, now - live.current.since) : null

@@ -46,6 +46,16 @@ export function hasUserPick(subChatId: string): boolean {
   return queues.get(subChatId)?.picked === true
 }
 
+/**
+ * The turn may tell the server «this provider is the owner's own pick»: only when the pick made in this window names exactly the
+ * provider the turn goes out with. A transport left on an older provider (a stale local pin) is not the picker's choice, so the
+ * server then routes by the chat choice instead of obeying it.
+ */
+export function isExplicitPickFor(subChatId: string, provider: string): boolean {
+  const queue = queues.get(subChatId)
+  return queue?.picked === true && queue.latest?.provider === provider
+}
+
 /** The server shows a choice this window did not write (another device, Settings): the mark no longer holds. */
 export function noteServerChoice(subChatId: string, choice: ModelChoice | null): void {
   const queue = queues.get(subChatId)

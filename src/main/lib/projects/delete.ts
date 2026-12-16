@@ -138,7 +138,7 @@ async function classifyFolder(rawPath: string, guard: Guard): Promise<FolderPlan
 const worktreeOf = (chat: { worktreePath: string | null; branch: string | null }, projectPath: string): string | null =>
   chat.worktreePath && chat.branch && resolve(chat.worktreePath) !== resolve(projectPath) ? chat.worktreePath : null
 
-function busyOf(projectId: string, chatRows: Array<{ id: string; name: string | null }>): ProjectBusy {
+export function busyOf(projectId: string, chatRows: Array<{ id: string; name: string | null }>): ProjectBusy {
   const db = getDatabase()
   const tasks = db.select({ title: projectTasks.title, taskChatId: projectTasks.taskChatId }).from(projectTasks)
     .where(and(eq(projectTasks.projectId, projectId), inArray(projectTasks.status, [...BLOCKING_TASK_STATUSES]))).all()
@@ -153,7 +153,7 @@ function busyOf(projectId: string, chatRows: Array<{ id: string; name: string | 
   }
 }
 
-const isBusy = (busy: ProjectBusy): boolean => busy.tasks.length > 0 || busy.chats.length > 0
+export const isBusy = (busy: ProjectBusy): boolean => busy.tasks.length > 0 || busy.chats.length > 0
 
 /**
  * The plan for each listed project that exists (side-effect free: the dialog shows it before anything happens).

@@ -1,7 +1,8 @@
 /**
- * Who a task agent's question goes to first. The hard rules live in code, not in a model's judgment: a question about
- * money, deleting, publishing, credentials or anything irreversible is the owner's, and so is every question when the
- * owner's policy is «always ask me». Everything else goes to the project's main agent first.
+ * Who a task agent's question goes to. Always the project's main agent: task agents and their helpers never put a question
+ * in front of the owner. The hard rules live in code, not in a model's judgment: a question about money, deleting, publishing,
+ * credentials or anything irreversible (and every question when the owner's policy is «always ask me») is marked high-risk,
+ * and the main agent may not decide it itself: it puts one concrete question to the owner (ask_owner), as a card in the main chat.
  */
 import { kv, type KvSqlite } from "../db/kv"
 
@@ -186,7 +187,7 @@ export function getOwnQuestionPolicy(orchestratorChatId: string, sqlite?: KvSqli
   }
 }
 
-/** How long the main agent has to answer a task's question before it goes to the owner: the project's own value, else the global one, else 10 minutes. */
+/** How long the main agent has to answer a task's question before it is woken again: the project's own value, else the global one, else 10 minutes. */
 export function getQuestionDeadlineMinutes(orchestratorChatId?: string, sqlite?: KvSqlite): number {
   try {
     for (const key of [deadlineKey(orchestratorChatId), DEADLINE_KEY]) {
@@ -248,28 +249,29 @@ export function questionRoutingContextLine(routing: QuestionRouting): string {
     case "autonomous":
       return "Question mode: AUTONOMOUS. You answer every task question yourself, including money, publishing and irreversible ones; the owner is not asked and nothing escalates to them on a deadline. Record each decision with a one-line rationale (action=answer). ask_owner only for what you physically cannot do without the owner: a password, credential, 2FA code or access they must enter."
     case "always-owner":
-      return "Question mode: ALWAYS ASK THE OWNER. Every task question goes straight to the owner; do not answer them, you may add context in your next message."
+      return "Question mode: ALWAYS ASK THE OWNER. You do not answer task questions yourself: put each one to the owner with action=ask_owner (ONE concrete question); it appears to them as a card in this chat and on the task board, and their answer reaches the task by itself."
     default:
-      return "Question mode: MAIN AGENT FIRST. You settle technical, reversible, tiny-cost questions; money, publishing, deleting, credentials and irreversible ones are the owner's (marked, do not answer them), and unanswered ones go to the owner after the deadline."
+      return "Question mode: MAIN AGENT FIRST. Task agents never ask the owner: every question comes to you. Settle technical, reversible, tiny-cost ones yourself; money, publishing, deleting, credentials and irreversible ones are marked, you put them to the owner with action=ask_owner (a card in this chat). An unanswered question wakes you again; it never goes to the owner by itself."
   }
 }
 
 export interface QuestionRoute {
-  to: "main" | "owner"
+  /** Always the main agent; the owner is asked only by the main agent (ask_owner). */
+  to: "main"
   risk: QuestionRisk
   reasons: string[]
 }
 
-/** Decide who is asked first: the hard rules, then the owner's policy, then the main agent. */
+/** Decide how a question is flagged. It always goes to the main agent; `risk` and `reasons` tell it whether it may decide alone. */
 export function routeQuestion(
   questions: readonly RiskQuestion[],
   options: { routing?: QuestionRouting; declared?: { risk?: unknown } } = {},
 ): QuestionRoute {
   const assessment = assessQuestionRisk(questions, options.declared)
-  if (options.routing === "always-owner") return { to: "owner", risk: assessment.risk, reasons: [...assessment.reasons, "owner_policy"] }
-  // «Decides everything itself»: the rules still name the risk (the main agent reads it), but the owner is not asked.
+  if (options.routing === "always-owner") return { to: "main", risk: "high", reasons: [...assessment.reasons, "owner_policy"] }
+  // «Decides everything itself»: the rules still name the risk (the main agent reads it), but it decides.
   if (options.routing === "autonomous") return { to: "main", risk: assessment.risk, reasons: assessment.reasons }
-  if (assessment.risk === "high") return { to: "owner", risk: "high", reasons: assessment.reasons }
+  if (assessment.risk === "high") return { to: "main", risk: "high", reasons: assessment.reasons }
   return { to: "main", risk: "normal", reasons: [] }
 }
 

@@ -48,6 +48,7 @@ import { useT } from "../../../lib/i18n"
 import { useStructureMode, useSystemAgentsMode } from "../../../features/work-projects/project-settings-hooks"
 import { SegmentedControl } from "../../ui/segmented-control"
 import { AGENT_PROJECT_MODES } from "../../../../shared/gora-agents"
+import { PrivateLockSettings } from "../../../features/work-projects/private-lock-settings"
 
 /** «Системные агенты»: whether the project's main agent may give work to the owner's agents. Off by default. */
 function SystemAgentsModeRow({ projectId }: { projectId: string }) {
@@ -550,6 +551,7 @@ function AgentsProjectsTabContent({ initialSelection: requestedSelection, sectio
           <ProjectPicker projects={projects} selectedId={activeProjectId} onSelect={(id) => void selectItem(id)} onCreate={addProject} disabled={!runtimeReady} />
         </div>
       ) : null}
+      <PrivateLockSettings />
       {activeProjectId ? (
         <ProjectDetail key={activeProjectId} projectId={activeProjectId} section={section} />
       ) : !isLoading && !hasProjects ? (

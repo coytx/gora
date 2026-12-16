@@ -48,6 +48,19 @@ const electronDenyPlugin = {
 }
 
 /**
+ * ssh2 loads two OPTIONAL native speed-ups inside try/catch (cpu-features, sshcrypto.node) and falls back to pure JS.
+ * They are not installed here, so bundle them as modules that throw: the try/catch takes the fallback and
+ * check-server-bundle sees no bare require of a package the image lacks.
+ */
+const sshOptionalNativePlugin = {
+  name: "ssh2-optional-native",
+  setup(pluginBuild) {
+    pluginBuild.onResolve({ filter: /^cpu-features$|sshcrypto\.node$/ }, (args) => ({ path: args.path, namespace: "ssh2-optional-native" }))
+    pluginBuild.onLoad({ filter: /.*/, namespace: "ssh2-optional-native" }, () => ({ contents: 'throw new Error("optional native module not bundled")', loader: "js" }))
+  },
+}
+
+/**
  * electron-vite turns `import x from "./file?modulePath"` into the path of a separately bundled file (worker threads).
  * esbuild has no such query, so on the server it resolves to the sibling `<name>.cjs` this script also builds
  * (see WORKER_ENTRIES), next to server.cjs.
@@ -121,7 +134,7 @@ async function main() {
     logLevel: "warning",
     absWorkingDir: ROOT,
     external: SERVER_EXTERNALS,
-    plugins: [electronDenyPlugin, modulePathPlugin],
+    plugins: [electronDenyPlugin, modulePathPlugin, sshOptionalNativePlugin],
     // Bundled ESM packages (e.g. @mcpc-tech/acp-ai-provider) call
     // `createRequire(import.meta.url)`; in CommonJS output import.meta is empty,
     // so point it at the bundle file: bare requires then resolve from

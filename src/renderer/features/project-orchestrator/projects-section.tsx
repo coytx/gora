@@ -34,6 +34,7 @@ import { Checkbox } from "../../components/ui/checkbox"
 import { undoStackAtom } from "../agents/atoms"
 import { archiveProjectsInBulk, restoreProjectsInBulk, summarizeProjectDeletes, type ProjectDeleteSummary } from "./bulk-project-actions"
 import { DeleteProjectsDialog, type DeleteDialogProject } from "./delete-projects-dialog"
+import { PurgeProjectsDialog } from "./purge-projects-dialog"
 
 export { buildProjectRows, orderedChatIds, splitProjectRows } from "./project-rows"
 
@@ -104,6 +105,8 @@ export const ProjectsSection = memo(function ProjectsSection(props: ProjectsSect
   const setUndoStack = useSetAtom(undoStackAtom)
   // The delete dialog (one project or the selection); null while closed
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialogProject[] | null>(null)
+  // «Удалить навсегда…» for the selection (server job, owner only)
+  const [purgeDialog, setPurgeDialog] = useState<DeleteDialogProject[] | null>(null)
   const [archivedProjects, setProjectArchived] = useIdSet(ARCHIVED_PROJECTS_KEY)
   const [pinnedChats, setChatPinned] = useIdSet(PINNED_CHATS_KEY)
   const [archiveOpen, setArchiveOpen] = useState(false)
@@ -402,6 +405,10 @@ export const ProjectsSection = memo(function ProjectsSection(props: ProjectsSect
     const list = selectedProjects.map(id => projectById.get(id)).filter((project): project is NonNullable<typeof project> => Boolean(project))
     if (list.length > 0) setDeleteDialog(list.map(({ id, name, path }) => ({ id, name, path })))
   }, [selectedProjects, projectById])
+  const purgeSelectedProjects = useCallback(() => {
+    const list = selectedProjects.map(id => projectById.get(id)).filter((project): project is NonNullable<typeof project> => Boolean(project))
+    if (list.length > 0) setPurgeDialog(list.map(({ id, name, path }) => ({ id, name, path })))
+  }, [selectedProjects, projectById])
   const projectBulkActions = useMemo<EntityAction[]>(() => {
     const count = selectedProjects.length
     return [
@@ -409,8 +416,9 @@ export const ProjectsSection = memo(function ProjectsSection(props: ProjectsSect
       { id: "restore", label: t("macDock.projects.projectSelection.restoreCount", { count }), icon: <RotateCcw className="h-4 w-4" />, hidden: !selectedHasArchived, onSelect: restoreSelectedProjects },
       { id: "clear", label: t("macDock.projects.projectSelection.clear"), icon: <X className="h-4 w-4" />, onSelect: clearProjectSelection },
       { id: "delete", label: t("macDock.projects.projectSelection.deleteCount", { count }), icon: <Trash2 className="h-4 w-4" />, destructive: true, separatorBefore: true, onSelect: deleteSelectedProjects },
+      { id: "purge", label: t("macDock.workProjects.selectMode.purge"), icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: purgeSelectedProjects },
     ]
-  }, [selectedProjects.length, selectedHasActive, selectedHasArchived, archiveSelectedProjects, restoreSelectedProjects, clearProjectSelection, deleteSelectedProjects, t])
+  }, [selectedProjects.length, selectedHasActive, selectedHasArchived, archiveSelectedProjects, restoreSelectedProjects, clearProjectSelection, deleteSelectedProjects, purgeSelectedProjects, t])
 
   // «Сделать приватным» / «Сделать обычным»: a short honest confirm first, then the lists the sidebar draws from are refreshed
   const changeVisibility = useCallback(async (project: { id: string; name: string }, visibility: ProjectVisibility) => {
@@ -530,7 +538,7 @@ export const ProjectsSection = memo(function ProjectsSection(props: ProjectsSect
                   {/* Active tasks show as a count only while the project is collapsed; open, the dot on the chat says it */}
                   {!expanded && activeCount > 0 && <span className="w-10 text-right text-meta font-normal tabular-nums text-muted-foreground group-hover:hidden" aria-label={t("macDock.projects.activeTasks", { count: activeCount })}>{activeCount}</span>}
                   {/* Folded, the rows of the project are hidden: its heading carries the dot of any chat in it */}
-                  {!expanded && activeCount === 0 && (chatSignals.anyNeedsYou || chatSignals.anyRunning) && <span className="flex w-10 items-center justify-end group-hover:hidden">{chatSignals.anyNeedsYou ? <TaskStatusDot status="needs_input" /> : <TaskStatusDot status="running" />}</span>}
+                  {!expanded && activeCount === 0 && (chatSignals.anyNeedsYou || chatSignals.anyRunning) && <span className="flex w-10 items-center justify-end group-hover:hidden">{chatSignals.anyNeedsYou ? <TaskStatusDot status="needs_input" /> : <TaskStatusDot snake="running" status="running" />}</span>}
                 </button>
                 {/* The checkbox: on hover, always while projects are selected */}
                 <span className={cn("h-6 w-6 shrink-0 items-center justify-center", projectSelectionMode || projectChecked ? "inline-flex" : "hidden group-hover:inline-flex group-focus-within:inline-flex")}
@@ -553,7 +561,7 @@ export const ProjectsSection = memo(function ProjectsSection(props: ProjectsSect
                   ? "bg-foreground/[.08] text-foreground shadow-[inset_0_0_0_1px_hsl(var(--foreground)/.08)]"
                   : mainIndex >= 0 && mainIndex === focusedChatIndex ? "bg-foreground/5 text-foreground" : "text-muted-foreground hover:bg-foreground/5 hover:text-foreground")}>
               <span className="min-w-0 flex-1 truncate">{t("macDock.projects.mainChat")}</span>
-              <span className="ml-auto flex w-10 shrink-0 items-center justify-end">{needsYou ? <TaskStatusDot status="needs_input" /> : running ? <TaskStatusDot status="running" /> : null}</span>
+              <span className="ml-auto flex w-10 shrink-0 items-center justify-end">{needsYou ? <TaskStatusDot status="needs_input" /> : running ? <TaskStatusDot snake="running" status="running" /> : null}</span>
             </button></EntityContextMenu>}
             {(() => {
               const isFinished = (chat: SidebarChat) => {
@@ -602,6 +610,7 @@ export const ProjectsSection = memo(function ProjectsSection(props: ProjectsSect
   // Esc with the focus in the list ends the selection (Rule 12: the chat and the docks keep their own Esc)
   return <section ref={sectionRef} className="mb-4 -mx-1" aria-label={t("macDock.projects.sectionLabel")} onKeyDown={listKeyDown}>
     <DeleteProjectsDialog projects={deleteDialog} onCancel={() => setDeleteDialog(null)} onConfirm={confirmDelete} />
+    <PurgeProjectsDialog projects={purgeDialog} onClose={() => setPurgeDialog(null)} onStarted={clearProjectSelection} />
     {accessProject && <PrivateProjectAccessDialog projectId={accessProject.id} projectName={accessProject.name} open onOpenChange={open => { if (!open) setAccessProject(null) }} />}
     <AgentsRenameSubChatDialog
       isOpen={renamingProject !== null}

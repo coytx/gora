@@ -2,6 +2,7 @@
 
 import { LucideProps } from "../../icons/gora"
 import * as React from "react"
+import { SnakeAnim } from "./snake"
 import * as GoraIcons from "../../icons/gora"
 import type { LucideIcon } from "lucide-react"
 
@@ -971,12 +972,23 @@ export function IconSpinner(props: IconProps & { color?: string; size?: "default
 export function LoadingDot({
   isLoading,
   className,
-  dotClassName = "bg-primary"
+  dotClassName = "bg-primary",
+  snake = false,
 }: {
   isLoading: boolean
   className?: string
   dotClassName?: string
+  /** Chat lists: while loading the working pixel snake is drawn (16 px, centred on the dot's box) instead of the spinner. */
+  snake?: boolean
 }) {
+  if (snake && isLoading) {
+    return (
+      // 16 px sprite in a 16 px box; the negative margin keeps the 12 px footprint of the dot slot it replaces
+      <span className="relative -m-0.5 inline-block size-4 shrink-0 text-muted-foreground">
+        <SnakeAnim kind="working" size={16} />
+      </span>
+    )
+  }
   return (
     <div className={`relative ${className || ""}`}>
       <style>{`

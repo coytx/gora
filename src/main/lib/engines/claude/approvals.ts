@@ -17,7 +17,7 @@ export interface ToolApprovalDecision {
   updatedInput?: unknown
 }
 
-const pendingToolApprovals = new Map<string, { subChatId: string; resolve: (decision: ToolApprovalDecision) => void }>()
+const pendingToolApprovals = new Map<string, { subChatId: string; resolve: (decision: ToolApprovalDecision & { expired?: boolean; forceStop?: boolean }) => void }>()
 
 /** Where a question came from (the broker's `source`, project-orchestrator/question-store.ts). */
 export type QuestionOrigin = "ask_user" | "acp_permission" | "child" | "api_agent"
@@ -30,6 +30,11 @@ export type QuestionOrigin = "ask_user" | "acp_permission" | "child" | "api_agen
 export interface QuestionHooks {
   /** True when the broker took the question (a project task's or its child's); false: nobody routes it. */
   opened(question: { subChatId: string; toolUseId: string; questions: unknown; source: QuestionOrigin; runId?: string | null; rootRunId?: string | null; declared?: { risk?: unknown; default?: string | null } }): boolean
+  /**
+   * The project's main agent used its own question tool (a chat with no task): the broker stores the question as the owner's
+   * (card, board, Telegram) and returns true; the tool is then answered at once with a note, never held. False: not a main chat.
+   */
+  mainAsk?(question: { subChatId: string; toolUseId: string; questions: unknown; source: QuestionOrigin; runId?: string | null; declared?: { default?: string | null } }): boolean
   /** May the agent's own default stand in for an answer nobody gave (the stored question's rules and the owner's policy decide); absent: the default is read against the hard rules only. */
   defaultAllowed?(question: { toolUseId: string; subChatId: string }): boolean
   closed(question: { toolUseId: string; subChatId: string; outcome: "answered" | "skipped" | "expired-stop" | "expired-continue" | "cancelled"; decision?: ToolApprovalDecision }): void
@@ -64,6 +69,37 @@ export const childQuestionScope = (runId: string) => `child:${runId}`
 const ASK_USER_TIMED_OUT = "Timed out"
 
 export { EXIT_PLAN_MODE_DENIAL }
+
+/** What the main agent is told when its question went to the owner as a card instead of holding the turn. */
+// i18n-ignore: message for the model
+export const MAIN_ASK_NOTE =
+  "Your question was sent to the owner as an answerable card (main chat, project board, Telegram); do not wait for it. " +
+  "The answer will arrive as a separate message that starts a new turn. Continue with the work that does not depend on it, then end your turn."
+
+/** The turn's own message when the owner writes instead of answering: the wait ends and the turn stops, the question stays open. */
+export const OWNER_WROTE_NOTE = "The owner wrote a new message instead of answering. This turn ends here; their message comes next and the question stays open."
+
+/** The questions a sub-chat's turn waits on, if any (an answer or a new message may settle them). */
+export function hasPendingQuestion(subChatId: string): boolean {
+  for (const pending of pendingToolApprovals.values()) if (pending.subChatId === subChatId) return true
+  return false
+}
+
+/**
+ * The owner sent a new message to a chat whose turn waits for the answer to a question: the wait ends as a stop (the question
+ * stays open and answerable as a message), so the message is not stuck behind a wait that may last for hours. Returns how many waits ended.
+ */
+export function releasePendingQuestions(subChatId: string): number {
+  let released = 0
+  for (const [toolUseId, pending] of [...pendingToolApprovals]) {
+    if (pending.subChatId !== subChatId) continue
+    pendingToolApprovals.delete(toolUseId)
+    pending.resolve({ approved: false, message: OWNER_WROTE_NOTE, expired: true, forceStop: true })
+    notifyClosed({ toolUseId, subChatId, outcome: "expired-stop" })
+    released += 1
+  }
+  return released
+}
 
 /** Resolve every pending question (of one sub-chat, or all) as denied. */
 export function clearPendingApprovals(message: string, subChatId?: string): void {
@@ -111,8 +147,17 @@ export function askOwnerQuestion(context: {
   default?: unknown
   /** False: no default is ever applied on timeout (the engine cannot carry a default text, e.g. an ACP option list). */
   applyDefault?: boolean
-}): Promise<ToolApprovalDecision & { expired?: boolean; proceedDefault?: string; forceStop?: boolean }> {
+}): Promise<ToolApprovalDecision & { expired?: boolean; proceedDefault?: string; forceStop?: boolean; detached?: boolean }> {
   const { toolUseId } = context
+  // The project's main agent never holds its turn on a question: it goes to the owner as a card (broker, Telegram, board) and the tool answers at once.
+  if ((context.source ?? "ask_user") === "ask_user" || context.source === "acp_permission") {
+    const detached = safeCall(() => questionHooks?.mainAsk?.({ subChatId: context.subChatId, toolUseId, questions: context.questions, source: context.source ?? "ask_user", runId: context.runId ?? null, declared: { default: deriveDeclaredDefault(context.questions, context.default) } }) === true, false)
+    if (detached) {
+      // `routed`: no native dialog; the owner-question card of the main chat is the one place that asks.
+      context.emit({ type: "ask-user-question", toolUseId, questions: context.questions, routed: true } as UIMessageChunk)
+      return Promise.resolve({ approved: false, message: MAIN_ASK_NOTE, detached: true })
+    }
+  }
   let wait = (context.wait ?? getAskUserWait)()
   const declaredDefault = context.applyDefault === false ? null : deriveDeclaredDefault(context.questions, context.default)
   // The broker stores (and routes) the question before the card exists and before anything blocks.
@@ -127,7 +172,8 @@ export function askOwnerQuestion(context: {
   // A task's question is stored and routed by the broker, so it survives the turn: the tool does not hold the run for hours
   // (a 6 h park of a task that asked at night), it ends after a short wait and the question stays open as a message.
   if (routed && wait.timeoutMs !== null && wait.timeoutMs > ASK_USER_ROUTED_WAIT_CAP_MS) wait = { ...wait, timeoutMs: ASK_USER_ROUTED_WAIT_CAP_MS }
-  context.emit({ type: "ask-user-question", toolUseId, questions: context.questions } as UIMessageChunk)
+  // `routed`: the broker holds the question for the main agent; the task chat shows no card for it (only the main chat does, if the main agent puts it to the owner).
+  context.emit({ type: "ask-user-question", toolUseId, questions: context.questions, ...(routed ? { routed: true } : {}) } as UIMessageChunk)
   return new Promise<ToolApprovalDecision & { expired?: boolean; proceedDefault?: string; forceStop?: boolean }>((resolve) => {
     let timeoutId: NodeJS.Timeout | null = null
     const onAbort = () => {
@@ -194,6 +240,8 @@ export function createCanUseTool(context: {
   askUserWait?: () => AskUserWait
   /** The wait ran out in "stop" mode: the engine must end this turn. */
   stopTurn?: () => void
+  /** The run's own abort signal: cancelling or replacing the run ends a question wait too (the SDK's per-call signal does not always fire). */
+  signal?: AbortSignal
 }) {
   return async (toolName: string, toolInput: Record<string, unknown>, options: { toolUseID: string; signal?: AbortSignal }): Promise<PermissionResult> => {
     if (context.mode === "plan") {
@@ -211,7 +259,8 @@ export function createCanUseTool(context: {
     const { toolUseID } = options
     const wait = (context.askUserWait ?? getAskUserWait)()
     const response = await askOwnerQuestion({
-      subChatId: context.subChatId, toolUseId: toolUseID, questions: (toolInput as any).questions, emit: context.emit, wait: () => wait, signal: options.signal,
+      subChatId: context.subChatId, toolUseId: toolUseID, questions: (toolInput as any).questions, emit: context.emit, wait: () => wait,
+      signal: context.signal && options.signal ? AbortSignal.any([context.signal, options.signal]) : context.signal ?? options.signal,
       default: (toolInput as any).default,
     })
     const askToolPart = context.parts.find((part) => part.toolCallId === toolUseID && part.type === "tool-AskUserQuestion")
@@ -222,6 +271,8 @@ export function createCanUseTool(context: {
         askToolPart.state = "result"
       }
       context.emit({ type: "ask-user-question-result", toolUseId: toolUseID, result: errorMessage } as unknown as UIMessageChunk)
+      // The question went to the owner as a card: the turn goes on (it must not stop on it).
+      if (response.detached) return { behavior: "deny", message: errorMessage }
       if (!response.expired) return { behavior: "deny", message: errorMessage }
       if (response.proceedDefault) return { behavior: "deny", message: errorMessage }
       if (wait.onTimeout === "continue" && !response.forceStop) return { behavior: "deny", message: ASK_USER_CONTINUE_MESSAGE }

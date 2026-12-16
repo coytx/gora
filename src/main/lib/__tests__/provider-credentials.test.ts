@@ -214,3 +214,14 @@ it("stores the model filter and preset, keeps them on a later save, clears them 
   expect(old).not.toHaveProperty("modelFilter")
   expect(old).not.toHaveProperty("presetId")
 })
+
+it("keeps the VDS access key and proxy login encrypted, and removes them with null", async () => {
+  const { service, filePath } = await createService()
+  await service.setVdsAccess({ privateKey: "PRIVATE-KEY-BODY", publicKey: "ssh-ed25519 AAAA gora-vds", proxyUsername: "gabc", proxyPassword: "ProxyPassW0rd" })
+  expect((await service.getSecrets()).vdsAccess).toEqual({ privateKey: "PRIVATE-KEY-BODY", publicKey: "ssh-ed25519 AAAA gora-vds", proxyUsername: "gabc", proxyPassword: "ProxyPassW0rd" })
+  const raw = await readFile(filePath, "utf8")
+  expect(raw).not.toContain("PRIVATE-KEY-BODY")
+  expect(raw).not.toContain("ProxyPassW0rd")
+  await service.setVdsAccess(null)
+  expect((await service.getSecrets()).vdsAccess).toBeUndefined()
+})

@@ -15,7 +15,7 @@ Source: English catalogue, checked against Russian for meaning and tone. Registe
 | approve | Schválit | "Povolit" is used for allowing access / a request |
 | allow / decline | Povolit / Odmítnout | |
 | Space | Space | product name, kept as is (not declined: "ve Space", "Nový Space") |
-| Code (sidebar mode) | Code | product name, kept |
+| Work (sidebar mode, was Code) | Work | product name, kept |
 | helper / subagent | pomocník / podagent | helper = pomocník (pl. pomocníci) |
 | limit | limit | |
 | run | běh (noun), spustit (verb) | |

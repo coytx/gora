@@ -139,6 +139,8 @@ contextBridge.exposeInMainWorld("desktopApi", {
   newWindow: (options?: { chatId?: string; subChatId?: string }) =>
     ipcRenderer.invoke("window:new", options) as Promise<{ blocked: boolean } | void>,
   setWindowTitle: (title: string) => ipcRenderer.invoke("window:set-title", title),
+  // Dark «liquid glass»: the macOS window material (hud = dark frosted, under-window = the default)
+  setGlass: (on: boolean) => ipcRenderer.invoke("window:set-glass", on),
 
   // Chat ownership — prevent same chat open in multiple windows
   claimChat: (chatId: string) =>
@@ -409,6 +411,7 @@ export interface DesktopApi {
   // Multi-window
   newWindow: (options?: { chatId?: string; subChatId?: string }) => Promise<{ blocked: boolean } | void>
   setWindowTitle: (title: string) => Promise<void>
+  setGlass: (on: boolean) => Promise<void>
   // Chat ownership — prevent same chat open in multiple windows
   claimChat: (chatId: string) => Promise<{ ok: true } | { ok: false; ownerStableId: string }>
   releaseChat: (chatId: string) => Promise<void>

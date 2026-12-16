@@ -101,6 +101,10 @@ export const settings: Messages<typeof source> = {
           trustedDevices: { label: "Devices and roles", keywords: "server devices revoke trust roles owner sessions disconnect tokens audit" },
           macAccess: { label: "AI access to Mac (overview)", keywords: "mac executor grant approval stop control permissions" },
         } },
+        proxy: { label: "Proxy / VDS", description: "Send Gora's and the agents' outbound traffic through your VDS", keywords: "proxy vds vpn socks socks5 egress tunnel ip external traffic", anchors: {
+          proxy: { label: "Proxy and switch", keywords: "proxy vds socks http no_proxy traffic toggle exceptions" },
+          status: { label: "External IP and errors", keywords: "external ip check error" },
+        } },
         telegram: { label: "Telegram bot", description: "Gora in Telegram: agents, tasks and a shared chat in a group", keywords: "telegram bot botfather token group chat agents tasks pairing code", anchors: {
           bot: { label: "Bot and token", keywords: "telegram bot token botfather start stop" },
           access: { label: "Access and roles", keywords: "telegram pairing code users roles" },

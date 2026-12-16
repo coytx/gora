@@ -72,7 +72,7 @@ function toOwnerQuestion(question: TaskQuestion): OwnerQuestion {
   const asked = question.ownerQuestion?.question ?? first?.question ?? ""
   const options = question.ownerQuestion?.options?.length ? question.ownerQuestion.options : (first?.options ?? []).map((option) => option.label)
   return {
-    id: question.id, projectId: question.projectId, taskTitle: getTask(question.taskId)?.title ?? "", question: asked, options,
+    id: question.id, projectId: question.projectId, taskTitle: (question.taskId ? getTask(question.taskId)?.title : null) ?? "", question: asked, options,
     risk: question.risk, count: question.questions.length, whyBlocking: question.ownerQuestion?.whyBlocking ?? null,
   }
 }

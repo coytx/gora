@@ -7,6 +7,7 @@ export const goraAgents: Messages<typeof source> = {
     "code-reviewer": { name: "Code reviewer", description: "Checks a change for defects, security holes and missing tests. Report only, no edits." },
     tester: { name: "Tester", description: "Proves a change works, runs the checks and writes tests." },
     researcher: { name: "Researcher", description: "Gathers facts from code, docs and the web, compares options and gives a conclusion with a confidence level." },
+    cleaner: { name: "Self-cleaning", description: "Cleans up after agents: containers and servers of finished tasks, old worktrees, caches. Frees disk and CPU, and asks you before anything the rules do not cover." },
     "bug-hunter": { name: "Bug hunter", description: "Reproduces a failure, finds the root cause and fixes it with a minimal change and a test." },
   },
   page: {

@@ -4,16 +4,16 @@ import { LEGACY_SETTINGS_ALIASES, SETTINGS_GROUPS, SETTINGS_SECTIONS, SETTINGS_T
 const first = (query: string) => searchSettings(query)[0]?.id
 
 describe("settings destinations", () => {
-  it("one level: five group captions over 18 pages (two more for diagnostics) in the approved order", () => {
+  it("one level: five group captions over 19 pages (two more for diagnostics) in the approved order", () => {
     expect(SETTINGS_GROUPS.map(x => x.label)).toEqual(["Приложение", "ИИ", "Расширения и проекты", "Сервер и устройства", "Система"])
     expect(SETTINGS_SECTIONS.map(x => x.label)).toEqual([
       "Основные", "Разделы и модули", "Внешний вид", "Сочетания клавиш",
       "Провайдеры и лимиты", "Модели", "Локальные модели", "Эмулятор телефона", "Поведение агентов", "Доступ ИИ к Mac", "Голос",
       "Расширения", "Секреты", "Интеграции", "Проекты",
-      "Сервер и файлы", "Команда", "Устройства и доступ", "Телеграм-бот",
+      "Сервер и файлы", "Команда", "Устройства и доступ", "Прокси / VDS", "Телеграм-бот",
       "О программе", "Диагностика",
     ])
-    expect(SETTINGS_SECTIONS.filter(x => !x.debug)).toHaveLength(20)
+    expect(SETTINGS_SECTIONS.filter(x => !x.debug)).toHaveLength(21)
     // Pages are grouped contiguously, so the sidebar reads top to bottom.
     const order = SETTINGS_SECTIONS.map(x => SETTINGS_GROUPS.findIndex(g => g.id === x.group))
     expect(order).toEqual([...order].sort((a, b) => a - b))

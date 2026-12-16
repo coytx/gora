@@ -32,7 +32,7 @@ interface AgentContextIndicatorProps {
   disabled?: boolean
 }
 
-function formatTokens(tokens: number): string {
+export function formatTokens(tokens: number): string {
   const short = (value: number) => formatNumber(value, { maximumFractionDigits: 1 })
   if (tokens >= 1_000_000) {
     return translate("chatTools.contextIndicator.million", { value: short(tokens / 1_000_000) })

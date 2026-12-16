@@ -70,6 +70,7 @@ import {
   type TaskCancelActor,
   type TaskWaiting,
 } from "./attention-marks"
+import { holdsLockWhileWaiting, lockIsFreeFor, releaseTaskLocks, sweepLocks, type LockContext } from "./release-lock"
 import {
   evaluateWake,
   isOwnerReviewWait,
@@ -1301,7 +1302,16 @@ export class ProjectTaskRunner {
   }
 
   private emitTasksChanged(task: Pick<ProjectTaskView, "orchestratorChatId" | "projectId" | "id">): void {
+    // A task that is over holds no release lock any more (a waiter is woken by the next sweep).
+    try {
+      const status = getTask(task.id)?.status
+      if (status === "done" || status === "failed" || status === "cancelled") releaseTaskLocks(task.id, this.lockContext())
+    } catch { /* the sweep frees it */ }
     emit({ type: "tasks-changed", orchestratorChatId: task.orchestratorChatId, projectId: task.projectId, taskId: task.id })
+  }
+
+  private lockContext(): LockContext {
+    return { now: Date.now(), taskStatus: (id) => getTask(id)?.status ?? null }
   }
 
   private resolveTaskContext(task: ProjectTaskView): {
@@ -1889,6 +1899,7 @@ export class ProjectTaskRunner {
         subagentsRunning: () => getTaskExecutionView(task).execution.activeRunIds.length > 0,
         backgroundSupported: this.engineProviderOf(task) === "claude-code",
         ignoreConditionWakes: (this.conditionWakes.get(task.id) ?? 0) >= MAX_CONDITION_WAKES,
+        lockFree: (target) => lockIsFreeFor(task.projectId, target, task.id, { now, taskStatus: (id) => getTask(id)?.status ?? null }),
         backgroundJobsRunning: () => Boolean(task.taskSubChatId) && (hasAnyLiveClaudeTail(task.taskSubChatId!) || Boolean(getRunRegistry().activeForSubChat(task.taskSubChatId!))),
       }
       const decision = evaluateWake(waiting, now, probe)
@@ -1953,6 +1964,8 @@ export class ProjectTaskRunner {
       this.notifyOrchestratorForTask(stalled)
     }
     this.checkKeptForChildren(now)
+    // Release locks: a holder that works or waits on purpose keeps its lock, a dead or silent one loses it (before the wake sweep, so a waiter is woken at once).
+    try { sweepLocks(this.lockContext(), (id) => this.running.has(id) || holdsLockWhileWaiting(getTaskWaiting(id, now))) } catch (error) { console.warn("[project-orchestrator] release lock sweep failed:", error) }
     void this.wakeWaitingTasks(now).catch((error) => console.warn("[project-orchestrator] waking waiting tasks failed:", error))
     this.budgetSweep(now)
     void this.idleSweep(now).catch((error) => console.warn("[project-orchestrator] idle sweep failed:", error))
@@ -2157,7 +2170,7 @@ export class ProjectTaskRunner {
       })
       const findings = superviseProject({
         now, tasks: supervised, finishedDurationsMs: finished, limitedProviders: limited,
-        escalated: escalated.filter((question) => question.orchestratorChatId === orchestratorChatId).map((question) => ({
+        escalated: escalated.flatMap((question) => (question.orchestratorChatId === orchestratorChatId && question.taskId !== null ? [question as typeof question & { taskId: string }] : [])).map((question) => ({
           taskId: question.taskId, title: getTask(question.taskId)?.title ?? question.taskId,
           question: oneLine(question.questions.map((item) => item.question).join(" / "), 300),
         })),

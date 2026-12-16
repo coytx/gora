@@ -28,6 +28,8 @@ function dropPending(subChatId: string, toolUseId: string) {
 export function trackQuestionChunk(chunk: any, target: { subChatId: string; chatId: string }): void {
   const { subChatId, chatId } = target
   if (chunk.type === "ask-user-question") {
+    // A task agent's question belongs to the main agent (the broker holds it): no card in the task chat, nothing for the owner to find there.
+    if (chunk.routed === true) return
     const pending = new Map(appStore.get(pendingUserQuestionsAtom))
     pending.set(subChatId, { subChatId, parentChatId: chatId, toolUseId: chunk.toolUseId, questions: chunk.questions })
     appStore.set(pendingUserQuestionsAtom, pending)

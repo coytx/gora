@@ -20,9 +20,9 @@ calm and precise, second person singular informal ("Ty", capitalised in Polish U
 | approve / Одобрить | Zatwierdź | "Zezwól" for allow/grant access, "Przyjmij" for accept a result |
 | allow / deny | Zezwól / Odmów | |
 | decline | Odrzuć | |
-| Space (sidebar mode) | Space | product name, not translated; "Spaces" in the notes feature copy stays "Spaces" only where it names the mode |
+| Me (sidebar mode, was Space) | Me | product name, not translated; "Spaces" in the notes feature copy stays "Spaces" only where it names the mode |
 | space (a notes space) | przestrzeń (pl. przestrzenie) | notesSpaces namespace |
-| Code (sidebar mode) | Code | product name |
+| Work (sidebar mode, was Code) | Work | product name |
 | limit / лимит | limit | |
 | run / запуск | uruchomienie (noun), Uruchom (verb) | |
 | preview / превью | podgląd | "Podgląd" panel |

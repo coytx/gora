@@ -27,7 +27,7 @@ const model: { current: SidebarModel } = { current: { projects: [], archivedProj
 const openChat = vi.fn()
 vi.mock("./use-sidebar-projects", () => ({
   // a fresh row object per call, like buildSidebarModel after a chat switch
-  useSidebarProjects: () => ({ ...model.current, projects: model.current.projects.map((p) => ({ ...p, project: { ...p.project } })), openChat, openProject: vi.fn(), newChat: vi.fn(), pinProject: vi.fn(), renameProject: vi.fn(async () => {}), archiveProject: vi.fn(), restoreProject: vi.fn() }),
+  useSidebarProjects: () => ({ ...model.current, projects: model.current.projects.map((p) => ({ ...p, project: { ...p.project } })), openChat, openProject: vi.fn(), newChat: vi.fn(), pinProject: vi.fn(), renameProject: vi.fn(async () => {}), archiveProject: vi.fn(), restoreProject: vi.fn(), order: { sort: "activity", ids: [] }, setSort: vi.fn(), reorder: vi.fn(), lockDialog: null }),
 }))
 
 let root: Root

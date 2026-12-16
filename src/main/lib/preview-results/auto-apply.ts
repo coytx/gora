@@ -22,6 +22,11 @@ import { appliedFor, autoShotsOn, errorRecordFor, readAutoApply, saveApplied, se
 /** How long a finished version waits for its pictures before it goes in without them. */
 export const PICTURE_WAIT_MS = 90_000
 const SWEEP_MS = 60_000
+/** Unsaved edits in the main folder that have blocked the same work this long are retried less often... */
+const MAIN_DIRTY_SLOW_AFTER_MS = 10 * 60_000
+const MAIN_DIRTY_SLOW_RETRY_MS = 10 * 60_000
+/** ...and after this long the project's main agent is woken once to settle them (commit or discard). */
+const MAIN_DIRTY_WAKE_AFTER_MS = 30 * 60_000
 const KICK_DELAY_MS = 3_000
 /** Older finished work is never taken by itself. */
 const MAX_AGE_MS = 7 * 24 * 3_600_000
@@ -106,6 +111,25 @@ async function tellMainChat(chatId: string, text: string, key: string): Promise<
 }
 
 /**
+ * Finished work stays blocked by unsaved edits in the project's main folder: say it to the main agent in a message that
+ * starts a turn (one per set of files), so it commits or discards them, or asks the owner when it is unsure.
+ */
+async function wakeMainAboutBlock(projectId: string, chatId: string, name: string | null, files: string[]): Promise<boolean> {
+  try {
+    const row = getSqlite().prepare("select orchestrator_chat_id as orchestratorChatId from project_tasks where task_chat_id = ?").get(chatId) as { orchestratorChatId: string | null } | undefined
+    if (!row?.orchestratorChatId) return false
+    const { projectTaskRunner } = await import("../project-orchestrator/runner")
+    const list = [...files].sort().slice(0, 10).join(", ")
+    // i18n-ignore: a message for the project's main agent
+    const text = `Finished work (for example "${name ?? chatId}") has been blocked from reaching the main site for more than 30 minutes by uncommitted edits in the project's main folder, in these files: ${list}. Look at them (git status/diff in the main folder): commit them if they are real work, discard them if they are leftovers, and if you are not sure ask the owner with ask_owner. Gora adds the finished work by itself on the next look.`
+    projectTaskRunner.notifyOrchestrator(row.orchestratorChatId, text, { decision: true, dedupeKey: `apply-blocked:${projectId}:${[...files].sort().join("|")}` })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Add a chat's work to the main site («Принять в сайт» by hand, or by itself): the merge, the cards of the chat and of
  * the chats inside it settled, the commit kept for «Отменить», a failure kept for the card and the preview.
  */
@@ -140,6 +164,12 @@ export async function applyChat(chatId: string, options: { auto: boolean; now?: 
             : `Влив «${name ?? chatId}» ждёт: в основной папке есть несохранённые правки${result.conflicts?.length ? ` в тех же файлах (${result.conflicts.slice(0, 5).join(", ")})` : ""}. Он пройдёт сам, когда правки будут сохранены.` // i18n-ignore: a status line for the project's main chat
         await tellMainChat(chatId, text, `wait:${chatId}:${before.fingerprint}`)
       }
+      const same = previous?.fingerprint === before.fingerprint && previous.code === result.code
+      const firstAt = same ? (previous.firstAt ?? previous.at) : now()
+      let mainWoken = same ? Boolean(previous.mainWoken) : false
+      if (options.auto && result.code === "main-dirty" && !mainWoken && result.conflicts?.length && now() - firstAt >= MAIN_DIRTY_WAKE_AFTER_MS) {
+        mainWoken = await wakeMainAboutBlock(target.projectId, chatId, name, result.conflicts)
+      }
       setApplyError(chatId, {
         code: result.code,
         conflicts: result.conflicts ?? [],
@@ -147,6 +177,8 @@ export async function applyChat(chatId: string, options: { auto: boolean; now?: 
         at: now(),
         fingerprint: before.fingerprint,
         agentAsked: previous?.fingerprint === before.fingerprint ? previous.agentAsked : false,
+        firstAt,
+        mainWoken,
       })
     }
     invalidateResultCaches()
@@ -265,6 +297,8 @@ export async function autoApplyPass(now = Date.now()): Promise<void> {
         await askOnce(candidate.chatId, candidate.taskId)
         continue
       }
+      // ...and not every minute for ever: blocked for a while, look again every few minutes
+      if (error?.code === "main-dirty" && error.fingerprint === info.fingerprint && now - (error.firstAt ?? error.at) >= MAIN_DIRTY_SLOW_AFTER_MS && now - error.at < MAIN_DIRTY_SLOW_RETRY_MS) continue
       // The pictures first: «Было» must be the site before this work came in
       const card = latestCardFor(candidate.chatId)
       const open = Boolean(card && !card.final)

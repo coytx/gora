@@ -5,6 +5,7 @@ import { translate, useT } from "../../../lib/i18n"
 import { ChevronRight } from "../../../icons/gora"
 import { cn } from "../../../lib/utils"
 import { ChatMarkdownRenderer } from "../../../components/chat-markdown-renderer"
+import { SnakeAnim } from "../../../components/ui/snake"
 import { TextShimmer } from "../../../components/ui/text-shimmer"
 import { AgentToolInterrupted } from "./agent-tool-interrupted"
 import { areToolPropsEqual } from "./agent-tool-utils"
@@ -107,6 +108,7 @@ export const AgentThinkingTool = memo(function AgentThinkingTool({
       >
         <div className="flex-1 min-w-0 flex items-center gap-1">
           <div className="text-meta flex items-center gap-2 min-w-0">
+            {isStreaming && <span className="flex w-3 shrink-0 items-center justify-center"><SnakeAnim kind="working" size={16} /></span>}
             <span className="font-medium whitespace-nowrap flex-shrink-0">
               {isStreaming ? (
                 <TextShimmer

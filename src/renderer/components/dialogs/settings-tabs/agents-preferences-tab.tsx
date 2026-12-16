@@ -1,6 +1,7 @@
 import { ModelsSettingsPane } from "../../../features/settings/models/models-settings-pane"
 import { QuestionRoutingSettings } from "../../../features/settings/question-routing-settings"
 import { AgentProcessSettings } from "../../../features/settings/agent-process-settings"
+import { JanitorSettings } from "../../../features/settings/janitor-settings"
 import { useAtom, useSetAtom } from "jotai"
 import { isProfileFenced, useRuntimeTarget } from "../../../lib/runtime-target"
 import { isWebBuild } from "../../../lib/utils/platform"
@@ -584,6 +585,7 @@ function BehaviorPreferences() {
         </div>
         <div className="!mt-3"><QuestionRoutingSettings /></div>
         <div className="!mt-3"><AgentProcessSettings /></div>
+        <div className="!mt-3"><JanitorSettings /></div>
     </section>
   )
 }

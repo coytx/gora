@@ -129,6 +129,21 @@ describe.skipIf(!process.versions.electron)("task execution view (real SQLite)",
       previousReport: report, finishedAt: 240_000, execution: { currentRunId: "failed-root", activeRunIds: [] } })
   })
 
+  it("shows a task that waits for its own background job as running, with no attention and no owner question", () => {
+    state.sqlite!.exec("CREATE TABLE hub_runtime (key text PRIMARY KEY, value text)")
+    const put = (id: string, wake: object) => state.sqlite!.prepare("INSERT INTO hub_runtime VALUES (?, ?)")
+      .run(`project-task:waiting:${id}`, JSON.stringify({ reason: "ждёт сборку", until: Date.now() + 3_600_000, durable: true, since: 1, wake }))
+    put("task-a", { backgroundJob: true })
+    put("task-b", { tasks: ["task-a"] })
+    const parked = (id: string) => task({ id, taskChatId: `chat-${id}`, status: "needs_input", finishedAt: null, report: null, updatedAt: 100_000 })
+
+    const [own, other] = getTaskExecutionViews([parked("task-a"), parked("task-b")], state.sqlite!)
+
+    expect(own).toMatchObject({ status: "running", attention: null, ownJobWait: true, waitingFor: null, pendingQuestions: 0, waiting: { durable: true, wake: { backgroundJob: true } } })
+    // a wait for something else keeps its stored state but never raises the owner either
+    expect(other).toMatchObject({ status: "needs_input", attention: null, ownJobWait: false })
+  })
+
   it("batches independent task chats in one metadata-only read", () => {
     insertRun({ id: "root-a" })
     insertRun({ id: "root-b", chatId: "task-chat-b", provider: "kimi", model: "kimi-k2.5" })
@@ -139,14 +154,15 @@ describe.skipIf(!process.versions.electron)("task execution view (real SQLite)",
 
     expect(views.map(view => ({ id: view.id, provider: view.provider, run: view.execution?.currentRunId })))
       .toEqual([{ id: "task-a", provider: "claude-code", run: "root-a" }, { id: "task-b", provider: "kimi", run: "root-b" }])
-    // One lineage read for every task, one read of the open questions of all of them, then one prepared tool-step lookup shared by them.
-    expect(prepare).toHaveBeenCalledTimes(3)
+    // One lineage read for every task, one read of the open question counts and one of the owner's open questions of all of them, then one prepared tool-step lookup shared by them.
+    expect(prepare).toHaveBeenCalledTimes(4)
     expect(String(prepare.mock.calls[1][0])).toContain("task_questions")
-    expect(String(prepare.mock.calls[2][0])).toContain("run_events")
+    expect(String(prepare.mock.calls[2][0])).toContain("task_questions")
+    expect(String(prepare.mock.calls[3][0])).toContain("run_events")
     const statement = prepare.mock.results[0].value as Database.Statement
     expect(statement.reader).toBe(true)
     expect(statement.columns().map(column => column.name).sort()).toEqual([
-      "acceptedAt", "chatId", "errorText", "finishedAt", "id", "model", "parentRunId", "provider", "resolvedModel", "status", "subChatId", "target", "taskChatId",
+      "acceptedAt", "backgroundWake", "chatId", "errorText", "finishedAt", "id", "model", "parentRunId", "provider", "resolvedModel", "status", "subChatId", "target", "taskChatId",
     ].sort())
     expect(JSON.stringify(views)).not.toContain("PRIVATE PROMPT")
   })

@@ -3,7 +3,7 @@
 import { useAtomValue } from "jotai"
 import { memo, useEffect, useRef, useState } from "react"
 import { Check, ChevronRight, CircleStop, X } from "../../../icons/gora"
-import { IconSpinner } from "../../../components/ui/icons"
+import { SnakeAnim } from "../../../components/ui/snake"
 import { TextShimmer } from "../../../components/ui/text-shimmer"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip"
 import { useLocale, useT } from "../../../lib/i18n"
@@ -17,7 +17,7 @@ import { areToolPropsEqual, formatToolDuration, getToolTiming } from "./agent-to
 export type ToolRowStatus = "pending" | "done" | "error" | "interrupted"
 
 export function StatusIcon({ status }: { status: ToolRowStatus }) {
-  if (status === "pending") return <IconSpinner className="size-3 shrink-0" />
+  if (status === "pending") return <SnakeAnim kind="working" size={16} />
   if (status === "error") return <X className="size-3 shrink-0 text-negative" />
   if (status === "interrupted") return <CircleStop className="size-3 shrink-0 text-muted-foreground" />
   return <Check className="size-3 shrink-0 text-muted-foreground" />
@@ -80,7 +80,7 @@ export function ToolRowShell(props: ToolRowShellProps) {
         nested && "pl-3",
       )}
     >
-      <span className="flex w-3 shrink-0 items-center justify-center">
+      <span className="flex w-4 shrink-0 items-center justify-center">
         <StatusIcon status={status} />
       </span>
       {Icon && <Icon className="size-3.5 shrink-0 text-muted-foreground" />}

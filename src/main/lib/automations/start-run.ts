@@ -146,6 +146,8 @@ export async function startAutomationRun(request: StartRequest): Promise<{ kind:
   // A server drain (a deploy) starts nothing: "busy", and the next pass tries again.
   if (isDraining()) return { kind: "busy" }
   try {
+    // The self-cleaning agent's automation runs the janitor itself: no model turn.
+    if (request.automation.templateId === "system:janitor") return await (await import("../janitor/system-agent")).startJanitorRun(request)
     return request.automation.targetKind === "project" ? await startInProject(request) : await startInHub(request)
   } catch (error) {
     // A system start never takes a chat from a turn in progress.

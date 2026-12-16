@@ -99,6 +99,10 @@ export const settings = {
           trustedDevices: { label: "Устройства и роли", keywords: "server devices revoke trust roles owner sessions disconnect tokens audit отозвать роль владелец просмотр сеансы отключить токены журнал" },
           macAccess: { label: "Доступ ИИ к Mac (кратко)", keywords: "mac executor grant approval stop control управление разрешения" },
         } },
+        proxy: { label: "Прокси / VDS", description: "Исходящий трафик Gora и агентов через ваш VDS", keywords: "proxy vds vpn socks socks5 egress tunnel ip прокси впн сервер трафик внешний ip туннель", anchors: {
+          proxy: { label: "Прокси и переключатель", keywords: "proxy vds socks http no_proxy прокси впн трафик переключатель исключения" },
+          status: { label: "Внешний IP и ошибки", keywords: "external ip check error внешний ip проверка ошибка" },
+        } },
         telegram: { label: "Телеграм-бот", description: "Gora в Telegram: агенты, задачи и общий чат в группе", keywords: "telegram bot botfather телеграм бот токен группа чат агенты задачи сопряжение код", anchors: {
           bot: { label: "Бот и токен", keywords: "telegram bot token botfather start stop бот токен запуск" },
           access: { label: "Доступ и роли", keywords: "telegram pairing code users roles доступ роли код сопряжения пользователи" },

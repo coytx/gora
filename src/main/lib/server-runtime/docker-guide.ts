@@ -36,7 +36,7 @@ export function buildDockerGuide(env: Env = process.env, socketExists: (path: st
     ...(addr
       ? [`- Publish ports only in the range ${ports} (ports: ["${first}:3000"]) and reach them at http://${addr}:<port>. Other ports are unreachable from here, and none are open to the internet. The project preview can open http://${addr}:<port> too.`]
       : []),
-    "- Give every container a memory limit, name compose projects after your project, and run docker compose down when you finish testing. Containers running longer than 24 hours are stopped automatically unless labelled gora.keep=true.",
+    "- Give every container a memory limit, name compose projects after your project, and run docker compose down when you finish testing. Containers of a task that ended (or sat idle for 2 hours) are stopped automatically, stopped ones are removed after 24 hours, and anything running longer than 24 hours is stopped, unless labelled gora.keep=true. Label what you start with --label gora.task=<your task id> so it is cleaned with the task; a stack other work depends on gets gora.keep=true.",
     "- Never use privileged, network_mode: host or a host Docker socket. Never stop, remove or prune containers, volumes or images you did not create. Images unused for 7 days are removed by a reaper (label gora.keep=true to protect one).",
     "- Keep database data in named volumes, keep .env files out of images, and never print secrets. Containers get the owner's secrets only through the `secrets` tool (write_env writes a gitignored .env) and `docker run --env-file .env` / compose `env_file`; never read the file back.",
     "- Testing here publishes nothing; real hosting of a site is a separate step for the owner.",

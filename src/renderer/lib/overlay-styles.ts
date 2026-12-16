@@ -12,7 +12,7 @@
 
 /** Base container styles for all overlay content */
 export const overlayContentBase =
-  "z-50 overflow-auto rounded-lg border border-[hsl(var(--popover-border))] bg-popover text-body text-popover-foreground shadow-float"
+  "gora-glass-pop z-50 overflow-auto rounded-lg border border-[hsl(var(--popover-border))] bg-popover text-body text-popover-foreground shadow-float"
 
 /** Max height to stay within viewport */
 export const overlayMaxHeight = "max-h-[calc(100vh-32px)]"

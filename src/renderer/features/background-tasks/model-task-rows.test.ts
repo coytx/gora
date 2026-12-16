@@ -30,6 +30,14 @@ describe("a task's row in «Фоновые задачи»", () => {
     expect(rows([task({ status: "needs_input", parkedReason: null })])[0]!.reason).not.toBe("Агент закончил ход без отчёта и ничего не изменил.")
   })
 
+  it("shows the owner's question text as the reason and opens the main chat, where the card is", () => {
+    const row = rows([task({ status: "needs_input", waitingFor: "owner", orchestratorChatId: "main", ownerQuestion: { items: [{ question: "Выкатывать на mainnet или остаться на testnet?" }] } })])[0]!
+    expect(row.reason).toBe("Выкатывать на mainnet или остаться на testnet?")
+    expect(row.openChatId).toBe("main")
+    // A question that waits for the main agent keeps the task chat and its generic reason.
+    expect(rows([task({ status: "needs_input", waitingFor: "main", orchestratorChatId: "main" })])[0]!.openChatId).toBe("c1")
+  })
+
   it("carries a running task's newest step and its own waiting declaration to the row", () => {
     const step = { tool: "Bash", label: "npm test", at: 100 }
     const waiting = { reason: "замок деплоя", until: 999 }

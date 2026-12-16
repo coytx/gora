@@ -1,24 +1,22 @@
 "use client"
 
-import { useAtom, useAtomValue } from "jotai"
+import { useAtom } from "jotai"
 import { memo, useEffect, useMemo, useRef } from "react"
 import { ArrowUpRight } from "../../../icons/gora"
 import { CheckIcon, IconArrowRight } from "../../../components/ui/icons"
 import { Button } from "../../../components/ui/button"
 import { IconAction } from "../../../components/ui/icon-action"
 import { Kbd } from "../../../components/ui/kbd"
-import { sessionInfoAtom } from "../../../lib/atoms"
-import { sessionInfoFor } from "../../../lib/session-info"
 import { trpc } from "../../../lib/trpc"
 import { useT } from "../../../lib/i18n"
 import { cn } from "../../../lib/utils"
 import type { AgentMode } from "../../agents/atoms"
 import { planContentCacheAtomFamily } from "../../details-sidebar/atoms"
+import { SessionPanel } from "../../session-panel/session-panel"
 import { PlansWidget } from "../../details-sidebar/sections/plans-widget"
-import { WidgetSection } from "../../details-sidebar/widget-section"
 import { useDock } from "../use-dock"
 import { CollapsibleSection } from "./collapsible-section"
-import { mcpLineText, summarizeMcp, summarizePlan } from "./overview-model"
+import { summarizePlan } from "./overview-model"
 import { stepLabel, stepShortLabel, summarizeSteps, useSteps, type StepItem } from "./steps"
 import { useFocusOnRequest } from "./use-focus-on-request"
 
@@ -37,8 +35,8 @@ export interface OverviewTabProps {
 }
 
 /**
- * «Сведения»: what changes right now on top (Шаги, a short План, Запуски плана), settings at the bottom (MCP, one line).
- * The git section of the old Details moved to «Изменения», the terminal to the bottom dock.
+ * «Сессия»: the session panel on top (Среда, Контекст, Коннекторы), then what changes right now (Шаги, a short План, Запуски плана).
+ * The MCP line of the old «Сведения» is the panel's Коннекторы. The git section of the old Details moved to «Изменения», the terminal to the bottom dock.
  */
 export const OverviewTab = memo(function OverviewTab({
   chatId,
@@ -54,6 +52,7 @@ export const OverviewTab = memo(function OverviewTab({
   useFocusOnRequest("details", rootRef, { chatId })
   return (
     <div ref={rootRef} tabIndex={-1} className="h-full overflow-y-auto outline-none">
+      <SessionPanel chatId={chatId} subChatId={activeSubChatId} onOpenMcpSettings={onOpenMcpSettings} />
       <StepsSection subChatId={activeSubChatId} />
       {planPath && (
         <PlanSummarySection
@@ -68,7 +67,6 @@ export const OverviewTab = memo(function OverviewTab({
       <CollapsibleSection id="plan-runs" title={t("macDock.overview.planRuns")} defaultOpen={false}>
         <PlansWidget chatId={chatId} />
       </CollapsibleSection>
-      <McpLine subChatId={activeSubChatId} onOpenSettings={onOpenMcpSettings} />
     </div>
   )
 })
@@ -193,36 +191,5 @@ const PlanSummarySection = memo(function PlanSummarySection({
         )}
       </div>
     </CollapsibleSection>
-  )
-})
-
-// ============================================================================
-// MCP одной строкой
-// ============================================================================
-
-/** The MCP servers of this sub-chat's own session; another chat's session is never shown here. */
-const McpLine = memo(function McpLine({ subChatId, onOpenSettings }: { subChatId: string | null; onOpenSettings?: () => void }) {
-  const t = useT()
-  const sessionInfo = sessionInfoFor(useAtomValue(sessionInfoAtom), subChatId)
-  const summary = summarizeMcp(sessionInfo?.mcpServers)
-  const text = sessionInfo ? mcpLineText(summary) : t("macDock.overview.mcpNotStarted")
-  const problem = summary.failed > 0 ? "bg-negative" : summary.needsAuth > 0 ? "bg-warning" : null
-
-  return (
-    <WidgetSection>
-      <button
-        type="button"
-        onClick={onOpenSettings}
-        disabled={!onOpenSettings}
-        className="group/mcp flex h-7 w-full items-center gap-2 rounded-sm text-left text-caption text-ink-secondary transition-colors enabled:hover:text-foreground"
-        title={onOpenSettings ? t("macDock.overview.mcpSettings") : undefined}
-      >
-        {problem && <span aria-hidden className={cn("size-2 shrink-0 rounded-full", problem)} />}
-        <span className="min-w-0 flex-1 truncate">{text}</span>
-        {onOpenSettings && (
-          <ArrowUpRight className="size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/mcp:opacity-100 group-focus-visible/mcp:opacity-100" />
-        )}
-      </button>
-    </WidgetSection>
   )
 })

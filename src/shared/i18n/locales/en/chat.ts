@@ -157,6 +157,7 @@ export const chat: Messages<typeof source> = {
     noBranches: "No branches",
     branchLocal: "local",
     branchRemote: "remote",
+    taskBranches: "Task branches ({count})",
     branchDefault: "default",
   },
   subChatMenu: {

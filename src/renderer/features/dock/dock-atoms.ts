@@ -175,7 +175,8 @@ interface DockRuntime {
   narrowSide: NarrowSide
 }
 
-const DEFAULT_RUNTIME: DockRuntime = { maximized: null, narrowSide: "dock" }
+/** A narrow row shows the chat until the owner asks for the panel: the dock is open by default and must not hide the chat. */
+const DEFAULT_RUNTIME: DockRuntime = { maximized: null, narrowSide: "chat" }
 
 const dockRuntimeAtom = atom<Record<string, DockRuntime>>({})
 

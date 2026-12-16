@@ -199,10 +199,12 @@ describe("dock keys", () => {
 
   it("⌘⇧\\ toggles the right dock, also from a text field", async () => {
     await mount()
-    press(add("textarea"), CMD_SHIFT_BACKSLASH)
+    // the dock starts open (the session panel): the key closes it, from a text field too, and brings it back
     expect(layout().right.open).toBe(true)
-    press(document.body, CMD_SHIFT_BACKSLASH)
+    press(add("textarea"), CMD_SHIFT_BACKSLASH)
     expect(layout().right.open).toBe(false)
+    press(document.body, CMD_SHIFT_BACKSLASH)
+    expect(layout().right.open).toBe(true)
   })
 
   it("⌘⌥2 shows «Изменения», again hides the dock (rule 4); ⌘D is not a dock key", async () => {
@@ -240,7 +242,7 @@ describe("dock keys", () => {
     act(() => putChatOnScreen())
     act(() => appStore.set(desktopViewAtom, "settings"))
     press(document.body, CMD_OPT_2)
-    expect(layout().right.open).toBe(false)
+    expect(shown("changes")).toBe(false)
   })
 })
 

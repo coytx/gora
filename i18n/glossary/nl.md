@@ -14,7 +14,7 @@ Product names stay unchanged: Gora, Claude, Codex, Kimi, Cursor, OpenRouter, Tel
 | undo | Отменить | Ongedaan maken | after archive/delete toasts; "Herstellen" = restore |
 | approve | утвердить | goedkeuren | "Plan goedgekeurd"; request allow = "Toestaan", decline = "Weigeren" |
 | Space(s) | Пространство | Space (pl. Spaces) | feature name kept; "Space-instellingen" |
-| Code | Код | Code | sidebar mode name kept |
+| Code | Код | Code | sidebar mode name kept (now Work) |
 | limit | лимит | limiet | "usage limit" = gebruikslimiet; "plafond" for a cap |
 | run | запуск | run (pl. runs) | noun; verb = uitvoeren / draaien |
 | preview | предпросмотр | voorbeeld | "Voor / Na" for Before / After |

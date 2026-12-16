@@ -33,6 +33,8 @@
 [data-link="offline"] > .gora-sbar-dot { background: hsl(var(--destructive)); }
 /* «Mac · …»: the AI has access to this Mac. Amber dot; grey while the access is paused. Never dimmed with a stale server. */
 .gora-sbar-item[data-item="mac"] { color: hsl(var(--foreground) / .82); }
+.gora-sbar-item[data-item="egress"][data-on] > .gora-sbar-dot { background: hsl(var(--positive)); }
+.gora-sbar-item[data-item="egress"][data-on] { color: hsl(var(--foreground)); }
 .gora-sbar-item[data-item="mac"] > .gora-sbar-dot { background: hsl(var(--warning)); }
 .gora-sbar-item[data-item="mac"][data-paused] > .gora-sbar-dot { background: hsl(var(--foreground) / .35); }
 .gora-sbar-item[data-link="reconnecting"] { color: hsl(var(--warning)); }

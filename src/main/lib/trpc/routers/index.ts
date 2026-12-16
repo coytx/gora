@@ -25,6 +25,7 @@ import { previewVersionRouter } from "./preview-version"
 import { resultsRouter } from "./results"
 import { macMirrorRouter } from "./mac-mirror"
 import { agentProcessesRouter } from "./agent-processes"
+import { janitorRouter } from "./janitor"
 import { kanbanRouter } from "./kanban"
 import { passportRouter } from "./passport"
 import { waitingRouter } from "./waiting"
@@ -38,6 +39,7 @@ import { projectBranchesRouter } from "./project-branches"
 import { agentSnapRouter } from "./agent-snap"
 import { commandsRouter } from "./commands"
 import { voiceRouter } from "./voice"
+import { egressProxyRouter } from "./egress-proxy"
 import { pluginsRouter } from "./plugins"
 import { acpEngineRouter } from "./acp-engine"
 import { superpowersRouter } from "./superpowers"
@@ -66,6 +68,7 @@ import { createGitRouter } from "../../git"
 import { projectOrchestratorRouter } from "./project-orchestrator"
 import { serversRouter } from "./servers"
 import { verifyRouter } from "./verify"
+import { sessionPanelRouter } from "./session-panel"
 import { secretsRouter } from "./secrets"
 import { automationsRouter } from "./automations"
 import { studioRouter } from "./studio"
@@ -131,9 +134,11 @@ export function createAppRouter() {
     previewHost: previewHostRouter,
     previewVersion: previewVersionRouter,
     results: resultsRouter,
+    sessionPanel: sessionPanelRouter,
     macMirror: macMirrorRouter,
     kanban: kanbanRouter,
     agentProcesses: agentProcessesRouter,
+    janitor: janitorRouter,
     passport: passportRouter,
     waiting: waitingRouter,
     push: pushRouter,
@@ -146,6 +151,7 @@ export function createAppRouter() {
     agentSnap: agentSnapRouter,
     commands: commandsRouter,
     voice: voiceRouter,
+    egressProxy: egressProxyRouter,
     plugins: pluginsRouter,
     acpEngine: acpEngineRouter,
     superpowers: superpowersRouter,

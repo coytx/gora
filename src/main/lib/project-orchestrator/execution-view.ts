@@ -6,11 +6,12 @@ import {
   type ResolvedTaskExecution,
   type TaskExecutionRun,
 } from "./execution-state"
+import { buildOwnerQuestionBrief, type OwnerQuestionBrief } from "../../../shared/owner-question"
 import { isProjectTaskProvider, type ProjectTaskView } from "./types"
 import { firstLine, taskAttention, type TaskAttention } from "../../../shared/task-attention"
 import { isAcpDynamicToolName, parseAcpProxyInput, unwrapAcpCall } from "../../../shared/acp-tool-unwrap"
 import { INTERRUPTED_BY_RESTART } from "../runs/recovery"
-import { dismissedTaskIds, durableWaitings, getTaskWaiting, taskCancelActors, type TaskCancelActor, type TaskWaiting } from "./attention-marks"
+import { dismissedTaskIds, durableWaitings, getTaskWaiting, isOwnJobWait, taskCancelActors, type TaskCancelActor, type TaskWaiting } from "./attention-marks"
 
 /** The newest tool call of a task: its name and a short target (file, command, pattern, address). */
 export interface TaskStep {
@@ -91,6 +92,8 @@ export type ExecutionTaskView = ProjectTaskView &
     waitingFor: "main" | "owner" | null
     /** How many questions of the task wait for an answer. */
     pendingQuestions: number
+    /** The oldest open question that waits for the owner (answerable from a card); null when none does. */
+    ownerQuestion: OwnerQuestionBrief | null
     /** The tool the task is on right now (a run is live); null otherwise. */
     currentStep: TaskStep | null
     /** The last tool the task ran, live or not; null when it ran none. */
@@ -105,6 +108,11 @@ export type ExecutionTaskView = ProjectTaskView &
      * field is what says «waiting», and the owner has nothing to do).
      */
     waiting: TaskWaiting | null
+    /**
+     * The task waits for its own background job (`waiting.wake.backgroundJob`): only its turn has ended, the work goes on.
+     * Its status reads `running`, it carries no attention and counts as no owner question.
+     */
+    ownJobWait: boolean
     /** Why a task is parked without being asked anything (no report, an empty result, a lost question); null otherwise. */
     parkedReason: string | null
   }
@@ -131,6 +139,29 @@ export function pendingQuestionCounts(taskIds: readonly string[], sqlite: Better
     // No questions table (an old profile or a test database): nothing waits.
   }
   return counts
+}
+
+/** The oldest open question that waits for the owner, per task (what the card and the rows show); a profile without the table has none. */
+export function pendingOwnerQuestions(taskIds: readonly string[], sqlite: BetterSqlite.Database): Map<string, OwnerQuestionBrief> {
+  const result = new Map<string, OwnerQuestionBrief>()
+  if (!taskIds.length) return result
+  try {
+    const rows = sqlite.prepare(`
+      SELECT id, task_id AS taskId, questions_json AS questionsJson, owner_question_json AS ownerQuestionJson,
+        source, created_at AS createdAt, default_answer AS defaultAnswer
+      FROM task_questions
+      WHERE state IN ('open', 'escalated', 'orphaned') AND routed_to = 'owner' AND task_id IN (SELECT value FROM json_each(?))
+      ORDER BY created_at ASC
+    `).all(JSON.stringify(taskIds)) as Array<{ id: string; taskId: string; questionsJson: string; ownerQuestionJson: string | null; source: string; createdAt: number; defaultAnswer: string | null }>
+    for (const row of rows) {
+      if (result.has(row.taskId)) continue
+      const brief = buildOwnerQuestionBrief(row)
+      if (brief) result.set(row.taskId, brief)
+    }
+  } catch {
+    // No questions table (an old profile or a test database): nothing waits.
+  }
+  return result
 }
 
 /** Resolve child-run events through ancestry rather than the child's chat. */
@@ -193,6 +224,11 @@ export function getTaskExecutionViews(
             THEN json_extract(run.input_json, '$.input.selection.model')
         END
       END AS model,
+      CASE WHEN json_valid(run.input_json) THEN
+        (json_extract(run.input_json, '$.input.backgroundWake') IN (1, 'true')
+          OR (json_type(run.input_json, '$.input.prompt') = 'text'
+            AND json_extract(run.input_json, '$.input.prompt') LIKE '[Background task update from Gora.%'))
+      END AS backgroundWake,
       run.resolved_model AS resolvedModel,
       run.accepted_at AS acceptedAt, run.finished_at AS finishedAt, run.error_text AS errorText
     FROM lineage JOIN runs AS run ON run.id = lineage.run_id
@@ -213,6 +249,7 @@ export function getTaskExecutionViews(
   const now = Date.now()
   const stepStatement: { statement?: BetterSqlite.Statement | null } = {}
   const questions = pendingQuestionCounts(tasks.map(task => task.id), handle)
+  const ownerQuestions = pendingOwnerQuestions(tasks.map(task => task.id), handle)
   return tasks.map(task => {
     const resolved = resolveTaskExecution(task, byChat.get(task.taskChatId) ?? [])
     const asked = questions.get(task.id)
@@ -222,6 +259,9 @@ export function getTaskExecutionViews(
     const live = resolved.execution.activeRunIds.length > 0
     // A parked task that waits on purpose (durable wait, no turn, no open question) needs nothing from the owner.
     const durableWait = !live && !waitingFor && resolved.status === "needs_input" ? durable.get(task.id) ?? null : null
+    // One that waits for its own background job is still working: shown running, never as a question for anybody.
+    const ownJobWait = Boolean(durableWait && isOwnJobWait(durableWait))
+    if (ownJobWait) resolved.status = "running"
     const runs = byChat.get(task.taskChatId) ?? []
     const newestRun = [...runs].sort((a, b) => b.acceptedAt - a.acceptedAt)[0]
     const lastStep = newestToolStep(
@@ -236,7 +276,7 @@ export function getTaskExecutionViews(
       ...task,
       ...resolved,
       // The owner is raised only by a question that is theirs; one that waits for the main agent is not their business yet.
-      attention: waitingFor === "main" || durableWait ? null : taskAttention({
+      attention: waitingFor === "main" || durableWait || ownJobWait ? null : taskAttention({
         status: resolved.status,
         error,
         lastActivityAt: task.lastActivityAt,
@@ -245,9 +285,11 @@ export function getTaskExecutionViews(
       }, now, tm),
       waitingFor,
       pendingQuestions: asked ? asked.main + asked.owner : 0,
+      ownerQuestion: ownerQuestions.get(task.id) ?? null,
       dismissed: dismissed.has(task.id),
       cancelledBy: task.status === "cancelled" ? cancelActors.get(task.id) ?? null : null,
       interruptedByRestart: task.status !== "cancelled" && !live && cancelActors.get(task.id) === "restart",
+      ownJobWait,
       waiting: durableWait ?? (task.status === "running" || task.status === "stalled" ? getTaskWaiting(task.id, now, handle) : null),
       parkedReason: resolved.status === "needs_input" && !durableWait && task.lastError && !task.lastError.startsWith(INTERRUPTED_BY_RESTART) ? firstLine(task.lastError, 200) : null,
       currentStep: live ? lastStep : null,

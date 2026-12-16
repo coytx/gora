@@ -10,6 +10,8 @@
  * original wording moves into the test's notes).
  */
 
+import { normalizeLockTarget } from "./lock-target"
+
 type TestResult = "pass" | "fail" | "skipped"
 
 function text(value: unknown): string | null {
@@ -130,6 +132,8 @@ export function normalizeWake(raw: unknown): Record<string, unknown> | undefined
   if (input.subagents === true) wake.subagents = true
   if (input.backgroundJob === true || input.background === true) wake.backgroundJob = true
   if (input.owner === true) wake.owner = true
+  const releaseLock = normalizeLockTarget(input.releaseLock ?? input.lock)
+  if (releaseLock) wake.releaseLock = releaseLock
   return Object.keys(wake).length ? wake : undefined
 }
 

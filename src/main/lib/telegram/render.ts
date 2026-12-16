@@ -4,10 +4,9 @@
  * HTML rather than MarkdownV2: escaping is `& < >` and nothing else, so a stray character can never break the message.
  */
 
-export const TELEGRAM_MESSAGE_LIMIT = 4096
+import { collapseLongReport, escapeAttribute, escapeHtml, highlightCode, TELEGRAM_CAPTION_LIMIT, TELEGRAM_MESSAGE_LIMIT } from "./format"
 
-const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-const escapeAttribute = (text: string): string => escapeHtml(text).replace(/"/g, "&quot;")
+export { TELEGRAM_CAPTION_LIMIT, TELEGRAM_MESSAGE_LIMIT }
 
 /** Files go out as documents: the markdown the agent pastes for them (gora-asset links) is not shown as a link. */
 const ASSET_LINK = /!?\[([^\]]*)\]\(gora-asset:\/\/[^)\s]+\)/g
@@ -19,6 +18,8 @@ function inline(source: string): string {
   let text = source.replace(ASSET_LINK, (_, label: string) => (label ? `[${label}]` : ""))
   text = text.replace(/`([^`\n]+)`/g, (_, code: string) => hold(`<code>${escapeHtml(code)}</code>`))
   text = text.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (match, label: string, url: string) => (SAFE_LINK.test(url) ? hold(`<a href="${escapeAttribute(url)}">${escapeHtml(label)}</a>`) : match))
+  // Code-like tokens of the prose (shas, paths, branches, migration ids, NAME=value) are held as <code> like inline code.
+  text = highlightCode(text, hold, (plain) => plain)
   text = escapeHtml(text)
   text = text.replace(/\*\*([^*\n]+?)\*\*|__([^_\n]+?)__/g, (_, a: string, b: string) => `<b>${a ?? b}</b>`)
   text = text.replace(/~~([^~\n]+?)~~/g, "<s>$1</s>")
@@ -142,6 +143,12 @@ function splitBlock(block: Block, limit: number): string[] {
       let cut = Math.max(1, Math.floor(rest.length * (limit / Math.max(htmlLength(wrap([rest])), 1)) * 0.9))
       const space = rest.lastIndexOf(" ", cut)
       if (space > cut / 2) cut = space
+      // Never inside an inline code span or a link: the marks would be left open on both sides.
+      const head = rest.slice(0, cut)
+      const tick = head.lastIndexOf("`")
+      if ((head.match(/`/g)?.length ?? 0) % 2 === 1 && tick > cut / 4) cut = tick
+      const bracket = head.lastIndexOf("[")
+      if (bracket > cut / 4 && bracket > head.lastIndexOf(")")) cut = bracket
       out.push(rest.slice(0, cut))
       rest = rest.slice(cut).trimStart()
     }
@@ -176,9 +183,33 @@ export function splitMarkdown(markdown: string, limit = TELEGRAM_MESSAGE_LIMIT):
   return chunks
 }
 
+export interface RenderOptions {
+  limit?: number
+  /** A long report (a push to the owner): its body goes into a collapsed quote. */
+  expandable?: boolean
+}
+
+/** Room for `<blockquote expandable></blockquote>` that a chunk may gain. */
+const QUOTE_OVERHEAD = 40
+
 /** Each chunk as ready-to-send HTML (and its plain-text fallback). */
-export function renderForTelegram(markdown: string, limit = TELEGRAM_MESSAGE_LIMIT): Array<{ html: string; plain: string }> {
-  return splitMarkdown(markdown, limit).map((chunk) => ({ html: markdownToTelegramHtml(chunk), plain: plainText(chunk) }))
+export function renderForTelegram(markdown: string, options: number | RenderOptions = {}): Array<{ html: string; plain: string }> {
+  const { limit = TELEGRAM_MESSAGE_LIMIT, expandable = false } = typeof options === "number" ? { limit: options } : options
+  return splitMarkdown(markdown, expandable ? limit - QUOTE_OVERHEAD : limit).map((chunk) => {
+    const html = markdownToTelegramHtml(chunk)
+    return { html: expandable ? collapseLongReport(html) : html, plain: plainText(chunk) }
+  })
+}
+
+/** A caption (a file's text): at most 1024 characters, cut on a line boundary; HTML and its plain fallback. */
+export function renderCaption(markdown: string): { html: string; plain: string } | null {
+  const parts = splitMarkdown(markdown, TELEGRAM_CAPTION_LIMIT - 8)
+  const first = parts[0]
+  if (!first) return null
+  const more = parts.length > 1
+  const html = markdownToTelegramHtml(first)
+  const plain = plainText(first)
+  return more ? { html: `${html}…`, plain: `${plain.slice(0, TELEGRAM_CAPTION_LIMIT - 1)}…` } : { html, plain: plain.slice(0, TELEGRAM_CAPTION_LIMIT) }
 }
 
 export { escapeHtml }

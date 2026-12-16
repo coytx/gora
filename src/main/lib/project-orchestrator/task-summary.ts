@@ -37,6 +37,7 @@ export function toTaskSummary(task: ExecutionTaskView) {
     attention: task.attention,
     waitingFor: task.waitingFor ?? null,
     pendingQuestions: task.pendingQuestions ?? 0,
+    ownerQuestion: task.ownerQuestion ?? null,
     dismissed: task.dismissed,
     currentStep: task.currentStep,
     lastStep: task.lastStep,

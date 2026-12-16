@@ -9,6 +9,7 @@
  * Needs input: a task chat whose task waits for an answer (`needs_input`).
  */
 import { getSqlite } from "../db"
+import { durableWaitings, isOwnJobWait } from "../project-orchestrator/attention-marks"
 import { getRunRegistry } from "../runs/registry"
 
 type Sqlite = ReturnType<typeof getSqlite>
@@ -82,10 +83,18 @@ export function computeKanbanActivity(deps: ActivityDeps = defaultActivityDeps):
     const rows = deps
       .sqlite()
       .prepare(
-        `SELECT task_chat_id AS taskChatId, orchestrator_chat_id AS orchestratorChatId, status
+        `SELECT id, task_chat_id AS taskChatId, orchestrator_chat_id AS orchestratorChatId, status
          FROM project_tasks WHERE status IN ('queued', 'running', 'stalled', 'needs_input')`,
       )
-      .all() as Array<{ taskChatId: string; orchestratorChatId: string; status: string }>
+      .all() as Array<{ id: string; taskChatId: string; orchestratorChatId: string; status: string }>
+    // A task waiting for its own background job is working: it is no question for the owner.
+    const ownJob = new Set<string>()
+    try {
+      const parked = rows.filter((row) => row.status === "needs_input").map((row) => row.id)
+      for (const [id, waiting] of durableWaitings(parked, deps.sqlite())) if (isOwnJobWait(waiting)) ownJob.add(id)
+    } catch {
+      // No store: the task stays as it is.
+    }
     // Only a question that is the owner's raises «Нужен ответ»: one the main agent answers is work in progress.
     const asked = new Map<string, { main: number; owner: number }>()
     try {
@@ -105,7 +114,7 @@ export function computeKanbanActivity(deps: ActivityDeps = defaultActivityDeps):
     for (const row of rows) {
       const questions = asked.get(row.taskChatId)
       const waitsForMain = row.status === "needs_input" && questions !== undefined && questions.owner === 0 && questions.main > 0
-      if (row.status === "needs_input" && !waitsForMain) needsInput.add(row.taskChatId)
+      if (row.status === "needs_input" && !waitsForMain && !ownJob.has(row.id)) needsInput.add(row.taskChatId)
       else working.add(row.taskChatId)
       if (row.status === "queued" || row.status === "running") working.add(row.orchestratorChatId)
     }

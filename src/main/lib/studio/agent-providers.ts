@@ -137,7 +137,7 @@ export function createStudioProviderAgent(deps: StudioProviderAgentDeps) {
     if (mode === "update") {
       if (!existing) return fail("not-found", `No provider ${id ?? "(no id in the spec)"}. Use studio_provider_add for a new one.`)
       // i18n-ignore: text sent to the AI model
-      if (existing.createdBy.kind !== "agent") return fail("owner-provider", `${id} was added by the owner: only the owner changes it (Space → Студия → Connections). Propose a new provider under another id if you need a different setup.`)
+      if (existing.createdBy.kind !== "agent") return fail("owner-provider", `${id} was added by the owner: only the owner changes it (Me → Студия → Connections). Propose a new provider under another id if you need a different setup.`)
     }
     if (dryRun) {
       const checked = await registry.validate(spec)
@@ -160,7 +160,7 @@ export function createStudioProviderAgent(deps: StudioProviderAgentDeps) {
     return {
       ok: true, pendingProvider: true, id: result.id, providerId: result.providerId, kind: result.kind, changes: result.changes, summary: compactSummary(result.summary),
       // i18n-ignore: text sent to the AI model
-      note: `A card in this chat asks the owner to ${result.kind === "add" ? "connect" : "approve the change of"} this provider. Tell him so in your reply and wait: do not call this again. After he allows it he enters the key (slot ${result.summary.keySlot}) in Space → Студия → Connections; you are told on your next turn. Then check it with studio_provider_test.`,
+      note: `A card in this chat asks the owner to ${result.kind === "add" ? "connect" : "approve the change of"} this provider. Tell him so in your reply and wait: do not call this again. After he allows it he enters the key (slot ${result.summary.keySlot}) in Me → Студия → Connections; you are told on your next turn. Then check it with studio_provider_test.`,
     }
   }
 
@@ -182,7 +182,7 @@ export function createStudioProviderAgent(deps: StudioProviderAgentDeps) {
     const price = declaredPrice(spec, args.operation, model)
     if (!detail.pricesConfirmed) {
       // i18n-ignore: text sent to the AI model
-      return fail("prices-unconfirmed", "The owner has not confirmed this provider's prices, so a paid test may not be run by an agent. Test the key alone (no operation), or ask the owner to confirm the prices in Space → Студия → Connections.")
+      return fail("prices-unconfirmed", "The owner has not confirmed this provider's prices, so a paid test may not be run by an agent. Test the key alone (no operation), or ask the owner to confirm the prices in Me → Студия → Connections.")
     }
     const estimate = price ? price.usd * TEST_UNITS[price.unit] : null
     const guard = deps.spend.guardTest(estimate, `provider-test:${newId()}`)
@@ -199,7 +199,7 @@ export function createStudioProviderAgent(deps: StudioProviderAgentDeps) {
     if (detail.state === "awaiting-approval") return fail("not-approved", "The owner has not answered the card yet: nothing can be tested before he allows the provider.")
     if (detail.state === "disabled") return fail("disabled", "The owner switched this provider off.")
     // i18n-ignore: text sent to the AI model
-    if (detail.state === "needs-key") return fail("no-key", `The owner has not entered the key yet (slot ${detail.keySlot}): he does it in Space → Студия → Connections. Ask him, then test again.`)
+    if (detail.state === "needs-key") return fail("no-key", `The owner has not entered the key yet (slot ${detail.keySlot}): he does it in Me → Студия → Connections. Ask him, then test again.`)
     return null
   }
 
@@ -221,7 +221,7 @@ export function createStudioProviderAgent(deps: StudioProviderAgentDeps) {
       const line = event.type === "approved"
         ? event.kind === "add"
           // i18n-ignore: text sent to the AI model
-          ? `- the owner allowed your Studio provider ${name}. It starts working once he enters the API key (Space → Студия → Connections); studio_provider_list shows the state, then check it with studio_provider_test.`
+          ? `- the owner allowed your Studio provider ${name}. It starts working once he enters the API key (Me → Студия → Connections); studio_provider_list shows the state, then check it with studio_provider_test.`
           : `- the owner approved the change of your Studio provider ${name}. If the host or key slot changed he has to enter the key again.`
         : event.type === "declined"
           ? event.kind === "add"

@@ -68,7 +68,7 @@ describe("treeToDockview and dockviewToTree", () => {
     const tree = defaultTree()!
     const json = treeToDockview(tree, 800, 600)
     expect(Object.values(json.panels).every((p) => p.contentComponent === DOCK_PANEL_COMPONENT)).toBe(true)
-    expect(Object.keys(json.panels)).toEqual(["preview", "changes", "files", "terminal", "tasks", "plan"])
+    expect(Object.keys(json.panels)).toEqual(["details", "preview", "changes", "files", "terminal", "tasks", "plan"])
     expect(dockviewGroupIds(json)).toEqual(["g1"])
     api.fromJSON(json)
     expect(api.groups.length).toBe(1)

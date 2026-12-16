@@ -76,6 +76,8 @@ export const claudeChatInputSchema = engineTurnInputSchema.extend({
    * Background tasks of an earlier turn that ended after it. Gora sets it on the follow-up turn it
    * starts for them (background-tail.ts): the turn opens with their `BackgroundTask` parts settled.
    */
+  /** Durable mark on a turn Gora started from a background wake (not the owner or the main agent): `runs.input_json.input.backgroundWake`. */
+  backgroundWake: z.boolean().optional(),
   backgroundTasks: z.array(z.object({
     taskId: z.string().min(1).max(200),
     status: z.enum(["completed", "failed", "stopped"]),
@@ -269,7 +271,7 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
           load: loadEnabledHooks, signal: abortController.signal, report: (notice) => log.info(`plugin hook: ${notice}`),
         }))),
         canUseTool: createCanUseTool({
-          mode: input.mode, subChatId: input.subChatId, emit, parts: state.parts,
+          mode: input.mode, subChatId: input.subChatId, emit, parts: state.parts, signal: abortController.signal,
           stopTurn: () => {
             stoppedForQuestion = true
             // The interrupting refusal makes the CLI end the turn; a process that goes on regardless is ended.
@@ -444,6 +446,7 @@ function startBackgroundFollowUp(turn: EngineTurn<ClaudeTurnInput, PreparedClaud
           ...(input.historyEnabled !== undefined && { historyEnabled: input.historyEnabled }),
           ...(input.enableTasks !== undefined && { enableTasks: input.enableTasks }),
           ...(input.documentContext && { documentContext: input.documentContext }),
+          backgroundWake: true,
           ...(notices.length > 0 && { backgroundTasks: notices }),
         }, { target, onlyIfIdle: true })
       } catch (error) {

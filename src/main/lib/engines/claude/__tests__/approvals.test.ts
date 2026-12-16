@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ASK_USER_CONTINUE_MESSAGE, ASK_USER_STOP_MESSAGE, type AskUserWait } from "../../../runs/ask-user-wait"
-import { clearPendingApprovals, createCanUseTool, EXIT_PLAN_MODE_DENIAL, respondToolApproval, setQuestionHooks, type QuestionHooks } from "../approvals"
+import { clearPendingApprovals, createCanUseTool, EXIT_PLAN_MODE_DENIAL, hasPendingQuestion, MAIN_ASK_NOTE, OWNER_WROTE_NOTE, releasePendingQuestions, respondToolApproval, setQuestionHooks, type QuestionHooks } from "../approvals"
 
 function planModeCanUseTool() {
   return createCanUseTool({ mode: "plan", subChatId: "sub", emit: () => undefined, parts: [] })
@@ -214,5 +214,63 @@ describe("the agent's declared default", () => {
     const safe = ask({ questions: [{ question: "Keep the old file? Default if no answer: keep it", header: "Q", options: [] }] }, { mode: "stop-6h", timeoutMs: 60 * MIN, onTimeout: "stop" }, "d9")
     await vi.advanceTimersByTimeAsync(61 * MIN)
     expect(await safe.result).toMatchObject({ behavior: "deny", message: expect.stringContaining("proceed with your own default: keep it") })
+  })
+})
+
+/**
+ * 2026-12-11: the main agent's AskUserQuestion held its turn for 80+ minutes, the owner never saw the question (it was not
+ * stored), his messages queued behind the wait, and `send --force` did not end it.
+ */
+describe("a question on the main chat and a wait that must end", () => {
+  const questions = [{ question: "Round up or down?", header: "Q", options: [{ label: "Up", description: "" }, { label: "Down", description: "" }], multiSelect: false }]
+  const unlimited: AskUserWait = { mode: "unlimited", timeoutMs: null, onTimeout: "stop" }
+  const make = (extra: Record<string, unknown> = {}) => {
+    const chunks: any[] = []
+    const parts: any[] = [{ type: "tool-AskUserQuestion", toolCallId: "m1", input: { questions }, state: "call" }]
+    const stopTurn = vi.fn()
+    const canUseTool = createCanUseTool({ mode: "agent", subChatId: "main-sub", emit: (chunk) => { chunks.push(chunk) }, parts, askUserWait: () => unlimited, stopTurn, ...extra })
+    return { chunks, parts, stopTurn, canUseTool }
+  }
+  afterEach(() => { setQuestionHooks(null); clearPendingApprovals("test") })
+
+  it("a question the broker took for the main agent is answered at once with a note and does not hold or stop the turn", async () => {
+    const mainAsk = vi.fn(() => true)
+    setQuestionHooks({ opened: () => false, mainAsk, closed: () => undefined })
+    const { chunks, parts, stopTurn, canUseTool } = make()
+    const result = await canUseTool("AskUserQuestion", { questions }, { toolUseID: "m1" })
+    expect(result).toEqual({ behavior: "deny", message: MAIN_ASK_NOTE })
+    expect(mainAsk).toHaveBeenCalledWith(expect.objectContaining({ subChatId: "main-sub", toolUseId: "m1", source: "ask_user" }))
+    expect(stopTurn).not.toHaveBeenCalled()
+    expect(hasPendingQuestion("main-sub")).toBe(false)
+    // No native dialog (routed), and the tool card shows the note.
+    expect(chunks[0]).toMatchObject({ type: "ask-user-question", routed: true })
+    expect(chunks.at(-1)).toMatchObject({ type: "ask-user-question-result", result: MAIN_ASK_NOTE })
+    expect(parts[0]).toMatchObject({ state: "result", result: MAIN_ASK_NOTE })
+  })
+
+  it("the run being cancelled or replaced ends the wait at once (send --force)", async () => {
+    const run = new AbortController()
+    const { canUseTool, stopTurn } = make({ signal: run.signal })
+    const pending = canUseTool("AskUserQuestion", { questions }, { toolUseID: "m2", signal: new AbortController().signal })
+    expect(hasPendingQuestion("main-sub")).toBe(true)
+    run.abort()
+    expect(await pending).toEqual({ behavior: "deny", message: "Turn cancelled" })
+    expect(hasPendingQuestion("main-sub")).toBe(false)
+    expect(stopTurn).not.toHaveBeenCalled()
+    expect(respondToolApproval({ toolUseId: "m2", approved: true })).toBe(false)
+  })
+
+  it("a new owner message ends the wait: the turn stops, the question stays open for a later answer", async () => {
+    const closed: any[] = []
+    setQuestionHooks({ opened: () => false, closed: (question) => { closed.push(question) } })
+    const { canUseTool, stopTurn } = make()
+    const pending = canUseTool("AskUserQuestion", { questions }, { toolUseID: "m3" })
+    expect(releasePendingQuestions("other-sub")).toBe(0)
+    expect(releasePendingQuestions("main-sub")).toBe(1)
+    expect(await pending).toEqual({ behavior: "deny", message: ASK_USER_STOP_MESSAGE, interrupt: true })
+    expect(stopTurn).toHaveBeenCalledTimes(1)
+    expect(closed).toEqual([expect.objectContaining({ toolUseId: "m3", outcome: "expired-stop" })])
+    expect(OWNER_WROTE_NOTE).toMatch(/new message/)
+    expect(releasePendingQuestions("main-sub")).toBe(0)
   })
 })

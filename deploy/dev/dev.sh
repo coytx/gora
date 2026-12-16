@@ -12,10 +12,11 @@ set -euo pipefail
 W="${GORA_CHECKOUT:-/srv/gora/checkout}"
 HOME_DIR="${GORA_DEV_HOME:-/srv/gora/dev/home}"
 docker image inspect gora-dev:local >/dev/null 2>&1 || docker build -q -t gora-dev:local "$W/deploy/dev" >/dev/null
-if [ "$(docker inspect -f '{{.State.Running}}' gora-dev 2>/dev/null)" != true ]; then
+# --init: a reaping PID 1, so the shells and test runners agents leave behind do not pile up as zombies. A container that was created without it is recreated.
+if [ "$(docker inspect -f '{{.State.Running}} {{.HostConfig.Init}}' gora-dev 2>/dev/null)" != "true true" ]; then
   docker rm -f gora-dev >/dev/null 2>&1 || true
   install -d -o gora -g gora "$HOME_DIR"
-  docker run -d --name gora-dev --restart unless-stopped --user "$(id -u gora):$(id -g gora)" \
+  docker run -d --init --name gora-dev --restart unless-stopped --user "$(id -u gora):$(id -g gora)" \
     -e HOME=/home/dev -e CI=1 -v "$W:$W" -v "$HOME_DIR:/home/dev" -w "$W" gora-dev:local sleep infinity >/dev/null
 fi
 exec docker exec -i -w "$W" gora-dev "$@"

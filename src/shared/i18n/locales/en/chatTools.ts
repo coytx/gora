@@ -472,6 +472,7 @@ export const chatTools: Messages<typeof source> = {
   },
   askTool: {
     withMain: "Answered by the main agent",
+    passedToMain: "Question passed to the main agent",
     withOwner: "Waiting for your answer",
     asking: "Asking a question",
     question: "Question",

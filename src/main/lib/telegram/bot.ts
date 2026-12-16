@@ -18,7 +18,6 @@ import { agentListView, CallbackTokens, isActiveTask, projectCardView, projectLi
 import { collectOutgoingFiles, receiveAttachments } from "./files"
 import { PortError, type GoraPort, type ResolvedTarget, type TargetRef } from "./port"
 import { QuestionRelay } from "./questions"
-import { escapeHtml } from "./render"
 import { addressesBot, normalizeUpdate, type BotIdentity, type InboundCallback, type InboundMembership, type InboundMessage } from "./router"
 import { Sender, type Place } from "./sender"
 import { StreamView } from "./stream"
@@ -183,7 +182,7 @@ export class TelegramBot {
         // The gateway restarted inside a running server (the mode changed): a run that is still going keeps its message.
         if (options.adoptLive && saved && this.adopt(saved, entry.key)) continue
         this.deps.kv.remove(entry.key)
-        if (saved?.messageId) await this.sender.edit(saved.chatId, saved.messageId, escapeHtml(text))
+        if (saved?.messageId) await this.sender.edit(saved.chatId, saved.messageId, text, { html: false })
         else if (saved) await this.sender.sendPlain({ chatId: saved.chatId, threadId: saved.threadId ?? null }, text)
       } catch { this.deps.kv.remove(entry.key) /* the message is gone */ }
     }
@@ -788,7 +787,7 @@ export class TelegramBot {
 
   /** Say the last word of a message that never became an answer: edit its notice, or reply when there is none. */
   private async settle(message: InboundMessage, placeholder: { message_id: number } | null, text: string): Promise<void> {
-    if (placeholder) await this.sender.edit(message.chatId, placeholder.message_id, escapeHtml(text)).catch(() => undefined)
+    if (placeholder) await this.sender.edit(message.chatId, placeholder.message_id, text, { html: false }).catch(() => undefined)
     else await this.reply(message, text).catch(() => undefined)
   }
 
@@ -893,7 +892,7 @@ export class TelegramBot {
           else {
             const ok = await this.bindTo(callback.chatKey, callback.chatId, callback.chatType, user, item, t, async (text) => { toast = text })
             if (ok) {
-              await this.sender.edit(callback.chatId, callback.messageId, escapeHtml(toast)).catch(() => undefined)
+              await this.sender.edit(callback.chatId, callback.messageId, toast, { html: false }).catch(() => undefined)
               this.pickers.delete(`${callback.chatId}:${callback.messageId}`)
             }
           }
@@ -1097,7 +1096,7 @@ export class TelegramBot {
     if (!Number.isFinite(chatId)) return false
     const place = { chatId, threadId: topicId }
     try {
-      if (markdown.trim()) await this.sender.sendMarkdown(place, markdown)
+      if (markdown.trim()) await this.sender.sendMarkdown(place, markdown, { expandable: true })
       if (file) await this.sender.sendDocument(place, file)
       return true
     } catch { return false }

@@ -23,6 +23,7 @@ import {
   toggleAgentChatSelectionAtom,
 } from "../../lib/atoms"
 import { KanbanBoard } from "./components/kanban-board"
+import { KanbanQuestions } from "./components/kanban-questions"
 import { KanbanToolbar, type BoardProjectOption } from "./components/kanban-toolbar"
 import { AutoArchiveLine } from "./components/auto-archive-line"
 import { autoArchiveNote } from "./lib/auto-archive-note"
@@ -533,6 +534,8 @@ export function KanbanView() {
           />
         </div>
       </div>
+
+      <KanbanQuestions onOpenChat={(chatId) => void openChat(chatId)} />
 
       {/* Board */}
       <div className="flex-1 overflow-hidden">

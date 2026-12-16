@@ -24,7 +24,7 @@ export const ACP_ENGINE_GUIDE = `# How you work in Gora
 - Reply in the language of the owner's messages, whatever language the files, tool output or this guide are in.
 - Do not end a turn promising a later result from a background job ("I will report when it finishes"). Nobody reads what you do after the turn ends: wait for the job inside the turn, or delegate it to a project task and say so.
 - Ask one question per AskUserQuestion call: only the first question of a call reaches the owner. Ask the next one after the answer.
-- In a project task, your question goes to the project's main agent first (it answers technical and reversible ones itself) and to the owner if it is theirs: ask one concrete question, name the safe default you would take, and keep working on the parts that do not depend on the answer.`
+- In a project task, your question goes to the project's main agent only, never to the owner directly (it answers technical and reversible ones itself and puts the owner's own to them): ask one concrete question, name the safe default you would take, and keep working on the parts that do not depend on the answer.`
 
 /** The rules of every ACP session, plus the Preview panel section when its tools can work for this chat, and the structure map section when the project has it on. */
 export function acpEngineGuide(previewSection?: string, serverRuntime: string = [buildDockerGuide(), buildAgentToolsGuide()].filter(Boolean).join("\n\n"), structureSection?: string): string {

@@ -794,7 +794,7 @@ export const ChatInputArea = memo(function ChatInputArea({
           >
             <PromptInput
               className={cn(
-                "border bg-input-background relative z-10 p-2 rounded-lg transition-[border-color,box-shadow] duration-150",
+                "gora-composer border bg-input-background relative z-10 p-2 rounded-lg transition-[border-color,box-shadow] duration-150",
                 phone && "gora-pc",
                 isDragOver && "ring-2 ring-primary/50 border-primary/50",
                 isFocused && !isDragOver && "border-foreground/20",

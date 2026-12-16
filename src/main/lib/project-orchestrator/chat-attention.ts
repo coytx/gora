@@ -84,12 +84,27 @@ const pendingPlanKeyCache = createTranscriptCache<string | null>({
  * changed since the last call (sub-chat-transcript-cache.ts). The owner's
  * «resolved» marks are read on every call.
  */
+/** Sub-chats that belong to a project task which is over. */
+function finishedTaskSubChats(sqlite: ReturnType<typeof getSqlite>, subChatIds: readonly string[]): Set<string> {
+  try {
+    const rows = sqlite.prepare(`
+      SELECT task_sub_chat_id AS id FROM project_tasks
+      WHERE status IN ('done', 'failed', 'cancelled') AND task_sub_chat_id IN (SELECT value FROM json_each(?))
+    `).all(JSON.stringify(subChatIds)) as Array<{ id: string }>
+    return new Set(rows.map((row) => row.id))
+  } catch {
+    return new Set()
+  }
+}
+
 export async function pendingPlanApprovalsOfSubChats(
   subChatIds: readonly string[],
 ): Promise<Array<{ subChatId: string; chatId: string }>> {
   if (subChatIds.length === 0) return []
   const sqlite = getSqlite()
-  const candidates = readSubChatHeads(sqlite, subChatIds).filter((head) => head.mode !== "agent")
+  const finished = finishedTaskSubChats(sqlite, subChatIds)
+  // A task that is over (done, failed, cancelled) asks nothing: its plan card would hang on the board for days.
+  const candidates = readSubChatHeads(sqlite, subChatIds).filter((head) => head.mode !== "agent" && !finished.has(head.id))
   if (candidates.length === 0) return []
   const keys = await pendingPlanKeyCache.resolve(sqlite, candidates)
   const resolved = resolvedChatAttention(candidates.map((head) => head.id))

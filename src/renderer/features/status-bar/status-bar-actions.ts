@@ -16,6 +16,9 @@ export const openServersSettings = (): void => openSettings({ group: "server", s
 /** Settings → Расширения → MCP. */
 export const openMcpSettings = (): void => openSettings({ group: "tools", section: "extensions", anchor: "mcp" })
 
+/** Settings → Сервер → Прокси / VDS. */
+export const openProxySettings = (): void => openSettings({ group: "server", section: "proxy" })
+
 /** Settings → ИИ → Локальные модели. */
 export const openLocalModelsSettings = (): void => openSettings({ group: "ai", section: "local-models" })
 

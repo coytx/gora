@@ -357,7 +357,7 @@ export function createStudioAgent(deps: StudioAgentDeps) {
       models: listed.slice(0, MODELS_SHOWN).map(describe),
       ...(listed.length > MODELS_SHOWN ? { truncated: listed.length - MODELS_SHOWN } : {}),
       // i18n-ignore: text sent to the AI model
-      ...(listed.length === 0 ? { note: "No connected provider offers a model of this kind. Studio provider keys are set by the owner in Space → Студия; local engines are installed in Space → Студия → Engines." } : {}),
+      ...(listed.length === 0 ? { note: "No connected provider offers a model of this kind. Studio provider keys are set by the owner in Me → Студия; local engines are installed in Me → Студия → Engines." } : {}),
       ...(catalog.errors.length ? { providerErrors: catalog.errors.map((entry) => `${entry.provider}: ${entry.error.code}`) } : {}),
     }
   }
@@ -1081,10 +1081,10 @@ export function createStudioAgent(deps: StudioAgentDeps) {
    */
   function guardTest(estimateUsd: number | null, ledgerId: string): { ok: true } | Failure {
     // i18n-ignore: text sent to the AI model
-    if (estimateUsd === null) return fail("unpriced", "The price of this test is unknown, so an agent may not run it. Test the key alone, or ask the owner to run the test in Space → Студия → Connections.")
+    if (estimateUsd === null) return fail("unpriced", "The price of this test is unknown, so an agent may not run it. Test the key alone, or ask the owner to run the test in Me → Студия → Connections.")
     if (estimateUsd <= 0) return { ok: true }
     // i18n-ignore: text sent to the AI model
-    if (estimateUsd > deps.settings.guard().approveAboveUsd) return fail("needs-owner", `This test would cost about ${money(estimateUsd)}, above the amount agents may spend without asking. Ask the owner to run the test in Space → Студия → Connections.`)
+    if (estimateUsd > deps.settings.guard().approveAboveUsd) return fail("needs-owner", `This test would cost about ${money(estimateUsd)}, above the amount agents may spend without asking. Ask the owner to run the test in Me → Студия → Connections.`)
     const refusal = capRefusal(estimateUsd)
     if (refusal) return refusal
     addToLedger(ledgerId, estimateUsd)

@@ -278,10 +278,12 @@ export const srvMisc: Messages<typeof source> = {
     deliveredRun: "Run: {runId}.",
     notDelivered: "Not delivered to the task \"{title}\": {reason}",
     taskDone: "The task \"{title}\" is done. {summary}",
+    archivedWithWork: "Archived with work that was not added to the site ({count}): {names}. Auto-apply could not take it (partial or cancelled work, or unsaved edits in the main folder). Restore it from the archive; the branch and folder are kept.",
     questionForOwner: "The task \"{title}\" needs your answer: {question}",
-    questionEscalated: "The main agent did not answer in time, so the question of \"{title}\" is yours: {question}",
+    questionEscalated: "Your answer is needed for the task \"{title}\": {question} Answer on the card below or on the task board.",
     questionAutoApplied: "The question of \"{title}\" had no answer for {minutes} min, so the agent's own safe default was applied: {answer}. Question: {question}",
-    questionOwnerWaiting: "Still waiting for your answer ({minutes} min): the question of \"{title}\" blocks the task. {question}",
+    questionMainOwnerWaiting: "Waiting for your answer ({minutes} min) to the main agent's question: {question}",
+    questionOwnerWaiting: "Waiting for your answer ({minutes} min) to the question of \"{title}\": {question}",
     questionOwnerWaitingChain: "Still waiting for your answer ({minutes} min): the question of \"{title}\" blocks the task and {count} queued task(s) behind it; one answer releases them all. {question}{suggest}",
     unreported: {
       no_report: "The agent ended its turn without a report and changed nothing.",
@@ -327,5 +329,11 @@ export const srvMisc: Messages<typeof source> = {
     revisionContent: "The note text was changed on another device. Refresh it and try again",
     dirtyDraft: "The note has an unsaved draft. Save or discard it and try again",
     transcriptBusy: "This chat is very large: the server is reading it for other requests. Try again in a few seconds",
+  },
+  janitor: {
+    name: "Server self-cleaning",
+    line: "Cleanup: freed {gb} GB, stopped {containers}.",
+    containers: { one: "{count} container", other: "{count} containers" },
+    asks: { one: "{count} finding is not covered by the rules: write \"clean up\" and I will ask.", other: "{count} findings are not covered by the rules: write \"clean up\" and I will ask." },
   },
 }

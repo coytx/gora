@@ -16,6 +16,19 @@ import {
   type SafeStorageLike,
 } from "./safe-storage"
 
+export interface StoredEgressProxyAuth {
+  username: string
+  password: string
+}
+
+/** What the automatic VDS setup keeps: the key Gora logs in to the VDS with and the proxy login it generated. Never the VDS password. */
+export interface StoredVdsAccess {
+  privateKey: string
+  publicKey: string
+  proxyUsername: string
+  proxyPassword: string
+}
+
 export interface StoredCustomModelCredential {
   model: string
   baseUrl: string
@@ -59,7 +72,7 @@ export const VOICE_KEY_PROVIDERS = ["openai", "groq", "deepgram", "elevenlabs", 
 export type VoiceKeyProvider = (typeof VOICE_KEY_PROVIDERS)[number]
 export type StoredVoiceKeys = Partial<Record<VoiceKeyProvider, string>> & { yandexFolderId?: string }
 
-/** Keys saved in Студия (Space → Студия), one per image/video provider; see `src/main/lib/studio/keys.ts`. */
+/** Keys saved in Студия (Me → Студия), one per image/video provider; see `src/main/lib/studio/keys.ts`. */
 export type StoredStudioKeys = Partial<Record<StudioProviderId, string>>
 
 /** Keys of custom Студия providers (added as data): provider id (the spec id) → key slot → key. Server side only. */
@@ -76,6 +89,10 @@ export interface ProviderSecrets {
   codexApiKey?: string
   customModel?: StoredCustomModelCredential
   kimi?: StoredKimiApiCredential
+  /** Login of the egress proxy (Settings → Сервер → Прокси / VDS); the URL itself holds no credentials. */
+  egressProxy?: StoredEgressProxyAuth
+  /** Settings → Сервер → Прокси / VDS → «Настроить VDS автоматически»: the SSH key and the generated proxy login. */
+  vdsAccess?: StoredVdsAccess
 }
 
 export interface LegacyProviderSecrets {
@@ -143,6 +160,12 @@ function normalizeStoredSecrets(
             token: clean(stored.customModel.token),
           },
         }
+      : {}),
+    ...(stored.egressProxy && (clean(stored.egressProxy.username) || stored.egressProxy.password)
+      ? { egressProxy: { username: clean(stored.egressProxy.username), password: typeof stored.egressProxy.password === "string" ? stored.egressProxy.password : "" } }
+      : {}),
+    ...(stored.vdsAccess && clean(stored.vdsAccess.privateKey) && clean(stored.vdsAccess.publicKey)
+      ? { vdsAccess: { privateKey: stored.vdsAccess.privateKey, publicKey: clean(stored.vdsAccess.publicKey), proxyUsername: clean(stored.vdsAccess.proxyUsername), proxyPassword: stored.vdsAccess.proxyPassword ?? "" } }
       : {}),
     ...(stored.kimi && clean(stored.kimi.apiKey)
       ? {
@@ -249,6 +272,18 @@ export class ProviderCredentialService {
         },
       }
     })
+  }
+
+  /** Set (any non-empty part) or clear (both empty) the login of the egress proxy. */
+  async setEgressProxyAuth(input: StoredEgressProxyAuth): Promise<void> {
+    const username = clean(input.username)
+    const password = input.password ?? ""
+    await this.#mutate(({ egressProxy: _removed, ...current }) => (username || password ? { ...current, egressProxy: { username, password } } : current))
+  }
+
+  /** Stores (or with null removes) the VDS access key and the proxy login the automatic setup generated. */
+  async setVdsAccess(value: StoredVdsAccess | null): Promise<void> {
+    await this.#mutate(({ vdsAccess: _removed, ...current }) => (value ? { ...current, vdsAccess: value } : current))
   }
 
   async clearKimiApiKey(): Promise<void> {

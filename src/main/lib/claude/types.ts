@@ -1,3 +1,4 @@
+import type { ContextReport } from "../../../shared/context-breakdown"
 // AI SDK UIMessageChunk format
 export type UIMessageChunk =
   // Message lifecycle
@@ -32,6 +33,8 @@ export type UIMessageChunk =
   | {
       type: "ask-user-question"
       toolUseId: string
+      /** The broker holds this question for the main agent: no card in the task chat. */
+      routed?: boolean
       questions: Array<{
         question: string
         header: string
@@ -92,6 +95,8 @@ export type MessageMetadata = {
   contextTokens?: number
   /** The main model's context window as the SDK reported it. */
   modelContextWindow?: number
+  /** What the SDK reported about the context after the turn (/context data); absent for an SDK that cannot say. */
+  contextReport?: ContextReport
   totalCostUsd?: number
   durationMs?: number
   resultSubtype?: string

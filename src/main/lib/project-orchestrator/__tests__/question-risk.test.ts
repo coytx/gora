@@ -31,7 +31,8 @@ describe("question risk rules", () => {
     ["Нужен пароль от админки", "credentials"],
   ])("sends %j to the owner (%s)", (text, rule) => {
     const route = routeQuestion(ask(text))
-    expect(route.to).toBe("owner")
+    expect(route.to).toBe("main")
+    expect(route.risk).toBe("high")
     expect(route.risk).toBe("high")
     expect(route.reasons).toContain(rule)
   })
@@ -48,7 +49,8 @@ describe("question risk rules", () => {
     ["Call the `stripe` API to create the subscription?", "money"],
   ])("does not let backticks hide a hard command: %j", (text, rule) => {
     const route = routeQuestion(ask(text))
-    expect(route.to).toBe("owner")
+    expect(route.to).toBe("main")
+    expect(route.risk).toBe("high")
     expect(route.reasons).toContain(rule)
   })
 
@@ -59,7 +61,7 @@ describe("question risk rules", () => {
   })
 
   it("reads the options and the header too", () => {
-    expect(routeQuestion([{ question: "How to proceed?", options: [{ label: "Drop the database", description: "" }, { label: "Keep it", description: "" }] }]).to).toBe("owner")
+    expect(routeQuestion([{ question: "How to proceed?", options: [{ label: "Drop the database", description: "" }, { label: "Keep it", description: "" }] }]).risk).toBe("high")
   })
 
   it.each([
@@ -72,13 +74,14 @@ describe("question risk rules", () => {
   })
 
   it("believes an agent that calls its own question high-risk, never one that calls it low", () => {
-    expect(routeQuestion(ask("Which color?"), { declared: { risk: "high" } }).to).toBe("owner")
-    expect(routeQuestion(ask("Delete everything?"), { declared: { risk: "low" } }).to).toBe("owner")
+    expect(routeQuestion(ask("Which color?"), { declared: { risk: "high" } }).risk).toBe("high")
+    expect(routeQuestion(ask("Delete everything?"), { declared: { risk: "low" } }).risk).toBe("high")
   })
 
   it("«always ask me» sends every question to the owner", () => {
     const route = routeQuestion(ask("Tabs or spaces?"), { routing: "always-owner" })
-    expect(route.to).toBe("owner")
+    expect(route.to).toBe("main")
+    expect(route.risk).toBe("high")
     expect(route.reasons).toContain("owner_policy")
   })
 
@@ -177,7 +180,8 @@ describe("question risk: identifiers and test edits are not money or delete", ()
     ["Run rm -rf on the uploads directory?", "delete"],
   ])("still sends %j to the owner (%s)", (text, rule) => {
     const route = routeQuestion(ask(text))
-    expect(route.to).toBe("owner")
+    expect(route.to).toBe("main")
+    expect(route.risk).toBe("high")
     expect(route.reasons).toContain(rule)
   })
 })
@@ -200,7 +204,7 @@ describe("question risk: stored questions are read the way today's rules read th
     "Удалить?",
   ])("reads the Russian delete question «%s» as the owner's", (text) => {
     expect(assessQuestionRisk(ask(text)).risk).toBe("high")
-    expect(routeQuestion(ask(text)).to).toBe("owner")
+    expect(routeQuestion(ask(text)).risk).toBe("high")
     expect(canApplyDefaultUnseen(ask(text), "Да (Recommended)", [])).toBe(false)
   })
 

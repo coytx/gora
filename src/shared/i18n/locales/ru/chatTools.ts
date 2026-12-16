@@ -470,6 +470,7 @@ export const chatTools = {
   },
   askTool: {
     withMain: "Отвечает основной агент",
+    passedToMain: "Вопрос передан главному агенту",
     withOwner: "Ждёт вашего ответа",
     asking: "Задаю вопрос",
     question: "Вопрос",

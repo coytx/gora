@@ -3,6 +3,7 @@
 import { hasPrimaryModifier } from "../../../lib/utils/platform"
 import { isEngineAnswer, isServiceJobNote } from "../../../../shared/service-jobs"
 import { useContextTokenData } from "../lib/use-context-token-data"
+import { usePublishSessionContext } from "../../session-panel/session-context"
 import { useT, translate } from "../../../lib/i18n"
 import { CONTINUE_TURN_EVENT } from "../ui/agent-message-usage"
 import { startInitialChatTurn } from "../lib/initial-chat-turn"
@@ -69,8 +70,10 @@ import { trpc, trpcClient } from "../../../lib/trpc"
 import { useHeadlessRunSync } from "../../project-orchestrator/hooks"
 
 import { ProjectTasksPanel } from "../../project-orchestrator/project-tasks-panel"
+import { OwnerQuestionsDock } from "../../project-orchestrator/owner-question-card"
 import { cn } from "../../../lib/utils"
 
+import { SnakeAnim } from "../../../components/ui/snake"
 import { HubWelcome } from "../../dashboard/hub-welcome"
 
 import {
@@ -1217,6 +1220,8 @@ export const ChatViewInner = memo(function ChatViewInner({
   // Prefer the latest assistant metadata that actually includes token/context fields.
   // This keeps the indicator stable while a new assistant message is streaming.
   const messageTokenData = useContextTokenData(messages, provider, isStreaming)
+  // The dock's «Сессия» shows the same numbers, and the engine's own breakdown when the last answer carried one
+  usePublishSessionContext(subChatId, messages, provider, messageTokenData, isStreaming)
 
   // Track previous streaming state to detect stream stop
   const prevIsStreamingRef = useRef(isStreaming)
@@ -3012,13 +3017,20 @@ export const ChatViewInner = memo(function ChatViewInner({
             paddingBottom: "32px",
           }}
         >
-          {hubMode && messages.length === 0 ? (
-            <HubWelcome
-              onSuggestion={(prompt) => {
-                editorRef.current?.setValue(prompt)
-                editorRef.current?.focus()
-              }}
-            />
+          {messages.length === 0 ? (
+            hubMode ? (
+              <HubWelcome
+                onSuggestion={(prompt) => {
+                  editorRef.current?.setValue(prompt)
+                  editorRef.current?.focus()
+                }}
+              />
+            ) : (
+              // Same layout as a filled feed (no flex swap); a run in flight is not an empty chat
+              !isStreaming && (
+                <div className="flex h-24 items-center justify-center" aria-hidden="true"><SnakeAnim kind="idle" size={48} /></div>
+              )
+            )
           ) : (
             <div>
               {/* A long transcript opens as its last page; older pages load when the reader scrolls up to this row */}
@@ -3048,6 +3060,9 @@ export const ChatViewInner = memo(function ChatViewInner({
 
       {/* Last run ended abnormally (runtime restart): say so, with the reason */}
       <RunStatusNotice subChatId={subChatId} />
+
+      {/* The owner's questions put by the main agent: answerable cards in the project's main chat */}
+      <OwnerQuestionsDock chatId={parentChatId} />
 
       {/* User questions panel - shows for both live (pending) and expired (timed out) questions */}
       {displayQuestions && (

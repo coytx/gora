@@ -21,6 +21,11 @@ socket that exists, or a tcp URL). Desktop installs and servers without it behav
   `gora.keep=true`, and pruning stopped containers (72 h), unused images (7 d, except those labelled `gora.keep=true`: an agent must not count on an old base image staying) and
   build cache (72 h). It never removes volumes. `GORA_AGENT_TTL_HOURS` changes the TTL,
   `DRY_RUN=1` prints instead of acting.
+- The **janitor** (`src/main/lib/janitor`, inside gora-server): containers of ended or idle tasks are stopped
+  (2 h idle by default), stopped ones removed after 24 h, old worktrees/task-artifacts/agent caches cleaned
+  nightly by the self-cleaning agent (Automations). The root daemon is not reachable from the container, so a
+  host timer, `gora-janitor-root.timer` (`janitor-root.sh`, `DRY_RUN=1` supported), prunes only its build cache
+  and dangling images. Settings: Settings → Agents → Cleanup.
 
 ## Security model
 

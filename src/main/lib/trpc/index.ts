@@ -257,9 +257,11 @@ export const requireIdentity = middleware(async ({ ctx, path, next, getRawInput 
       assertDeviceInput({ identity, devicePermissions, deviceRoleValue: role }, path, spec, rawInput)
       // Private projects exist only for the owner: a restricted device (or its lock-screen token) sees none.
       assertVisibleInput(viewerOf({ identity, deviceRoleValue: role, member }), path, rawInput)
-    } else if (identity.kind === "agent") {
-      // The lock-screen token of an owner's phone is an agent, not the owner: it sees no private project either.
-      assertVisibleInput(viewerOf({ identity, deviceRoleValue: role, member }), path, await rawInputOf(getRawInput))
+    } else {
+      // The lock-screen token of an owner's phone is an agent, not the owner: it sees no private project either. An owner
+      // device that has not entered the private-projects code is held to the same rule until it does.
+      const viewer = viewerOf({ identity, deviceRoleValue: role, member })
+      if (!viewer.owner) assertVisibleInput(viewer, path, await rawInputOf(getRawInput))
     }
     return next({ ctx: { devicePermissions, deviceRoleValue: role, memberValue: member } })
   }

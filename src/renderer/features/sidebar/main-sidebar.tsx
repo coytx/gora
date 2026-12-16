@@ -9,7 +9,8 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { ProjectIcon } from "../../components/ui/project-icon"
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { toast } from "sonner"
-import { Archive, BackgroundTasks, ChevronLeft, Clock, ChevronRight, Pencil, Pin, Plus, ProjectsIcon, RotateCcw, Search, Settings2, Sun } from "../../icons/gora"
+import { Archive, BackgroundTasks, Check, ChevronLeft, ChevronsUpDown, Clock, ChevronRight, Lock, Pencil, Pin, Plus, ProjectsIcon, RotateCcw, Search, Settings2, Sun } from "../../icons/gora"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu"
 import { openNewProjectDialog } from "../../components/new-project-dialog"
 import { sidebarIconsAtom } from "../../lib/atoms"
 import { dashboardSectionAtom, rootViewAtom, desktopViewAtom, selectedAgentChatIdAtom, selectedDraftIdAtom, showNewChatFormAtom, type DashboardSection } from "../agents/atoms"
@@ -92,6 +93,7 @@ interface ProjectBranchActions {
   newChat: SidebarProjects["newChat"]
   openChat: SidebarProjects["openChat"]
   pinProject: SidebarProjects["pinProject"]
+  reorder: SidebarProjects["reorder"]
   restoreProject: SidebarProjects["restoreProject"]
   archiveProject: (project: SidebarProjectRow) => void
   openQuickSettings: (projectId: string) => void
@@ -118,7 +120,7 @@ interface ProjectBranchProps {
 }
 
 const sameProject = (a: SidebarProjectRow, b: SidebarProjectRow) =>
-  a === b || (a.id === b.id && a.name === b.name && a.waiting === b.waiting && a.working === b.working && a.pinned === b.pinned && a.private === b.private
+  a === b || (a.id === b.id && a.name === b.name && a.waiting === b.waiting && a.working === b.working && a.pinned === b.pinned && a.private === b.private && a.locked === b.locked
     && a.project.iconAssetId === b.project.iconAssetId && a.project.iconPath === b.project.iconPath && String(a.project.updatedAt) === String(b.project.updatedAt))
 const sameChats = (a: SidebarProjects["chats"], b: SidebarProjects["chats"]) =>
   a === b || (a.length === b.length && a.every((chat, index) => chat.id === b[index]!.id && chat.name === b[index]!.name && chat.waiting === b[index]!.waiting))
@@ -126,8 +128,14 @@ const sameChats = (a: SidebarProjects["chats"], b: SidebarProjects["chats"]) =>
 /** One project of the rail: its row, the «…» menu and, when it is open, its chats. Re-renders only when its own props change. */
 const ProjectBranch = memo(function ProjectBranch({ project, archived, active, open, folded, stepIndex, t, chats, moreCount, selectedChatId, actionsRef }: ProjectBranchProps) {
   const act = () => actionsRef.current
+  // Dragging a row: the line shows where it would land (before or after this row)
+  const [drop, setDrop] = useState<"before" | "after" | null>(null)
+  const dragType = "application/x-gora-project"
   // An archived project's menu starts with «Вернуть из архива» and has no pin; a private project cannot be archived from here (as on «Все проекты»).
-  const actions: EntityAction[] = [
+  const actions: EntityAction[] = project.locked ? [
+    // A private project pinned while the code lock is closed: nothing of it is known here but its name
+    { id: "unlock", label: t("macDock.privateLock.unlock"), icon: <Lock className="h-4 w-4" />, onSelect: () => act().openProject(project.id) },
+  ] : [
     { id: "restore", label: t("macDock.projects.menu.restore"), icon: <RotateCcw className="h-4 w-4" />, hidden: !archived, onSelect: () => act().restoreProject(project.id) },
     { id: "pin", label: t(project.pinned ? "shell.mainSidebar.unpin" : "shell.mainSidebar.pin"), icon: <Pin className="h-4 w-4" />, hidden: archived, onSelect: () => act().pinProject(project.id, !project.pinned) },
     { id: "quick", label: t("shell.mainSidebar.projectSettings"), icon: <Settings2 className="h-4 w-4" />, separatorBefore: !archived, onSelect: () => act().openQuickSettings(project.id) },
@@ -136,7 +144,27 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
     { id: "all", label: t("shell.mainSidebar.allSettings"), icon: <ChevronRight className="h-4 w-4" />, separatorBefore: true, onSelect: act().go(() => act().openSettings({ group: "tools", section: "projects", projectId: project.id })) },
   ]
   return (
-    <div className="gora-sb-project" data-pinned={project.pinned || undefined}>
+    <div
+      className="gora-sb-project" data-pinned={project.pinned || undefined} data-drop={drop ?? undefined}
+      draggable={!archived}
+      onDragStart={(event) => { if (archived) return; event.dataTransfer.setData(dragType, project.id); event.dataTransfer.effectAllowed = "move" }}
+      onDragOver={(event) => {
+        if (archived || !event.dataTransfer.types.includes(dragType)) return
+        event.preventDefault()
+        const box = (event.currentTarget.querySelector(".gora-sb-prow") ?? event.currentTarget).getBoundingClientRect()
+        setDrop(event.clientY - box.top > box.height / 2 ? "after" : "before")
+      }}
+      onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(null) }}
+      onDrop={(event) => {
+        const dragged = event.dataTransfer.getData(dragType)
+        const edge = drop
+        setDrop(null)
+        if (!dragged || archived) return
+        event.preventDefault()
+        act().reorder(dragged, project.id, edge === "after")
+      }}
+      onDragEnd={() => setDrop(null)}
+    >
       <EntityContextMenu actions={actions}>
         {/* The row keeps 20px at its right end for the «…» button, so nothing moves when it shows. The right click stops
             here: the sidebar's own menu («Настроить панель…») is for the rest of the panel. */}
@@ -150,8 +178,9 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
             describedAs: [project.name, archived ? t("shell.mainSidebar.archivedProject") : null, project.pinned ? t("shell.mainSidebar.pinnedMark") : null, project.waiting ? t("shell.mainSidebar.waiting") : null].filter(Boolean).join(", "),
             onClick: () => act().go(() => act().openProject(project.id))(),
             // a pinned project stands first in the list and carries a small pin after its name
-            extra: project.pinned || project.waiting ? (
+            extra: project.pinned || project.waiting || project.private ? (
               <>
+                {project.private ? <Lock className="gora-sb-pin" aria-hidden="true" /> : null}
                 {project.pinned ? <Pin className="gora-sb-pin" aria-hidden="true" /> : null}
                 {project.waiting ? <>{dot(t("shell.mainSidebar.waiting"))}{cornerDot}</> : null}
               </>
@@ -190,9 +219,9 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
   && a.t === b.t && a.moreCount === b.moreCount && a.selectedChatId === b.selectedChatId)
 
 /**
- * The one main sidebar: window buttons, the logo with the small Space / Code switch, then one of two menus: Space, the sections
- * of the dashboard, or Code, the work projects (pinned ones first, each with a «…» menu) and the open project's chats. The
- * mode is the root view (dashboard = Space, workspace = Code), never stored twice.
+ * The one main sidebar: window buttons, the logo with the small Me / Work switch, then one of two menus: Me, the sections
+ * of the dashboard, or Work, the work projects (pinned ones first, each with a «…» menu) and the open project's chats. The
+ * mode is the root view (dashboard = Me, workspace = Work), never stored twice.
  */
 export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
   const t = useT()
@@ -334,6 +363,7 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
     newChat: sidebar.newChat,
     openChat: sidebar.openChat,
     pinProject: sidebar.pinProject,
+    reorder: sidebar.reorder,
     restoreProject: sidebar.restoreProject,
     archiveProject,
     openQuickSettings,
@@ -425,7 +455,22 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
     <div className="gora-sb-scroll" onScroll={onListScroll}>
       {(
         <div className="gora-sb-group" data-group="projects">
-          <span className="gora-sb-lb gora-sb-gh" style={step()}>{projectsLabel}</span>
+          <span className="gora-sb-lb gora-sb-gh" style={step()}>
+            {projectsLabel}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" className="gora-sb-sort" aria-label={t("macDock.sidebarOrder.label")} title={t("macDock.sidebarOrder.label")}><ChevronsUpDown size={12} aria-hidden="true" /></button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="min-w-[200px]">
+                {(["activity", "recent", "manual"] as const).map((sort) => (
+                  <DropdownMenuItem key={sort} className="gap-2" onSelect={() => sidebar.setSort(sort)} disabled={sort === "manual" && sidebar.order.sort !== "manual" && sidebar.order.ids.length === 0}>
+                    <Check className={`h-4 w-4 ${sidebar.order.sort === sort ? "" : "opacity-0"}`} aria-hidden="true" />{t(`macDock.sidebarOrder.${sort}`)}
+                  </DropdownMenuItem>
+                ))}
+                <p className="px-2 pb-1 pt-1.5 text-meta text-muted-foreground">{t("macDock.sidebarOrder.dragHint")}</p>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </span>
           {projectRows(visibleProjects)}
           {visibleProjects.length === 0 && visibleArchived.length === 0 && query.trim() && <span className="gora-sb-lb gora-sb-none" style={step()}>{t("shell.mainSidebar.noMatches")}</span>}
           {archiveSection()}
@@ -531,6 +576,7 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
       <ContextMenuContent>
         <ContextMenuItem onSelect={() => { if (inSettings && !requestSettingsExit()) return; openSettingsRoute({ group: "general", section: "modules" }) }}>{t("shell.dashboardRail.customize")}</ContextMenuItem>
       </ContextMenuContent>
+      {sidebar.lockDialog}
       <AgentsRenameSubChatDialog isOpen={renaming !== null} onClose={() => setRenaming(null)} onSave={saveProjectName} currentName={renaming?.name ?? ""} isLoading={renameBusy} />
     </ContextMenu>
   )

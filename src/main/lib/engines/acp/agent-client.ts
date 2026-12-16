@@ -232,6 +232,11 @@ export async function answerPermission(state: ClientState, request: PermissionRe
     turn.stop?.()
     return CANCELLED
   }
+  // The question went to the owner as a card (project main chat): the agent is not told it was declined, and no option is picked for the owner.
+  if ((decision as { detached?: boolean }).detached) {
+    report(decision.message || "")
+    return CANCELLED
+  }
   if (!decision.approved) {
     report(note ? `${decision.message || "Skipped"}\n${note}` : decision.message || "Skipped")
     return choice.declineOptionId ? selected(choice.declineOptionId) : CANCELLED

@@ -32,6 +32,8 @@ export const ArrowUpRight = createGoraIcon("ArrowUpRight", diagonalArrow)
 export const ArrowLeftRight = createGoraIcon("ArrowLeftRight", <><path d="M4.5 8.5h15m-4-4 4 4-4 4" /><path d="M19.5 15.5h-15m4-4-4 4 4 4" /></>)
 export const ArrowDownRight = createGoraIcon("ArrowDownRight", <g transform="rotate(90 12 12)">{diagonalArrow}</g>)
 export const CornerDownLeft = createGoraIcon("CornerDownLeft", <><path d="M19.5 5.5v5.3a3.2 3.2 0 0 1-3.2 3.2H4.5" /><path d="m9 9.5-4.5 4.5L9 18.5" /></>)
+/** Up to the parent: the main chat a task belongs to. */
+export const CornerUpLeft = createGoraIcon("CornerUpLeft", <><path d="M19.5 18.5v-5.3a3.2 3.2 0 0 0-3.2-3.2H4.5" /><path d="m9 5.5-4.5 4.5L9 14.5" /></>)
 export const MoreHorizontal = createGoraIcon("MoreHorizontal", <g fill="currentColor" stroke="none"><circle cx="5.2" cy="12" r="1.35" /><circle cx="12" cy="12" r="1.35" /><circle cx="18.8" cy="12" r="1.35" /></g>)
 export const Search = createGoraIcon("Search", magnifier)
 

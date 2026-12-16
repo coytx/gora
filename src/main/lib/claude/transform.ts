@@ -1,3 +1,4 @@
+import type { ContextReport } from "../../../shared/context-breakdown"
 import { pickModelContextWindow } from "../../../shared/context-usage"
 import type { MCPServer, MCPServerStatus, MessageMetadata, MessagePhase, UIMessageChunk } from "./types";
 
@@ -519,6 +520,7 @@ export function createTransformer(options?: { emitSdkMessageUuid?: boolean }) {
         // Zero from an engine that reports nothing (OpenRouter) stays unset so the meter estimates instead.
         contextTokens: contextTokensOfTurn(lastMainAssistantUsage, contextCompacted),
         modelContextWindow: pickModelContextWindow((msg as { modelUsage?: unknown }).modelUsage, lastMainAssistantModel),
+        ...((msg as { contextReport?: ContextReport }).contextReport && { contextReport: (msg as { contextReport?: ContextReport }).contextReport }),
         totalCostUsd: msg.total_cost_usd,
         durationMs: startTime ? Date.now() - startTime : undefined,
         resultSubtype: msg.subtype || "success",

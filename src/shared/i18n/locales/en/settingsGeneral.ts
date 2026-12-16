@@ -280,6 +280,8 @@ export const settingsGeneral: Messages<typeof source> = {
     sidebarIconsHint: "Gora icons before the names in the sidebar. The folded sidebar always shows icons",
     statusBar: "Status bar",
     statusBarHint: "A strip at the bottom of the window: provider limits, running agents, memory and the server link",
+    glass: "Glass",
+    glassHint: "Frosted dark glass instead of flat black in the dark theme. Turns itself off when the system asks for reduced transparency",
     backdropBinary: "Binary code",
     backdropRelief: "Relief",
     backdropDots: "Dots",

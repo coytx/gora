@@ -34,6 +34,7 @@ import { ProvidersPage } from "../providers/provider-list"
 import { LocalModelsPage } from "./local-models/local-models-page"
 import { PhoneEmulatorPage } from "./phone-emulator/phone-emulator-page"
 import { AgentsModelsTab } from "../../components/dialogs/settings-tabs/agents-models-tab"
+import { EgressProxySettings } from "./egress-proxy-settings"
 import { AgentsVoiceTab } from "../../components/dialogs/settings-tabs/agents-voice-tab"
 import { SETTINGS_SECTIONS, SETTINGS_TABS, showsMacOnlySettings, isCollectionPane, searchSettings, settingsKeyboardIntent, settingsSelectionForRoute, settingsTabForRoute, type SettingsRoute } from "./settings-model"
 import { clearSettingsDrafts, hasSettingsDrafts, reportSettingsDirty } from "./settings-editing"
@@ -235,6 +236,7 @@ export function SettingsPaneBody({ route: savedRoute, tab, selectedProjectId, ac
         {showsMacOnlySettings() && <SettingsSection id="mac-access" title={t("settings.content.panes.macAccess.title")} description={t("settings.content.panes.macAccess.description")}><MacExecutorSettings embedded /></SettingsSection>}
       </>
       case "server:team": return <TeamSettings serverConnected={serverConnected} />
+      case "server:proxy": return <EgressProxySettings />
       case "server:telegram": return <TelegramSettings />
       case "about:version": return <AgentsBetaTab embedded />
       case "about:diagnostics": return showDebug ? <AgentsDebugTab embedded /> : null

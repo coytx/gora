@@ -63,6 +63,8 @@ export const taskReportSchema = z.object({
     untilPid: z.number().int().min(1).optional(),
     subagents: z.boolean().optional(),
     backgroundJob: z.boolean().optional(),
+    /** A release lock target the task queued for (release-lock.ts): woken when the lock is its turn. */
+    releaseLock: z.string().min(1).max(80).optional(),
     /** The result is ready and only the owner has to look: the main chat is told, the owner is reminded (waiting.ts isOwnerReviewWait). */
     owner: z.boolean().optional(),
   }).optional(),

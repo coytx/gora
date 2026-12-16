@@ -275,6 +275,11 @@ function registerIpcHandlers(): void {
   ipcMain.handle("app:get-api-base-url", () => getBaseUrl())
 
   // Window controls - use event.sender to identify window
+  // «Стекло»: a dark frosted material behind the transparent window (macOS only; the renderer paints the tint)
+  ipcMain.handle("window:set-glass", (event, on: boolean) => {
+    if (process.platform !== "darwin") return
+    BrowserWindow.fromWebContents(event.sender)?.setVibrancy(on ? "hud" : "under-window")
+  })
   ipcMain.handle("window:minimize", (event) => {
     getWindowFromEvent(event)?.minimize()
   })

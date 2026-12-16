@@ -71,7 +71,8 @@ const tabSpec = (id: TabId, rest: Omit<DockTabSpec, "id" | "label">): DockTabSpe
 })
 
 export const DOCK_TABS: readonly DockTabSpec[] = [
-  tabSpec("details", { home: "right.upper", digit: 1, requires: null, inHub: false }),
+  // The session panel (Среда, Контекст, Коннекторы): about the chat itself, so it needs no working copy and is in Hub too
+  tabSpec("details", { home: "right.upper", digit: 1, requires: null, inHub: true }),
   tabSpec("changes", { home: "right.upper", digit: 2, requires: "worktree", inHub: false }),
   tabSpec("files", { home: "right.upper", digit: 3, requires: "worktree", inHub: false }),
   tabSpec("preview", { home: "right.upper", digit: 5, requires: "worktree", inHub: false }),
@@ -205,7 +206,8 @@ export interface DockContext {
 export function defaultDockLayout(): DockLayout {
   return {
     v: 1,
-    right: { open: false, width: DOCK_SIZES.rightDefault, activeUpper: "details" },
+    // Open by default: the session panel is the first thing a chat shows beside it
+    right: { open: true, width: DOCK_SIZES.rightDefault, activeUpper: "details" },
     sections: {
       tasks: { open: false, height: DOCK_SIZES.sectionDefault.tasks },
       terminal: { open: false, height: DOCK_SIZES.sectionDefault.terminal },
@@ -510,6 +512,11 @@ function withSection(layout: DockLayout, id: SectionId, patch: Partial<DockSecti
   return { ...layout, sections: { ...layout.sections, [id]: { ...layout.sections[id], ...patch } } }
 }
 
+/** A tab of the strip on top: every upper tab, and «Фоновые» in Hub (where it sits beside the session panel). */
+function onTop(tab: TabId, ctx: DockContext): boolean {
+  return isUpperTabId(tab) || (!!ctx.hub && tab === "tasks")
+}
+
 function openTab(state: DockState, tab: TabId, ctx: DockContext): DockState {
   if (!isApplicable(tab, ctx)) return state
   let layout = state.layout
@@ -517,8 +524,8 @@ function openTab(state: DockState, tab: TabId, ctx: DockContext): DockState {
   const section = sectionOf(containerOf(tab, ctx))
   if (section) {
     if (!layout.sections[section].open) layout = withSection(layout, section, { open: true })
-  } else if (layout.right.activeUpper !== tab && isUpperTabId(tab)) {
-    layout = withRight(layout, { activeUpper: tab })
+  } else if (layout.right.activeUpper !== tab && onTop(tab, ctx)) {
+    layout = withRight(layout, { activeUpper: tab as UpperTabId })
   }
   if (layout === state.layout && state.narrowSide === "dock") return state
   return { ...state, layout, narrowSide: "dock" }
@@ -570,8 +577,8 @@ export function dockReducer(state: DockState, action: DockAction, ctx: DockConte
         if (state.layout.sections[section].open) return state
         return { ...state, layout: withSection(state.layout, section, { open: true }) }
       }
-      if (state.layout.right.activeUpper === tab || !isUpperTabId(tab)) return state
-      return { ...state, layout: withRight(state.layout, { activeUpper: tab }) }
+      if (state.layout.right.activeUpper === tab || !onTop(tab, ctx)) return state
+      return { ...state, layout: withRight(state.layout, { activeUpper: tab as UpperTabId }) }
     }
 
     case "toggleSection": {

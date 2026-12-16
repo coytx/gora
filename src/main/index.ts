@@ -985,6 +985,7 @@ if (gotTheLock) {
         // S14: runs a previous process left accepted/running are reconciled
         // (interrupted/uncertain) before the window can start a new one.
         recoverInterruptedRunsOnStartup()
+        void import("./lib/egress-proxy/service").then(({ initEgressProxy }) => initEgressProxy())
       } catch (error) {
         console.error("[App] Failed to initialize database:", error)
       }

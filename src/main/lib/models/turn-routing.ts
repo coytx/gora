@@ -189,7 +189,7 @@ export async function routeHubTurn(start: TurnStart, options: { sqlite?: Databas
   const askedModel = typeof input.model === "string" && input.model ? input.model : null
   const explicitChoice = options.explicit && subChatId ? explicitClientChoice(start.provider, askedModel, stored) : null
   const own = explicitChoice ?? stored
-  const adopted = explicitChoice !== null && explicitChoice !== stored
+  let adopted = explicitChoice !== null && explicitChoice !== stored
   const effective = own ? { choice: own, source: adopted ? "client" as const : "chat" as const } : effectiveChoice(readModelsConfig(sqlite), purpose)
   const keep = (reason: string): { start: TurnStart; route: TurnRoute } => {
     const route: TurnRoute = { purpose, source: effective.source, applied: false, reason, choice: effective.choice }
@@ -204,7 +204,20 @@ export async function routeHubTurn(start: TurnStart, options: { sqlite?: Databas
     log(`[models] hub turn sub=${subChatId.slice(-8)} ${adapted.mappedFrom} can't serve ${purpose}; its twin ${adapted.choice.provider} does`)
     effective.choice = adapted.choice
   }
-  const entry = catalog?.providers.find((p) => p.id === effective.choice!.provider)
+  let entry = catalog?.providers.find((p) => p.id === effective.choice!.provider)
+  // A client pick of a provider that no longer exists (a stale local selection on a device) must not break the
+  // turn: fall back to the chat's stored choice, else the purpose's configured choice.
+  if (adopted && catalog && !entry) {
+    const configured = effectiveChoice(readModelsConfig(sqlite), purpose)
+    const fallback = stored ?? configured.choice
+    if (fallback) {
+      log(`[models] hub turn sub=${subChatId.slice(-8)} client pick ${effective.choice.provider} is unusable; using ${fallback.provider}`)
+      effective.choice = fallback
+      ;(effective as { source: string }).source = stored ? "chat" : configured.source
+      adopted = false
+      entry = catalog.providers.find((p) => p.id === fallback.provider)
+    }
+  }
   if (catalog && !entry) return keep(`${effective.choice.provider} is not installed`)
   if (entry && !entry.available) return keep(`${entry.label}: ${entry.reason ?? "unavailable"}`)
   if (entry && !entry.purposes.includes(purpose)) return keep(`${entry.label} can't serve ${purpose}`)

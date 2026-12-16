@@ -120,6 +120,14 @@ describe("answerPermission", () => {
     expect(result(one.emitted)).toEqual({ answers: { "Which color?": "Blue" } })
   })
 
+  it("a question detached to the owner as a card is reported with its note and picks no option", async () => {
+    asked.decision = { approved: false, message: "sent to owner", detached: true }
+    const detached = run(undefined)
+    expect(await detached.answer()).toEqual({ outcome: { outcome: "cancelled" } })
+    expect(result(detached.emitted)).toBe("sent to owner")
+    expect(detached.stop).not.toHaveBeenCalled()
+  })
+
   it("stop mode: an expired question cancels the turn instead of declining and going on", async () => {
     asked.decision = { approved: false, message: "Timed out", expired: true }
     asked.onTimeout = "stop"

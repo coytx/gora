@@ -6,7 +6,7 @@ import { useAtomValue } from "jotai"
 import { toast } from "sonner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip"
 import { ProviderBrandMark } from "../../components/ui/provider-brand-mark"
-import { Activity, Cpu, Download, Play, Plug, RefreshCw, Server, Terminal } from "../../icons/gora"
+import { Activity, Cpu, Download, Globe, Play, Plug, RefreshCw, Server, Terminal } from "../../icons/gora"
 import { isFullscreenAtom, statusBarEnabledAtom } from "../../lib/atoms"
 import { useLocale, useT } from "../../lib/i18n"
 import { isServerTargetBlocked, useRuntimeTarget, type RuntimeTargetStatus } from "../../lib/runtime-target"
@@ -17,7 +17,7 @@ import { isWindowCurrent, type ProviderLimits } from "../../../shared/usage-limi
 import { formatCredits, formatFreshness, formatLimitDuration, formatLimitMoment, formatWindowLine, type LimitFormatOptions } from "../../../shared/usage-limits-format"
 import { openLimitsSettings, useNow, useUsageLimits } from "../limits/use-usage-limits"
 import { MacStatusItem } from "../mac-executor/mac-status"
-import { openConnectionSettings, openLocalModelsSettings, openMcpSettings, openServersSettings, openTaskBoard, openTerminals } from "./status-bar-actions"
+import { openConnectionSettings, openLocalModelsSettings, openMcpSettings, openProxySettings, openServersSettings, openTaskBoard, openTerminals } from "./status-bar-actions"
 
 /** How often the right side asks `system.status`. React Query pauses the interval while the window is hidden. */
 export const SYSTEM_STATUS_POLL_MS = 20_000
@@ -256,6 +256,42 @@ function ModelInstallItem({ online }: { online: boolean }) {
   )
 }
 
+/**
+ * «Прокси / VDS» quick switch: shown once a proxy address is saved (or while the route is on). A click flips
+ * «Весь исходящий трафик через VDS»; without an address it opens the settings page instead.
+ */
+function EgressItem({ online }: { online: boolean }) {
+  const t = useT()
+  const utils = trpc.useUtils()
+  const { data } = trpc.egressProxy.status.useQuery(undefined, { enabled: online, staleTime: 10_000, refetchInterval: 20_000, retry: false })
+  const toggle = trpc.egressProxy.setEnabled.useMutation({
+    onSuccess: (next) => utils.egressProxy.status.setData(undefined, next),
+    onError: () => toast.error(t("egress.errors.generic")),
+  })
+  if (!data || (!data.url && !data.enabled)) return null
+  const on = data.active
+  return (
+    <Item
+      data-item="egress"
+      data-on={on ? "" : undefined}
+      disabled={toggle.isPending}
+      onClick={() => (data.url ? toggle.mutate({ enabled: !data.enabled }) : openProxySettings())}
+      aria-label={t("egress.bar.toggle")}
+      aria-pressed={on}
+      tip={<>
+        <Title>{on ? t("egress.bar.onTip") : t("egress.bar.offTip")}</Title>
+        {data.lastIp && <Line>{t("egress.bar.ip", { ip: data.lastIp.ip })}</Line>}
+        {data.runsBeforeSwitch.length > 0 && <Line>{t("egress.bar.before", { count: data.runsBeforeSwitch.length })}</Line>}
+        {data.lastError && <p className="text-destructive">{data.lastError.message}</p>}
+      </>}
+    >
+      <Globe aria-hidden="true" />
+      <span>{t("egress.bar.label")}</span>
+      <span className="gora-sbar-dot" aria-hidden="true" />
+    </Item>
+  )
+}
+
 /** Right: the runtime's state from one `system.status` query, and the server link. */
 const SystemSide = memo(function SystemSide() {
   const { target } = useRuntimeTarget()
@@ -271,6 +307,7 @@ const SystemSide = memo(function SystemSide() {
     <div className="gora-sbar-side" data-side="system" data-stale={online ? undefined : ""}>
       <MacStatusItem />
       <ModelInstallItem online={online} />
+      <EgressItem online={online} />
       {data && <SystemItems status={data} local={target?.kind === "local"} />}
       <LinkItem target={target} />
     </div>

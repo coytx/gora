@@ -27,6 +27,8 @@ export interface TaskExecutionRun {
   finishedAt?: number | null
   /** `runs.error_text` (failed/interrupted/uncertain runs). */
   errorText?: string | null
+  /** A turn Gora itself started from a background/system wake, not an owner or main-agent message. */
+  backgroundWake?: boolean | number | null
 }
 
 export interface ResolvedTaskExecution {
@@ -144,6 +146,12 @@ export function resolveTaskExecution(
   const settled: ResolvedTaskExecution = { ...result, status: task.status, finishedAt: task.finishedAt }
   if (task.status === "cancelled") return settled
   if (task.status === "done" && !activeRunIds.length && completionCoversRoot) return settled
+  // A wake Gora started itself (a background command came due) is not a follow-up: if it ended
+  // without a blocking report, the done task stays done.
+  if (task.status === "done" && !activeRunIds.length && root.backgroundWake && root.status === "completed") {
+    const own = task.report?.runId === root.id ? task.report : null
+    if (!own || (own.status !== "blocked" && own.status !== "waiting")) return settled
+  }
   // A recorded failure that covers the current root is the outcome of that
   // turn: recovery marking the same run interrupted/uncertain afterwards must
   // not turn it into an active needs_input task.

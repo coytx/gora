@@ -1,4 +1,5 @@
 import { useAtomValue, useSetAtom } from "jotai"
+import { migrateHubPins, reconcileHubProvider } from "../../agents/lib/hub-provider"
 import { useCallback, useEffect, useRef } from "react"
 import { toast } from "sonner"
 import {
@@ -193,12 +194,21 @@ export function useHubModelPurpose(subChatId: string | null | undefined) {
   useEffect(() => {
     // The mirror shows what the server runs: a choice made on another device ends this window's «explicit pick».
     if (subChatId && loaded) noteServerChoice(subChatId, override)
-    if (!subChatId || !choice) return
+    if (!subChatId) return
+    // Nothing to show: an old local pin the catalog no longer lists (a November local model) must not ride along as the pick.
+    if (!choice) {
+      if (catalog && loaded) {
+        const dropped = migrateHubPins(overrides, subChatId, reconcileHubProvider({ local: overrides[subChatId], shown: null, catalog }))
+        if (dropped !== overrides) setOverrides(dropped)
+      }
+      return
+    }
     if (!catalog && choice.provider !== "claude-code") return
     const resolved = resolveModelChoice(choice, catalog)
     const { provider, modelId } = resolved
     if (!isChatProviderId(provider)) return
-    if (overrides[subChatId] !== provider) setOverrides({ ...overrides, [subChatId]: provider })
+    const migrated = migrateHubPins(overrides, subChatId, reconcileHubProvider({ local: overrides[subChatId], shown: provider, catalog }))
+    if (migrated !== overrides) setOverrides(migrated)
     // The chip shows the level the server runs this chat at.
     appStore.set(chatReasoningAtomFamily({ subChatId, provider }), provider === "codex" ? { level: null, ultra: Boolean(choice.ultra) } : selectionOf(resolved))
     if (modelId && provider === "claude-code") setClaude(modelId)
@@ -209,7 +219,7 @@ export function useHubModelPurpose(subChatId: string | null | undefined) {
       setLocalModels((previous) => (previous[modelKey] === modelId ? previous : { ...previous, [modelKey]: modelId }))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subChatId, key, Boolean(catalog)])
+  }, [subChatId, key, Boolean(catalog), loaded])
 }
 
 export type { ModelCatalog, ModelsConfig }

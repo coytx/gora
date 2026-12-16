@@ -17,7 +17,7 @@ const minutesSince = (ms: number | null | undefined, now: number) => (ms == null
 
 /** One question as the main agent reads it. */
 export function describeQuestion(question: TaskQuestion, now = Date.now()) {
-  const task = getTask(question.taskId)
+  const task = question.taskId ? getTask(question.taskId) : null
   return {
     id: question.id,
     taskId: question.taskId,
@@ -105,8 +105,8 @@ export function runAskOwnerAction(input: QuestionActionInput, orchestratorChatId
     ok: true,
     escalated: true,
     // i18n-ignore: text for the model
-    note: "The task stays parked and its card now shows «Нужен ответ» to the owner. Ask the owner this one question in your reply, with the reason it blocks and your recommendation. " +
-      "When they answer, call action=answer with their words (rationale: that the owner decided).",
+    note: "The question is now an answerable card for the owner in this chat and on the task board; do not repeat it in text. The owner's answer is delivered to the task by itself (you hear about it with your next turn). " +
+      "If they instead tell you the answer in a message, call action=answer with their words (rationale: that the owner decided).",
   }
 }
 
@@ -120,7 +120,7 @@ export function taskActionState(task: Pick<ExecutionTaskView, "status" | "execut
 
 /** `monitor`: one line of facts per open task: age, last step, silence, question, blockers, why it is queued. */
 /** A queued task whose predecessor is parked on an unanswered question: the row says so, with the wait. */
-function blockedByQuestion(blockedBy: ReadonlyArray<{ taskId: string; title: string; status: string }>, pending: ReadonlyArray<{ id: string; taskId: string; routedTo: string; createdAt: number }>, now: number): Record<string, unknown> {
+function blockedByQuestion(blockedBy: ReadonlyArray<{ taskId: string; title: string; status: string }>, pending: ReadonlyArray<{ id: string; taskId: string | null; routedTo: string; createdAt: number }>, now: number): Record<string, unknown> {
   for (const blocker of blockedBy) {
     const question = pending.find((item) => item.taskId === blocker.taskId)
     if (question) return { blockedByQuestion: { taskId: blocker.taskId, title: blocker.title, questionId: question.id, routedTo: question.routedTo, waitingMinutes: minutesSince(question.createdAt, now) } }

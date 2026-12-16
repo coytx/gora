@@ -75,7 +75,7 @@ describe("layoutFromLegacy", () => {
     io.window.set("overview:sidebarTab", JSON.stringify("widgets"))
     io.plain.set("overview:sidebarWidth", JSON.stringify(5000))
     const layout = layoutFromLegacy(io)!
-    expect(layout.right.open).toBe(false)
+    expect(layout.right.open).toBe(true) // the default: the session panel opens by itself
     expect(layout.right.activeUpper).toBe("details")
     expect(layout.right.width).toBe(900)
   })

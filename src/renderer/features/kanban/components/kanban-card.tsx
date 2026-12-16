@@ -139,7 +139,7 @@ export const KanbanCard = memo(function KanbanCard({
                         exit={{ opacity: 0 }}
                         transition={{ duration: 0.15, ease: [0.2, 0, 0, 1] }}
                       >
-                        <LoadingDot isLoading={true} className="size-3 text-muted-foreground" />
+                        <LoadingDot snake isLoading={true} className="size-3 text-muted-foreground" />
                       </motion.div>
                     ) : hasPendingPlan ? (
                       <motion.div

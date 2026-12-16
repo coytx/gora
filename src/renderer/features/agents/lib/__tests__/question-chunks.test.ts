@@ -34,6 +34,11 @@ describe.each(["kimi", "codex", "claude-code", "acp:my-agent"] as const)("a ques
     expect((store.get("results") as Map<string, unknown>).get("0:tool_a")).toEqual({ answers: { "Влить T11?": "Пока не вливать" } })
   })
 
+  it("shows no card for a question the broker holds for the main agent (routed)", () => {
+    transform({ ...ask, routed: true })
+    expect(pending()?.has("sub") ?? false).toBe(false)
+  })
+
   it("keeps a timed-out question answerable as an expired one", () => {
     transform(ask)
     transform({ type: "ask-user-question-timeout", toolUseId: "0:tool_a" })

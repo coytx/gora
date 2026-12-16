@@ -152,27 +152,28 @@ describe.skipIf(!process.versions.electron)("question broker", () => {
     expect(calls.status).toEqual([])
   })
 
-  it("sends a question about money straight to the owner and only informs the main agent", async () => {
+  it("sends a question about money to the main agent, flagged: the owner is not asked by the task", async () => {
     const task = await makeTask("Routing b")
     const { host, calls } = fakeHost()
     const broker = new QuestionBroker()
     broker.bind(host)
     const question = open(broker, task.id, "Should I buy the paid plan?")
-    expect(getQuestion(question.id)).toMatchObject({ state: "escalated", routedTo: "owner", risk: "high", riskReasons: ["money"] })
-    expect(calls.main[0]).toMatchObject({ decision: false })
-    expect(calls.main[0].text).toContain("Do not answer it")
-    expect(calls.status).toHaveLength(1)
+    expect(getQuestion(question.id)).toMatchObject({ state: "open", routedTo: "main", risk: "high", riskReasons: ["money"] })
+    expect(calls.main[0]).toMatchObject({ decision: true })
+    expect(calls.main[0].text).toContain("you may not decide it yourself")
+    expect(calls.main[0].text).toContain("action=ask_owner")
+    expect(calls.status).toEqual([])
   })
 
-  it("the owner's «always ask me» policy sends every question to the owner", async () => {
+  it("the owner's «always ask me» policy makes the main agent put every question to the owner", async () => {
     const task = await makeTask("Routing c")
     const { host } = fakeHost()
     const broker = new QuestionBroker({ routing: () => "always-owner" })
     broker.bind(host)
-    expect(open(broker, task.id, "Tabs or spaces?").routedTo).toBe("owner")
+    expect(open(broker, task.id, "Tabs or spaces?")).toMatchObject({ routedTo: "main", risk: "high", riskReasons: ["owner_policy"] })
   })
 
-  it("the main agent cannot decide what the hard rules gave to the owner, until it has put the question to them", async () => {
+  it("the main agent cannot decide what the hard rules flagged, until it has put the question to the owner", async () => {
     const task = await makeTask("Rule enforced")
     const { host } = fakeHost()
     const broker = new QuestionBroker({ respondLive: () => true })
@@ -181,8 +182,9 @@ describe.skipIf(!process.versions.electron)("question broker", () => {
     const refused = await broker.answer({ questionId: question.id, by: "main", text: "yes" })
     expect(refused).toMatchObject({ ok: false })
     expect((refused as { error: string }).error).toContain("ask_owner")
-    expect(getQuestion(question.id)).toMatchObject({ state: "escalated" })
+    expect(getQuestion(question.id)).toMatchObject({ state: "open", routedTo: "main" })
     expect(broker.escalate({ questionId: question.id, question: "Delete uploads/?" })).toMatchObject({ ok: true })
+    expect(getQuestion(question.id)).toMatchObject({ state: "escalated", routedTo: "owner" })
     expect(await broker.answer({ questionId: question.id, by: "main", text: "yes", rationale: "the owner said yes" })).toMatchObject({ ok: true })
     // The owner answers from the card without any of that.
     const other = open(broker, task.id, "Publish the release now?")
@@ -300,7 +302,7 @@ describe.skipIf(!process.versions.electron)("question broker", () => {
     }
   })
 
-  it("escalates to the owner when the main agent does not act before the deadline, once", async () => {
+  it("wakes the main agent again when it does not act before the deadline; the owner is never the fallback", async () => {
     const task = await makeTask("Deadline")
     const { host, calls } = fakeHost()
     let now = 5_000_000
@@ -310,15 +312,34 @@ describe.skipIf(!process.versions.electron)("question broker", () => {
     const answered = open(broker, task.id, "Use semicolons?")
     await broker.answer({ questionId: answered.id, by: "main", text: "no" })
     // (Other tests leave questions in this shared database: look at this task's only.)
-    const mine = (rows: Array<{ taskId: string; id: string }>) => rows.filter((item) => item.taskId === task.id)
+    const mine = (rows: Array<{ taskId: string | null; id: string }>) => rows.filter((item) => item.taskId === task.id)
     now += 599_000
     expect(mine(broker.expireDue())).toEqual([])
     now += 2_000
-    const escalated = mine(broker.expireDue())
-    expect(escalated.map((item) => item.id)).toEqual([waiting.id])
-    expect(getQuestion(waiting.id)).toMatchObject({ state: "escalated", routedTo: "owner", escalatedAt: now })
-    expect(calls.status.some((line) => line.includes("Add a loading spinner?"))).toBe(true)
     expect(mine(broker.expireDue())).toEqual([])
+    expect(getQuestion(waiting.id)).toMatchObject({ state: "open", routedTo: "main", mainDeadlineAt: now + 600_000 })
+    expect(calls.main[calls.main.length - 1]).toMatchObject({ decision: true, dedupeKey: `question-reminder:${waiting.id}` })
+    expect(calls.status).toEqual([])
+  })
+
+  it("wakes the main agent a bounded number of times with a growing gap, and not at all for a finished task", async () => {
+    const task = await makeTask("Rewake cap")
+    const done = await makeTask("Rewake done")
+    const { host, calls } = fakeHost()
+    let now = 9_000_000
+    const broker = new QuestionBroker({ now: () => now, mainDeadlineMs: () => 600_000 })
+    broker.bind(host)
+    const waiting = open(broker, task.id, "Rewake cap question?")
+    const finished = open(broker, done.id, "Rewake done question?")
+    updateTask(done.id, { status: "done" })
+    const wakes = () => calls.main.filter((row) => row.dedupeKey === "question-reminder:" + waiting.id).length
+    for (let i = 0; i < 20; i++) {
+      now = (getQuestion(waiting.id)?.mainDeadlineAt ?? now) + 1
+      broker.expireDue()
+    }
+    expect(wakes()).toBe(5)
+    expect(getQuestion(waiting.id)).toMatchObject({ state: "open", routedTo: "main" })
+    expect(calls.main.filter((row) => row.dedupeKey === "question-reminder:" + finished.id)).toEqual([])
   })
 
   it("autonomous mode: a hard-rule question goes to the main agent, who may answer it, with a rationale", async () => {
@@ -346,7 +367,7 @@ describe.skipIf(!process.versions.electron)("question broker", () => {
     const broker = new QuestionBroker({ now: () => now, mainDeadlineMs: () => 600_000, routing: () => "autonomous", ownerReminderMs: 0 })
     broker.bind(host)
     const waiting = open(broker, task.id, "Which admin password should I use?")
-    const mine = (rows: Array<{ taskId: string }>) => rows.filter((item) => item.taskId === task.id)
+    const mine = (rows: Array<{ taskId: string | null }>) => rows.filter((item) => item.taskId === task.id)
     const told = () => calls.main.filter((row: { taskId: string }) => row.taskId === task.id).length
     expect(told()).toBe(1)
     now += 601_000
@@ -363,7 +384,7 @@ describe.skipIf(!process.versions.electron)("question broker", () => {
     expect(getQuestion(waiting.id)).toMatchObject({ state: "escalated", routedTo: "owner" })
   })
 
-  it("the other modes keep their deadline behaviour: main-first escalates, always-owner never waits for the main agent", async () => {
+  it("main-first and always-owner both wake the main agent at the deadline and never ask the owner by themselves", async () => {
     const task = await makeTask("Modes deadline")
     const { host } = fakeHost()
     let now = 9_000_000
@@ -371,10 +392,11 @@ describe.skipIf(!process.versions.electron)("question broker", () => {
     broker.bind(host)
     const waiting = open(broker, task.id, "Add a favicon?")
     now += 61_000
-    expect(broker.expireDue().map((item) => item.id)).toContain(waiting.id)
+    expect(broker.expireDue()).toEqual([])
+    expect(getQuestion(waiting.id)).toMatchObject({ state: "open", routedTo: "main" })
     const owner = new QuestionBroker({ routing: () => "always-owner" })
     owner.bind(host)
-    expect(open(owner, task.id, "Add a footer?")).toMatchObject({ routedTo: "owner", mainDeadlineAt: null })
+    expect(open(owner, task.id, "Add a footer?")).toMatchObject({ routedTo: "main", state: "open" })
   })
 
   it("ask_owner hands the question to the owner with one concrete question and the reason it blocks", async () => {
@@ -719,10 +741,10 @@ describe.skipIf(!process.versions.electron)("a blocked report is a question", ()
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ source: "report", routedTo: "main", state: "open" })
     expect(calls.main.filter((row) => row.questionId === rows[0]!.id)).toHaveLength(1)
-    // A blocker about credentials is the owner's by the hard rules.
+    // A blocker that mentions credentials is flagged, but still goes to the main agent.
     const keyTask = await makeTask("Blocked on a key")
     await runTaskReportTool({ status: "blocked", summary: "I need the API key for the payment provider", nextSteps: [] }, { chatId: keyTask.taskChatId, subChatId: keyTask.taskSubChatId!, runId: undefined })
-    expect(listQuestions({ taskId: keyTask.id })[0]).toMatchObject({ routedTo: "owner", risk: "high" })
+    expect(listQuestions({ taskId: keyTask.id })[0]).toMatchObject({ routedTo: "main", risk: "high" })
   })
 })
 
@@ -761,23 +783,23 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     }
   })
 
-  it("never runs the fast lane for an owner-only question, a high-risk one, or when it is switched off", async () => {
+  it("never runs the fast lane for a high-risk question, or when it is switched off", async () => {
     const task = await makeTask("Fast lane c")
     const { host, calls } = fakeHost()
     const responder = vi.fn(async () => ({ answer: "yes", rationale: "x" }))
     const risky = new QuestionBroker({ fastLane: () => true, fastResponder: responder })
     risky.bind(host)
     const money = open(risky, task.id, "Should I buy the paid plan for the API?")
-    expect(getQuestion(money.id)).toMatchObject({ routedTo: "owner", state: "escalated" })
+    expect(getQuestion(money.id)).toMatchObject({ routedTo: "main", state: "open", risk: "high" })
     const off = new QuestionBroker({ fastResponder: responder, fastLane: () => false })
     off.bind(host)
     open(off, task.id, "Add a spinner?")
     await settle()
     expect(responder).not.toHaveBeenCalled()
-    expect(calls.main.filter((row) => row.decision)).toHaveLength(1)
+    expect(calls.main.filter((row) => row.decision)).toHaveLength(2)
   })
 
-  it("applies the agent's safe default at the deadline with a notice, instead of escalating", async () => {
+  it("applies the agent's safe default at the deadline with a notice; a plain question wakes the main agent again", async () => {
     const task = await makeTask("Default a")
     const { host, calls } = fakeHost()
     let now = 9_000_000
@@ -788,14 +810,15 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     now += 601_000
     const escalated = broker.expireDue().filter((item) => item.taskId === task.id)
     await settle()
-    expect(escalated.map((item) => item.id)).toEqual([plain.id])
+    expect(escalated).toEqual([])
+    expect(getQuestion(plain.id)).toMatchObject({ state: "open", routedTo: "main" })
     expect(getQuestion(question.id)).toMatchObject({ state: "answered", answeredBy: "main" })
     expect(getQuestion(question.id)!.rationale).toContain("[auto-default]")
     expect(calls.status.some((line) => line.includes("Keep it"))).toBe(true)
     expect(calls.main.some((row) => !row.decision && row.questionId === question.id && row.text.includes("Keep it"))).toBe(true)
   })
 
-  it("does not auto-apply a default that is itself risky: the question goes to the owner", async () => {
+  it("does not auto-apply a default that is itself risky: the main agent is woken again, the owner is not asked", async () => {
     const task = await makeTask("Default risky")
     const { host } = fakeHost()
     let now = 9_700_000
@@ -806,9 +829,9 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     now += 601_000
     const escalated = broker.expireDue().map((item) => item.id)
     await settle()
-    expect(escalated).toEqual(expect.arrayContaining([overwrite.id, command.id]))
-    expect(getQuestion(overwrite.id)).toMatchObject({ state: "escalated" })
-    expect(getQuestion(command.id)).toMatchObject({ state: "escalated" })
+    expect(escalated).toEqual([])
+    expect(getQuestion(overwrite.id)).toMatchObject({ state: "open", routedTo: "main" })
+    expect(getQuestion(command.id)).toMatchObject({ state: "open", routedTo: "main" })
   })
 
   it("does not take a busy main agent's silence for an answer: the default waits, a few times at most", async () => {
@@ -863,7 +886,7 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     expect(told.length).toBe(2)
   })
 
-  it("escalates normally when auto-apply is switched off", async () => {
+  it("wakes the main agent again when auto-apply is switched off", async () => {
     const task = await makeTask("Default b")
     const { host } = fakeHost()
     let now = 9_500_000
@@ -871,11 +894,11 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     broker.bind(host)
     const question = open(broker, task.id, "Which port?", { declared: { default: "3000" } })
     now += 601_000
-    expect(broker.expireDue().map((item) => item.id)).toContain(question.id)
-    expect(getQuestion(question.id)).toMatchObject({ state: "escalated", routedTo: "owner" })
+    expect(broker.expireDue()).toEqual([])
+    expect(getQuestion(question.id)).toMatchObject({ state: "open", routedTo: "main", mainDeadlineAt: now + 600_000 })
   })
 
-  it("reminds the owner of an owner-only question that still waits, once per interval", async () => {
+  it("reminds the owner of a question the main agent put to them, once per interval", async () => {
     const task = await makeTask("Owner reminder")
     const { host, calls } = fakeHost()
     let now = 12_000_000
@@ -884,6 +907,8 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     broker.bind(host)
     broker.onOwnerQuestion((question) => { if (question.taskId === task.id) heard.push(question.id) })
     const question = open(broker, task.id, "Should I buy the paid plan for the API?")
+    expect(heard).toEqual([])
+    broker.escalate({ questionId: question.id, question: "Should I buy the paid plan for the API?" })
     expect(heard).toEqual([question.id])
     broker.expireDue()
     expect(heard).toHaveLength(1)
@@ -910,7 +935,8 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     first.bind(host)
     const heard: string[] = []
     first.onOwnerQuestion((question) => { if (question.taskId === task.id) heard.push(question.id) })
-    open(first, task.id, "Should I buy the paid plan for the API, restart case?")
+    const asked = open(first, task.id, "Should I buy the paid plan for the API, restart case?")
+    first.escalate({ questionId: asked.id, question: "Buy the paid plan?" })
     first.expireDue()
     now += 1_800_001
     first.expireDue()
@@ -933,6 +959,7 @@ describe.skipIf(!process.versions.electron)("question fast lane, auto-applied de
     const heard: string[] = []
     broker.onOwnerQuestion((question) => { if (question.taskId === task.id) heard.push(question.id) })
     const question = open(broker, task.id, "Should I buy the paid plan for the API, legacy case?")
+    broker.escalate({ questionId: question.id, question: "Buy the paid plan?" })
     kv.remove(`question_owner_reminder:${question.id}`)
     now += 10 * 3_600_000
     broker.expireDue()
@@ -945,18 +972,18 @@ describe.skipIf(!process.versions.electron)("bounded owner wait, stored rules an
   const open = (broker: QuestionBroker, taskId: string, question: string, extra: Record<string, unknown> = {}) =>
     broker.open({ taskId, source: "ask_user", toolUseId: `tu-${++seq}`, questions: q(question), ...extra } as any)!
 
-  it("never settles a delete or money question the rules gave to the owner by its default, however long the owner is away", async () => {
+  it("never settles a delete or money question the rules flagged by its default, however long it waits", async () => {
     const task = await makeTask("Owner wait default")
     const { host } = fakeHost()
     let now = 70_000_000
     const broker = new QuestionBroker({ now: () => now, respondLive: () => true })
     broker.bind(host)
     const question = open(broker, task.id, "Delete all user uploads older than 30 days?", { declared: { default: "Yes (Recommended)" } })
-    expect(getQuestion(question.id)).toMatchObject({ routedTo: "owner", risk: "high" })
+    expect(getQuestion(question.id)).toMatchObject({ routedTo: "main", risk: "high" })
     now += 3 * 3_600_000
     broker.expireDue()
     await settle()
-    expect(getQuestion(question.id)).toMatchObject({ state: "escalated" })
+    expect(getQuestion(question.id)).toMatchObject({ state: "open", routedTo: "main" })
   })
 
   it("never applies a default to a hard-destructive question, a credential, a question without a default or one the main agent put to the owner", async () => {
@@ -973,7 +1000,8 @@ describe.skipIf(!process.versions.electron)("bounded owner wait, stored rules an
     now += 3 * 3_600_000
     broker.expireDue()
     await settle()
-    for (const item of [hard, secret, none, asked]) expect(getQuestion(item.id)).toMatchObject({ state: "escalated" })
+    for (const item of [hard, secret, none]) expect(getQuestion(item.id)).toMatchObject({ state: "open", routedTo: "main" })
+    expect(getQuestion(asked.id)).toMatchObject({ state: "escalated", routedTo: "owner" })
   })
 
   it("keeps «always ask me» absolute", async () => {
@@ -986,7 +1014,7 @@ describe.skipIf(!process.versions.electron)("bounded owner wait, stored rules an
     now += 3_600_000
     broker.expireDue()
     await settle()
-    expect(getQuestion(question.id)).toMatchObject({ state: "escalated", routedTo: "owner" })
+    expect(getQuestion(question.id)).toMatchObject({ state: "open", routedTo: "main" })
   })
 
   it("the tool timeout path settles an ordinary question as answered by default once the main deadline passed, and tells the owner", async () => {
@@ -1010,7 +1038,7 @@ describe.skipIf(!process.versions.electron)("bounded owner wait, stored rules an
     expect(getQuestion(hard.id)).toMatchObject({ state: "cancelled", answeredBy: "timeout" })
     const del = open(broker, task.id, "Delete all user uploads older than 30 days?", { declared: { default: "Yes (Recommended)" }, toolUseId: "tool-default-3" })
     expect(broker.defaultAllowed({ toolUseId: "tool-default-3" })).toBe(false)
-    expect(getQuestion(del.id)).toMatchObject({ routedTo: "owner" })
+    expect(getQuestion(del.id)).toMatchObject({ routedTo: "main", risk: "high" })
   })
 
   it("the tool timeout never settles a question the main agent put to the owner (ask_owner) by the agent's default", async () => {
@@ -1059,5 +1087,48 @@ describe.skipIf(!process.versions.electron)("bounded owner wait, stored rules an
     expect(calls.main.some((row) => row.questionId === old.id)).toBe(true)
     expect(getQuestion(hard.id)).toMatchObject({ routedTo: "owner", risk: "high" })
     void markQuestionEscalated
+  })
+})
+
+describe.skipIf(!process.versions.electron)("owner questions live in the main chat and on the board", () => {
+  const open = (broker: QuestionBroker, taskId: string, question: string, extra: Record<string, unknown> = {}) =>
+    broker.open({ taskId, source: "ask_user", toolUseId: `tu-${++seq}`, questions: q(question), ...extra } as any)!
+
+  it("an ask_owner question is visible to the owner with its options; the owner's answer reaches the task and the main agent hears it", async () => {
+    const task = await makeTask("Owner card")
+    const { host, calls } = fakeHost()
+    const broker = new QuestionBroker({ respondLive: () => true })
+    broker.bind(host)
+    const question = open(broker, task.id, "Delete the old uploads folder, card case?")
+    broker.escalate({ questionId: question.id, question: "Delete uploads/?", whyBlocking: "irreversible", options: ["Yes", "No"] })
+    const view = getTaskExecutionView(getTask(task.id)!)
+    expect(view.waitingFor).toBe("owner")
+    expect(view.ownerQuestion).toMatchObject({ id: question.id, mode: "text", whyBlocking: "irreversible", items: [{ question: "Delete uploads/?", options: [{ label: "Yes" }, { label: "No" }] }] })
+    expect(calls.status.some((line) => line.includes("Delete uploads/?"))).toBe(true)
+    expect(await broker.answer({ questionId: question.id, by: "owner", text: "No" })).toMatchObject({ ok: true })
+    expect(getTaskExecutionView(getTask(task.id)!).ownerQuestion).toBeNull()
+    expect(calls.main.some((row) => !row.decision && row.questionId === question.id && row.text.includes("owner answered"))).toBe(true)
+  })
+
+  it("a question stored under the old rules stays visible to the owner and the main agent is told once, with a turn", async () => {
+    const task = await makeTask("Legacy owner row")
+    const { host, calls } = fakeHost()
+    const broker = new QuestionBroker({ ownerReminderMs: 0 })
+    broker.bind(host)
+    const legacy = insertQuestion({
+      taskId: task.id, projectId: task.projectId, orchestratorChatId, source: "ask_user", questions: [{ question: "Pay for the mainnet rollout or stay on testnet?", options: [{ label: "testnet" }, { label: "mainnet" }] }],
+      risk: "high", riskReasons: ["money"], routedTo: "owner", mainDeadlineAt: null, now: 1_000,
+    })
+    const view = getTaskExecutionView(getTask(task.id)!)
+    expect(view.ownerQuestion).toMatchObject({ id: legacy.id, mode: "keyed", items: [{ question: "Pay for the mainnet rollout or stay on testnet?" }] })
+    broker.expireDue()
+    broker.expireDue()
+    const told = calls.main.filter((row) => row.questionId === legacy.id)
+    expect(told).toHaveLength(1)
+    expect(told[0]).toMatchObject({ decision: true })
+    expect(told[0].text).toContain("ask_owner")
+    // The main agent may not decide it, but the owner can answer from the card.
+    expect(await broker.answer({ questionId: legacy.id, by: "main", text: "testnet" })).toMatchObject({ ok: false })
+    expect(await broker.answer({ questionId: legacy.id, by: "owner", answers: { "Pay for the mainnet rollout or stay on testnet?": "testnet" } })).toMatchObject({ ok: true })
   })
 })

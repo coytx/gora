@@ -46,7 +46,8 @@ export interface BoardTask {
   waitingFor: "main" | "owner" | null
   pendingQuestions: number
 }
-export interface BoardQuestion { id: string; taskId: string; projectId: string; task: string | null; forOwner: boolean; preview: string; createdAt: number }
+/** `taskId` is null for a question the project's main agent asked the owner itself. */
+export interface BoardQuestion { id: string; taskId: string | null; projectId: string; task: string | null; forOwner: boolean; preview: string; createdAt: number }
 export interface BoardData { tasks: BoardTask[]; questions: BoardQuestion[] }
 
 /** Unfinished (queued, running, needs_input incl. waiting/parked, stalled) or finished since `sinceMs`. */
@@ -69,7 +70,7 @@ export function buildBoard(projects: readonly Project[], data: BoardData, sinceH
   const tasks = data.tasks.filter(task => names.has(task.projectId) && isBoardTask(task, sinceMs))
   const questions = data.questions.filter(question => names.has(question.projectId))
   const firstQuestion = new Map<string, BoardQuestion>()
-  for (const question of questions) if (!firstQuestion.has(question.taskId)) firstQuestion.set(question.taskId, question)
+  for (const question of questions) if (question.taskId && !firstQuestion.has(question.taskId)) firstQuestion.set(question.taskId, question)
   const sorted = [...tasks].sort((a, b) => (STATUS_ORDER[a.status] ?? 4) - (STATUS_ORDER[b.status] ?? 4) || b.updatedAt - a.updatedAt)
   const counts: Record<string, number> = {}
   for (const task of tasks) counts[task.status] = (counts[task.status] ?? 0) + 1
@@ -181,7 +182,7 @@ const defaults: HubProjectToolDependencies = {
     const views = getTaskExecutionViews(open).filter(view => !view.dismissed)
     const tasks: BoardTask[] = views.map(view => ({ id:view.id, projectId:view.projectId, title:view.title, status:view.status, provider:view.provider, model:view.model, updatedAt:view.updatedAt, finishedAt:view.finishedAt, waitingReason:view.waiting?.reason ?? view.parkedReason ?? null, waitingFor:view.waitingFor, pendingQuestions:view.pendingQuestions }))
     const titles = new Map(views.map(view => [view.id, view.title]))
-    const questions: BoardQuestion[] = listPendingQuestions({}).filter(question => ids.has(question.projectId)).map(question => ({ id:question.id, taskId:question.taskId, projectId:question.projectId, task:titles.get(question.taskId) ?? null, forOwner:question.routedTo === "owner", preview:clipLine(question.ownerQuestion?.question ?? question.questions[0]?.question ?? "", 160) ?? "", createdAt:question.createdAt }))
+    const questions: BoardQuestion[] = listPendingQuestions({}).filter(question => ids.has(question.projectId)).map(question => ({ id:question.id, taskId:question.taskId, projectId:question.projectId, task:(question.taskId ? titles.get(question.taskId) : null) ?? null, forOwner:question.routedTo === "owner", preview:clipLine(question.ownerQuestion?.question ?? question.questions[0]?.question ?? "", 160) ?? "", createdAt:question.createdAt }))
     return { tasks, questions }
   },
   async ensure(projectId, requested) {

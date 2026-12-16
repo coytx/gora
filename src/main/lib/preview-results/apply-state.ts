@@ -33,6 +33,10 @@ export interface AppliedRecord {
 export interface ApplyErrorRecord extends ApplyErrorView {
   /** The state of the chat's work the error was for: a new state is tried again. */
   fingerprint: string
+  /** When this same error (code and state of the work) first showed: retries rewrite `at`, not this. */
+  firstAt?: number
+  /** The project's main agent was woken about it (once). */
+  mainWoken?: boolean
 }
 
 function ids(value: unknown): string[] {

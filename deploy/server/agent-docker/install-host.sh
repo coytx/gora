@@ -179,6 +179,14 @@ done
 as_gora systemctl --user daemon-reload
 as_gora systemctl --user enable --now gora-agent-reaper.timer
 
+# --- 9. janitor (root Docker share) --------------------------------------------
+# The rest of the janitor runs inside gora-server (src/main/lib/janitor). The root daemon is not reachable from there, so a
+# nightly host timer prunes its build cache and dangling images (never a container, never a volume).
+install -m 0755 "$here/janitor-root.sh" /usr/local/sbin/gora-janitor-root
+install -m 0644 "$here/gora-janitor-root.service" "$here/gora-janitor-root.timer" /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now gora-janitor-root.timer
+
 log "done. Verify (see README.md):"
 echo "  runuser -u $GORA_USER -- env DOCKER_HOST=unix://$sock docker info --format '{{.SecurityOptions}}'"
 echo "Then give the gora-server process DOCKER_HOST=unix://$sock, GORA_AGENT_DOCKER_ADDR=$gateway, GORA_AGENT_DOCKER_PORTS=$PORTS"

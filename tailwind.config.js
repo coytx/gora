@@ -9,13 +9,13 @@ module.exports = {
       },
       colors: {
         // <alpha-value> enables bg-background/80 glass tints over native vibrancy
-        background: "hsl(var(--background) / <alpha-value>)",
+        background: "hsl(var(--background) / calc(<alpha-value> * var(--glass-a, 1)))",
         foreground: "hsl(var(--foreground) / <alpha-value>)",
         border: "hsl(var(--border) / <alpha-value>)",
         input: "hsl(var(--input) / <alpha-value>)",
         ring: "hsl(var(--ring) / <alpha-value>)",
         card: {
-          DEFAULT: "hsl(var(--card) / <alpha-value>)",
+          DEFAULT: "hsl(var(--card) / calc(<alpha-value> * var(--glass-a, 1)))",
           foreground: "hsl(var(--card-foreground) / <alpha-value>)",
         },
         popover: {
@@ -56,8 +56,8 @@ module.exports = {
           strong: "hsl(var(--foreground) / 0.12)",
         },
         // Window frame: bg-stage (the window), bg-panel (sidebar, content, dock), bg-raised (what lies on a panel), alpha fills
-        stage: "hsl(var(--stage) / <alpha-value>)",
-        panel: "hsl(var(--panel) / <alpha-value>)",
+        stage: "hsl(var(--stage) / calc(<alpha-value> * var(--glass-a, 1)))",
+        panel: "hsl(var(--panel) / calc(<alpha-value> * var(--glass-a, 1)))",
         raised: "hsl(var(--raised) / <alpha-value>)",
         wait: "hsl(var(--wait) / <alpha-value>)",
         fill: {
@@ -65,7 +65,7 @@ module.exports = {
           2: "hsl(var(--foreground) / 0.09)",
           3: "hsl(var(--foreground) / 0.14)",
         },
-        "tl-background": "hsl(var(--tl-background) / <alpha-value>)",
+        "tl-background": "hsl(var(--tl-background) / calc(<alpha-value> * var(--glass-a, 1)))",
         "input-background": "hsl(var(--input-background) / <alpha-value>)",
         "plan-mode": {
           DEFAULT: "hsl(var(--plan-mode) / <alpha-value>)",

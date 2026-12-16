@@ -5,6 +5,7 @@
  * Persistence is the adapter's (through the pipeline); this stage only
  * reports how the stream ended and what it accumulated.
  */
+import { readContextReport } from "../../claude/context-report"
 import { getRuntime } from "../../../runtime"
 import { logRawClaudeMessage, type createTransformer, type UIMessageChunk } from "../../claude"
 import { persistClaudeToolError } from "../../claude/tool-errors"
@@ -409,6 +410,11 @@ async function streamClaudeQuery(ctx: ClaudeStreamInput): Promise<ClaudeStreamRe
           }
           if (msgAny.type === "result") {
             completedSuccessfully = msgAny.subtype === "success"
+            // The session panel's context breakdown: asked while the CLI is still up (an SDK without the call answers null)
+            if (!replayingPreamble) {
+              const contextReport = await readContextReport(stream)
+              if (contextReport) msgAny.contextReport = contextReport
+            }
             // The real result ends the prompt: the SDK closes stdin then, as it does for a plain prompt.
             // With a background job still live the prompt stays open until the tail ends: stdin is what the
             // hook callbacks and tool permissions of the job (a Workflow's agents) are answered over, and a

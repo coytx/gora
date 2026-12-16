@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly root Docker prune (Gora janitor)
+
+[Timer]
+OnCalendar=*-*-* 03:40:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

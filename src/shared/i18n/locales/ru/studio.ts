@@ -1,4 +1,4 @@
-/** Russian (source) strings of «studio» (Space → Студия). Keys are semantic, grouped by screen or component. */
+/** Russian (source) strings of «studio» (Me → Студия). Keys are semantic, grouped by screen or component. */
 export const studio = {
   title: "Студия",
   loadFailed: "Не удалось открыть Студию",

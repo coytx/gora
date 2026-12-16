@@ -16,7 +16,7 @@ Fuente: en.json, con ru.json para el sentido y el tono.
 | approve / одобрить | Aprobar | permiso de una petición de agente = Permitir; rechazar = Rechazar |
 | Allow / Разрешить | Permitir | |
 | Space / Space | Space | nombre del producto, género masculino (el Space, mis Spaces) |
-| Code / Code | Code | nombre del modo de la barra lateral |
+| Work (ex-Code) | Work | nombre del modo de la barra lateral |
 | helper / помощник | ayudante | subagent = subagente |
 | limit / лимит | límite | |
 | run / запуск | ejecución (n.), ejecutar (v.) | "run" como sustantivo = ejecución |

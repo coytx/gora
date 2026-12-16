@@ -1457,7 +1457,7 @@ export function AgentsSubChatsSidebar({
                                           >
                                             {/* Priority: loader > amber dot (pending plan) > blue dot (unseen) */}
                                             {isSubChatLoading ? (
-                                              <LoadingDot isLoading={true} className="w-3 h-3 text-muted-foreground" />
+                                              <LoadingDot snake isLoading={true} className="w-3 h-3 text-muted-foreground" />
                                             ) : hasPendingPlan ? (
                                               <div className="w-2 h-2 rounded-full bg-amber-500" />
                                             ) : (
@@ -1757,7 +1757,7 @@ export function AgentsSubChatsSidebar({
                                           >
                                             {/* Priority: loader > amber dot (pending plan) > blue dot (unseen) */}
                                             {isSubChatLoading ? (
-                                              <LoadingDot isLoading={true} className="w-3 h-3 text-muted-foreground" />
+                                              <LoadingDot snake isLoading={true} className="w-3 h-3 text-muted-foreground" />
                                             ) : hasPendingPlan ? (
                                               <div className="w-2 h-2 rounded-full bg-amber-500" />
                                             ) : (

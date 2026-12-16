@@ -5,6 +5,7 @@ import { useT } from "../../../lib/i18n"
 import { useAtom } from "jotai"
 import { memo, useCallback, useState } from "react"
 import { X } from "../../../icons/gora"
+import { SnakeAnim } from "../../../components/ui/snake"
 import { cn } from "../../../lib/utils"
 import { runNoticesAtom } from "../atoms/run-notices"
 import { classifyProviderError, type ProviderErrorInfo } from "../../../../shared/provider-error"
@@ -81,6 +82,7 @@ export const RunStatusNotice = memo(function RunStatusNotice({ subChatId }: { su
                 : "border-hairline bg-muted/40 text-muted-foreground",
           )}
         >
+          <SnakeAnim kind="error" size={16} className="mt-0.5" />
           <div className="min-w-0 flex-1 space-y-1">
             <div className="font-medium text-foreground">{title}</div>
             <div className="text-muted-foreground">{explanation}</div>

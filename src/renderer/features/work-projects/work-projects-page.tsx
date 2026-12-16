@@ -7,9 +7,10 @@
 import { motion, useReducedMotion } from "motion/react"
 import { useAtomValue } from "jotai"
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
-import { Archive, ChevronRight, Lock, Pin, Plus, ProjectsIcon, Search } from "../../icons/gora"
+import { Archive, ChevronRight, ListChecks, Lock, LockOpen, Pin, Plus, ProjectsIcon, RotateCcw, Search, Trash2 } from "../../icons/gora"
 import { openNewProjectDialog } from "../../components/new-project-dialog"
 import { Button } from "../../components/ui/button"
+import { Checkbox } from "../../components/ui/checkbox"
 import { Input } from "../../components/ui/input"
 import { ProjectIcon } from "../../components/ui/project-icon"
 import { TrashIcon } from "../../components/ui/icons"
@@ -22,6 +23,8 @@ import { ListRowsSkeleton } from "../agents/ui/chat-messages-skeleton"
 import { deleteNewChatDraft, useNewChatDrafts } from "../agents/lib/drafts"
 import { EntityActionsButton, EntityContextMenu } from "../dashboard/entity-actions"
 import { isPrivateProject } from "../project-orchestrator/project-visibility"
+import { OwnerQuestionCard, useOwnerQuestions, type OwnerQuestionRow } from "../project-orchestrator/owner-question-card"
+import { usePrivateGate } from "./private-lock"
 import { UnfoldSidebarButton } from "../sidebar/unfold-sidebar-button"
 import { StateLabel } from "./state-label"
 import { useProjectActions } from "./use-project-actions"
@@ -57,6 +60,18 @@ export function WorkProjectsPage() {
   // The «Архив N» chip: only the archived projects, in a plain list
   const [archiveOnly, setArchiveOnly] = useState(false)
   const [privateOpen, setPrivateOpen] = useState(false)
+  // Select mode: checkboxes on the rows and a bar with «Архивировать» / «Удалить навсегда…» for the checked ones
+  const [selecting, setSelecting] = useState(false)
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
+  // The private section is behind the code: nothing of it is listed (or asked about) until the code was entered
+  const gate = usePrivateGate()
+  const privateAccess = gate.lock.access
+  const utils = trpc.useUtils()
+  const lockNow = trpc.projects.privateLockLock.useMutation({ onSuccess: () => { setPrivateOpen(false); void utils.invalidate() } })
+  // The owner's open questions, next to their project's row; the ones of private projects only while they are open
+  const ownerQuestions = useOwnerQuestions()
+  const hiddenQuestions = trpc.projects.privateHiddenQuestionCount.useQuery(undefined, { enabled: gate.lock.locked, staleTime: 15_000, retry: false })
+  const [openQuestions, setOpenQuestions] = useState<ReadonlySet<string>>(new Set())
   const listRef = useRef<HTMLDivElement>(null)
   const searching = query.trim().length > 0
 
@@ -67,9 +82,22 @@ export function WorkProjectsPage() {
     return {
       active: searching ? normal : normal.filter((wp) => !actions.archivedProjectIds.has(wp.project.id)),
       archived: searching ? [] : normal.filter((wp) => actions.archivedProjectIds.has(wp.project.id)),
-      private: visible.filter((wp) => isPrivateProject(wp.project)),
+      private: privateAccess ? visible.filter((wp) => isPrivateProject(wp.project)) : [],
     }
-  }, [visible, searching, actions.archivedProjectIds])
+  }, [visible, searching, actions.archivedProjectIds, privateAccess])
+  const privateIds = useMemo(() => new Set(data.projects.filter((wp) => isPrivateProject(wp.project)).map((wp) => wp.project.id)), [data.projects])
+  const questionsByProject = useMemo(() => {
+    const map = new Map<string, OwnerQuestionRow[]>()
+    for (const row of ownerQuestions.data ?? []) {
+      if (!privateAccess && privateIds.has(row.projectId)) continue
+      map.set(row.projectId, [...(map.get(row.projectId) ?? []), row as OwnerQuestionRow])
+    }
+    return map
+  }, [ownerQuestions.data, privateAccess, privateIds])
+  // «Есть вопрос в приватном проекте»: only that there is one. A locked runtime counts them itself; before a code exists the page does.
+  const hiddenQuestionCount = privateAccess ? 0 : gate.lock.locked ? hiddenQuestions.data?.count ?? 0 : (ownerQuestions.data ?? []).filter((row) => privateIds.has(row.projectId)).length
+  // The section shows (locked) while there is something behind it
+  const privateBehindCode = !privateAccess && (gate.lock.hasPrivate || privateIds.size > 0)
   // Archived normal projects, searching or not (the chip and its count do not depend on the search)
   const archivedAll = useMemo(() => visible.filter((wp) => !isPrivateProject(wp.project) && actions.archivedProjectIds.has(wp.project.id)), [visible, actions.archivedProjectIds])
   const onlyArchived = archiveOnly && archivedAll.length > 0
@@ -83,6 +111,16 @@ export function WorkProjectsPage() {
   const showArchived = (archiveOpen || onlyArchived) && archivedRows.length > 0
   const showPrivate = (privateOpen || searching) && privateRows.length > 0
   const shown = useMemo(() => [...rows, ...(showArchived ? archivedRows : []), ...(showPrivate ? privateRows : [])], [rows, archivedRows, privateRows, showArchived, showPrivate])
+
+  // Only projects that exist and are listed can stay checked (a filter or an archive can drop one from the list)
+  const checkedList = useMemo(() => shown.filter((wp) => checked.has(wp.project.id)), [shown, checked])
+  const checkedHasActive = checkedList.some((wp) => !actions.archivedProjectIds.has(wp.project.id))
+  const toggleChecked = (projectId: string) => setChecked((previous) => {
+    const next = new Set(previous)
+    if (next.has(projectId)) next.delete(projectId); else next.add(projectId)
+    return next
+  })
+  const endSelecting = () => { setSelecting(false); setChecked(new Set()) }
 
   const picked = shown.find((wp) => wp.project.id === pickedId)
     ?? shown.find((wp) => wp.project.id === lastProject?.id)
@@ -113,6 +151,18 @@ export function WorkProjectsPage() {
       <UnfoldSidebarButton />
       <h1 className="truncate text-lead font-medium text-foreground">{t("macDock.workProjects.title")}</h1>
       <span className="min-w-0 flex-1" />
+      {data.projects.length > 0 && (
+        <Button
+          variant="ghost"
+          data-wp-select-toggle=""
+          title={t("macDock.workProjects.selectMode.toggle")}
+          aria-label={t("macDock.workProjects.selectMode.toggle")}
+          className={cn("h-7 gap-1.5 rounded-full px-3 text-caption font-normal hover:bg-foreground/5 hover:text-foreground", selecting ? "bg-foreground/[.09] text-foreground" : "text-muted-foreground")}
+          onClick={() => (selecting ? endSelecting() : setSelecting(true))}
+        >
+          <ListChecks className="h-4 w-4" />{selecting ? t("macDock.workProjects.selectMode.done") : null}
+        </Button>
+      )}
       {archivedChatCount > 0 && (
         <ArchivePopover trigger={<Button variant="ghost" className="h-7 gap-1.5 rounded-full px-3 text-caption font-normal text-muted-foreground hover:bg-foreground/5 hover:text-foreground"><Archive className="h-4 w-4" />{t("macDock.workProjects.archive")}</Button>} />
       )}
@@ -138,21 +188,41 @@ export function WorkProjectsPage() {
   }
 
   const markTransition = reducedMotion ? { duration: 0 } : { type: "spring" as const, stiffness: 380, damping: 28 }
+  const toggleQuestions = (projectId: string) => setOpenQuestions((previous) => {
+    const next = new Set(previous)
+    if (next.has(projectId)) next.delete(projectId); else next.add(projectId)
+    return next
+  })
   const projectRow = (wp: WpProject) => {
     const { project } = wp
     const on = project.id === picked?.project.id
     const ago = formatAgo(wp.lastActivity, t)
+    const asked = questionsByProject.get(project.id) ?? []
+    const isChecked = checked.has(project.id)
+    const askedOpen = asked.length > 0 && openQuestions.has(project.id)
     return (
-      <EntityContextMenu key={project.id} actions={actions.projectActions(wp)}>
+      <div key={project.id} className="flex flex-col">
+      <EntityContextMenu actions={actions.projectActions(wp)}>
         <div className="group relative flex h-[30px] items-center">
-          {on && <motion.span layoutId="work-projects-mark" aria-hidden transition={markTransition} className="absolute -left-2.5 top-[9px] h-3 w-0.5 rounded-[1px] bg-foreground" />}
+          {selecting && (
+            <Checkbox
+              tone="quiet"
+              checked={isChecked}
+              onCheckedChange={() => toggleChecked(project.id)}
+              aria-label={t("macDock.workProjects.selectMode.selectProject", { name: project.name })}
+              data-wp-check={project.id}
+              className="mr-2 shrink-0"
+            />
+          )}
+          {on && !selecting && <motion.span layoutId="work-projects-mark" aria-hidden transition={markTransition} className="absolute -left-2.5 top-[9px] h-3 w-0.5 rounded-[1px] bg-foreground" />}
           <button
             type="button"
             data-wp-project={project.id}
-            aria-current={on ? "true" : undefined}
+            aria-current={on && !selecting ? "true" : undefined}
+            aria-pressed={selecting ? isChecked : undefined}
             title={project.path}
-            onClick={() => setPickedId(project.id)}
-            onDoubleClick={() => void actions.openProject(project.id)}
+            onClick={() => (selecting ? toggleChecked(project.id) : setPickedId(project.id))}
+            onDoubleClick={() => { if (!selecting) void actions.openProject(project.id) }}
             className={cn("flex h-full min-w-0 flex-1 items-center gap-2.5 text-left text-caption transition-colors duration-150", on ? "text-foreground" : "text-ink-secondary hover:text-foreground")}
           >
             <ProjectIcon project={project} className="h-4 w-4" />
@@ -162,9 +232,26 @@ export function WorkProjectsPage() {
             <StateLabel state={wp.state} />
             <span className="ml-auto shrink-0 whitespace-nowrap text-meta tabular-nums text-muted-foreground group-hover:hidden group-focus-within:hidden">{ago}</span>
           </button>
+          {asked.length > 0 && (
+            <button
+              type="button"
+              data-wp-questions={project.id}
+              aria-expanded={askedOpen}
+              aria-label={t("macDock.workProjects.questions", { count: asked.length })}
+              title={t("macDock.workProjects.questions", { count: asked.length })}
+              onClick={() => toggleQuestions(project.id)}
+              className={cn("ml-1.5 inline-flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full px-1 text-meta tabular-nums transition-colors duration-150", askedOpen ? "bg-foreground text-background" : "bg-foreground/[.09] text-foreground hover:bg-foreground/[.14]")}
+            >{asked.length}</button>
+          )}
           <EntityActionsButton actions={actions.projectActions(wp)} label={t("macDock.projects.projectActions", { name: project.name })} className="hidden size-5 group-hover:inline-flex group-focus-within:inline-flex data-[state=open]:inline-flex" />
         </div>
       </EntityContextMenu>
+      {askedOpen && (
+        <div className="mb-1.5 ml-[26px] mt-1 flex flex-col gap-1.5" data-wp-question-list={project.id}>
+          {asked.map((row) => <OwnerQuestionCard key={row.id} row={row} onOpenMain={() => void actions.openProject(project.id)} />)}
+        </div>
+      )}
+      </div>
     )
   }
 
@@ -175,6 +262,7 @@ export function WorkProjectsPage() {
   )
 
   const projectDrafts = picked ? drafts.filter((draft) => draft.project?.id === picked.project.id) : []
+  const pickedQuestions = picked ? questionsByProject.get(picked.project.id) ?? [] : []
   const chatGroups = picked ? groupChats(picked.chats, actions.pinnedChatIds) : null
   const chatRow = (chat: WpChat, wp: WpProject) => {
     const name = chat.name || t("macDock.chatRow.newChat")
@@ -232,14 +320,61 @@ export function WorkProjectsPage() {
             )}
           </div>
           <div ref={listRef} onKeyDown={onListKeyDown} className="relative min-h-0 flex-1 overflow-y-auto pl-2.5 scrollbar-thin scrollbar-thumb-muted-foreground/20 scrollbar-track-transparent" role="list" aria-label={t("macDock.workProjects.listLabel")}>
-            {rows.length === 0 && archivedRows.length === 0 && privateRows.length === 0
+            {rows.length === 0 && archivedRows.length === 0 && privateRows.length === 0 && !privateBehindCode
               ? <p className="py-1.5 text-caption text-muted-foreground">{t("macDock.workProjects.noMatches")}</p>
               : rows.length > 0 && <div className="flex flex-col gap-0.5">{rows.map(projectRow)}</div>}
             {archivedRows.length > 0 && !onlyArchived && fold(archiveOpen, t("macDock.projects.archiveToggle"), archivedRows.length, () => setArchiveOpen((value) => !value), <Archive className="h-3.5 w-3.5" />)}
             {showArchived && <div className={cn("flex flex-col gap-0.5", onlyArchived && "mt-0")}>{archivedRows.map(projectRow)}</div>}
-            {privateRows.length > 0 && fold(privateOpen || searching, t("macDock.projects.private.sectionLabel"), privateRows.length, () => setPrivateOpen((value) => !value), <Lock className="h-3.5 w-3.5" />)}
+            {privateRows.length > 0 && (
+              <div className="flex items-center">
+                <div className="min-w-0 flex-1">{fold(privateOpen || searching, t("macDock.projects.private.sectionLabel"), privateRows.length, () => setPrivateOpen((value) => !value), <LockOpen className="h-3.5 w-3.5" />)}</div>
+                <button type="button" data-wp-lock-now="" aria-label={t("macDock.privateLock.lockNow")} title={t("macDock.privateLock.lockNow")} disabled={lockNow.isPending} onClick={() => lockNow.mutate()}
+                  className="ml-2 mt-3 inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-foreground/5 hover:text-foreground">
+                  <Lock className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             {showPrivate && <div className="flex flex-col gap-0.5">{privateRows.map(projectRow)}</div>}
+            {privateBehindCode && (
+              <div className="mt-3" data-wp-private-locked="">
+                <button type="button" onClick={() => gate.request(() => setPrivateOpen(true))} className="flex h-7 w-full items-center gap-2 text-left text-meta text-muted-foreground transition-colors duration-150 hover:text-foreground">
+                  <Lock className="h-3.5 w-3.5" /><span>{t("macDock.projects.private.sectionLabel")}</span>
+                  <span className="ml-auto">{t(gate.lock.configured ? "macDock.privateLock.enterCode" : "macDock.privateLock.createCode")}</span>
+                </button>
+                {hiddenQuestionCount > 0 && <p className="pl-[22px] text-meta text-muted-foreground">{t("macDock.privateLock.hiddenQuestion", { count: hiddenQuestionCount })}</p>}
+              </div>
+            )}
           </div>
+          {selecting && (
+            <div className="mt-2 flex flex-none flex-wrap items-center gap-x-1.5 gap-y-1 rounded-lg bg-foreground/5 px-2 py-1.5" role="toolbar" aria-label={t("macDock.workProjects.selectMode.toggle")} data-wp-select-bar="">
+              <span className="min-w-[96px] flex-1 truncate pl-1 text-caption tabular-nums text-foreground" aria-live="polite">{t("macDock.workProjects.selectMode.count", { count: checkedList.length })}</span>
+              <Button variant="ghost" className="h-7 rounded-full px-2.5 text-caption font-normal text-muted-foreground hover:bg-foreground/5 hover:text-foreground" disabled={shown.length === 0} onClick={() => setChecked(checkedList.length === shown.length ? new Set() : new Set(shown.map((wp) => wp.project.id)))}>
+                {t("macDock.workProjects.selectMode.selectAll")}
+              </Button>
+              <Button
+                variant="secondary"
+                data-wp-bulk="archive"
+                className={cn(pillSecondary, "gap-1.5")}
+                disabled={checkedList.length === 0}
+                onClick={() => {
+                  const ids = checkedList.map((wp) => wp.project.id)
+                  if (checkedHasActive) actions.archiveProjects(ids); else actions.restoreProjects(ids)
+                  endSelecting()
+                }}
+              >
+                {checkedHasActive ? <Archive className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                {checkedHasActive ? t("macDock.workProjects.selectMode.archive") : t("macDock.workProjects.selectMode.restore")}
+              </Button>
+              <Button
+                data-wp-bulk="purge"
+                className="h-7 gap-1.5 rounded-full bg-destructive px-3 text-caption font-medium text-destructive-foreground shadow-none hover:bg-destructive/90"
+                disabled={checkedList.length === 0}
+                onClick={() => actions.purgeProjects(checkedList.map((wp) => ({ id: wp.project.id, name: wp.project.name, path: wp.project.path })), endSelecting)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />{t("macDock.workProjects.selectMode.purge")}
+              </Button>
+            </div>
+          )}
         </div>
 
         <div className="gora-wp-detail flex min-h-0 min-w-0 max-w-[560px] flex-1 flex-col" aria-live="polite">
@@ -252,6 +387,11 @@ export function WorkProjectsPage() {
                 <Button className={pillPrimary} onClick={() => newChatIn(picked.project)}>{t("macDock.workProjects.newChat")}</Button>
               </div>
               <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin scrollbar-thumb-muted-foreground/20 scrollbar-track-transparent">
+                {pickedQuestions.length > 0 && (
+                  <div className="mb-3 flex flex-col gap-1.5" data-wp-detail-questions={picked.project.id}>
+                    {pickedQuestions.map((row) => <OwnerQuestionCard key={row.id} row={row} onOpenMain={() => void actions.openProject(picked.project.id)} />)}
+                  </div>
+                )}
                 {listedChats(picked.chats).length === 0 && projectDrafts.length === 0 && <p className="py-1.5 text-caption text-muted-foreground">{t("macDock.workProjects.noChats")}</p>}
                 {GROUPS.map(({ state, key }) => {
                   const chats = chatGroups[state]
@@ -281,6 +421,7 @@ export function WorkProjectsPage() {
         </div>
       </div>
       {actions.dialogs}
+      {gate.dialog}
     </section>
   )
 }

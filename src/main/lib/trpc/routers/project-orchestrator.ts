@@ -21,7 +21,7 @@ import { publicProcedure, router } from "../index"
 import { assertChatVisible, canSeeChat, canSeeProject, filterByProject, internalServiceProjectIds, projectIdOfChat, viewerOf } from "../../project-visibility"
 import { getRuntime } from "../../../runtime"
 import { RUN_STATUS_CHANGED_CHANNEL, type RunStatusChangedPayload } from "../../../../shared/run-status-events"
-import { getTask, toTaskView } from "../../project-orchestrator/repository"
+import { getOrchestratorSubChat, getTask, toTaskView } from "../../project-orchestrator/repository"
 import { isProjectTaskProvider } from "../../project-orchestrator/types"
 import { ownerEngineWarnings } from "../../project-orchestrator/engine-gate"
 import { findTaskForRun, getTaskExecutionView, getTaskExecutionViews } from "../../project-orchestrator/execution-view"
@@ -39,7 +39,8 @@ import {
 } from "../../project-orchestrator/concurrency"
 import { selectTaskSummaries, toMobileTask, toOverviewTask, toSlimOverviewTask } from "../../project-orchestrator/task-summary"
 import { questionBroker } from "../../project-orchestrator/question-broker"
-import { getQuestion, listQuestions, UNANSWERED_STATES, type TaskQuestion } from "../../project-orchestrator/question-store"
+import { buildOwnerQuestionBrief } from "../../../../shared/owner-question"
+import { getQuestion, listOwnerWaitingQuestions, listQuestions, UNANSWERED_STATES, type TaskQuestion } from "../../project-orchestrator/question-store"
 import {
   clearQuestionRouting, getOwnQuestionPolicy, type QuestionRouting, getQuestionDeadlineMinutes, getQuestionRouting, isQuestionRouting,
   MAX_QUESTION_DEADLINE_MINUTES, MIN_QUESTION_DEADLINE_MINUTES, setQuestionDeadlineMinutes, setQuestionRouting,
@@ -148,7 +149,41 @@ export const projectOrchestratorRouter = router({
         orchestratorChatId: chatId, ...(input.taskId ? { taskId: input.taskId } : {}),
         ...(input.history ? {} : { states: UNANSWERED_STATES }), limit: input.history ? 50 : 200,
       })
-      return rows.map((question: TaskQuestion) => ({ ...question, taskTitle: getTask(question.taskId)?.title ?? null }))
+      return rows.map((question: TaskQuestion) => ({ ...question, taskTitle: question.taskId ? getTask(question.taskId)?.title ?? null : null }))
+    }),
+
+  /**
+   * The questions that wait for the owner, answerable from a card: in a project's main chat (give `chatId`) and on the task
+   * board (no `chatId`: every project the viewer can see). Task agents never appear here by themselves: only the main agent's
+   * ask_owner (and a question stored under the old rules) puts a question to the owner.
+   */
+  ownerQuestions: publicProcedure
+    .input(z.object({ chatId: z.string().optional() }).optional())
+    .query(({ input, ctx }) => {
+      const viewer = viewerOf(ctx)
+      if (input?.chatId) assertChatVisible(viewer, input.chatId)
+      const db = getDatabase()
+      const names = new Map(db.select({ id: projects.id, name: projects.name }).from(projects).all().map((project) => [project.id, project.name]))
+      return listOwnerWaitingQuestions()
+        .filter((question) => (input?.chatId ? question.orchestratorChatId === input.chatId : canSeeChat(viewer, question.orchestratorChatId, db)))
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .flatMap((question) => {
+          // A question of the main agent itself has no task: it shows under the project's main chat and engine.
+          const task = question.taskId ? getTask(question.taskId) : null
+          const main = question.taskId === null ? getOrchestratorSubChat(question.orchestratorChatId) : null
+          const brief = buildOwnerQuestionBrief({
+            id: question.id, questionsJson: JSON.stringify(question.questions), ownerQuestionJson: question.ownerQuestion ? JSON.stringify(question.ownerQuestion) : null,
+            source: question.source, createdAt: question.createdAt, defaultAnswer: question.defaultAnswer,
+          })
+          if ((!task && !main) || !brief) return []
+          return [{
+            ...brief,
+            taskId: task?.id ?? "", taskTitle: task?.title ?? "", provider: task?.provider ?? main?.provider ?? "claude-code", model: task?.model ?? main?.model ?? null,
+            projectId: question.projectId, projectName: names.get(question.projectId) ?? null,
+            orchestratorChatId: question.orchestratorChatId, taskChatId: task?.taskChatId ?? question.orchestratorChatId,
+            askedAt: question.escalatedAt ?? question.createdAt,
+          }]
+        })
     }),
 
   /**
@@ -448,9 +483,10 @@ export const projectOrchestratorRouter = router({
 
   onEvent: publicProcedure.subscription(({ ctx }) =>
     observable<ProjectOrchestratorEvent>((emit) => {
-      const viewer = viewerOf(ctx)
+      // Read per event: an owner device that unlocks (or locks) the private projects changes what it may see mid-stream
       // Events of a private project are for the owner only: the project id (or its chat) decides.
       const visible = (event: ProjectOrchestratorEvent): boolean => {
+        const viewer = viewerOf(ctx)
         if (viewer.owner) return true
         try {
           const e = event as { projectId?: string; chatId?: string; orchestratorChatId?: string }
@@ -469,9 +505,9 @@ export const projectOrchestratorRouter = router({
         const payload = event.payload as RunStatusChangedPayload
         if (!payload || typeof payload.runId !== "string") return
         // Any run (a subagent, a chat turn) moves the «Фоновые» lists of its chat.
-        if (typeof payload.chatId === "string" && (viewer.owner || canSeeChat(viewer, payload.chatId))) emit.next({ type: "runs-changed", chatId: payload.chatId })
+        if (typeof payload.chatId === "string" && canSeeChat(viewerOf(ctx), payload.chatId)) emit.next({ type: "runs-changed", chatId: payload.chatId })
         const task = findTaskForRun(payload.runId)
-        if (task && (viewer.owner || canSeeProject(viewer, task.projectId))) emit.next({ type: "tasks-changed", taskId: task.id,
+        if (task && canSeeProject(viewerOf(ctx), task.projectId)) emit.next({ type: "tasks-changed", taskId: task.id,
           projectId: task.projectId, orchestratorChatId: task.orchestratorChatId })
       })
       return () => {

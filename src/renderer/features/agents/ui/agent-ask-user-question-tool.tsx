@@ -3,6 +3,7 @@
 import { memo } from "react"
 import { useT } from "../../../lib/i18n"
 import { useAtomValue } from "jotai"
+import { SnakeAnim } from "../../../components/ui/snake"
 import { TextShimmer } from "../../../components/ui/text-shimmer"
 import { QuestionIcon } from "../../../components/ui/icons"
 import {
@@ -49,7 +50,7 @@ export const AgentAskUserQuestionTool = memo(function AgentAskUserQuestionTool({
   chatId,
 }: AgentAskUserQuestionToolProps) {
   const t = useT()
-  const holder = useQuestionHolder(chatId, toolCallId, state === "call")
+  const holder = useQuestionHolder(chatId, toolCallId, state === "call" || Boolean(isError))
   const holderText = holder ? t(holder === "main" ? "chatTools.askTool.withMain" : "chatTools.askTool.withOwner") : null
   const questions = input?.questions ?? []
   const questionCount = questions.length
@@ -89,6 +90,7 @@ export const AgentAskUserQuestionTool = memo(function AgentAskUserQuestionTool({
   if (state === "call" && (questionCount === 0 || (isStreaming && !isDialogShown))) {
     return (
       <div className="flex items-center gap-2 py-1 px-2 text-meta text-muted-foreground">
+        <SnakeAnim kind="question" size={16} />
         <TextShimmer className="text-meta" duration={1.5}>
           {t("chatTools.askTool.asking")}
         </TextShimmer>
@@ -104,6 +106,16 @@ export const AgentAskUserQuestionTool = memo(function AgentAskUserQuestionTool({
         <span>{firstQuestion || t("chatTools.askTool.question")}</span>
         <span className="text-muted-foreground">•</span>
         <span>{isTimedOut ? t("chatTools.askTool.timedOut") : t("chatTools.askTool.skipped")}</span>
+      </div>
+    )
+  }
+
+  // A task agent's question was taken over by the broker: the engine's rejected-tool boilerplate is not the question, the main chat holds it.
+  if (state === "result" && isError && holder) {
+    return (
+      <div className="flex items-center gap-2 py-1 px-2 text-meta text-muted-foreground">
+        <QuestionIcon className="h-3.5 w-3.5 shrink-0" />
+        <span>{t("chatTools.askTool.passedToMain")}</span>
       </div>
     )
   }

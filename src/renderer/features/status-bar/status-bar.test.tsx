@@ -13,10 +13,12 @@ const HOUR = 3_600_000
 const state = vi.hoisted(() => ({
   limits: null as unknown,
   system: null as unknown,
+  egress: null as unknown,
+  toggle: vi.fn(),
   target: { kind: "server", status: "connected", sshHost: "gora.example" } as Record<string, unknown> | null,
   refresh: vi.fn(),
   query: vi.fn(),
-  actions: { openConnectionSettings: vi.fn(), openMcpSettings: vi.fn(), openServersSettings: vi.fn(), openTaskBoard: vi.fn(), openTerminals: vi.fn(), openChat: vi.fn(), openMacAccessSettings: vi.fn() },
+  actions: { openConnectionSettings: vi.fn(), openMcpSettings: vi.fn(), openServersSettings: vi.fn(), openTaskBoard: vi.fn(), openTerminals: vi.fn(), openChat: vi.fn(), openMacAccessSettings: vi.fn(), openProxySettings: vi.fn() },
   openLimits: vi.fn(),
 }))
 
@@ -26,7 +28,8 @@ vi.mock("../../lib/i18n", () => ({
 }))
 vi.mock("../../lib/trpc", () => ({
   trpc: {
-    useUtils: () => ({ limits: { overview: { setData: vi.fn() } } }),
+    useUtils: () => ({ limits: { overview: { setData: vi.fn() } }, egressProxy: { status: { setData: vi.fn() } } }),
+    egressProxy: { status: { useQuery: () => ({ data: state.egress }) }, setEnabled: { useMutation: () => ({ mutate: state.toggle, isPending: false }) } },
     limits: { refresh: { useMutation: () => ({ mutate: state.refresh, isPending: false }) } },
     localModels: { installing: { useQuery: () => ({ data: [] }) } },
     system: { status: { useQuery: (input: unknown, options: unknown) => { state.query(input, options); return { data: state.system } } } },
@@ -78,6 +81,8 @@ beforeEach(() => {
   state.query.mockClear()
   Object.values(state.actions).forEach((fn) => fn.mockClear())
   state.refresh.mockClear()
+  state.toggle.mockClear()
+  state.egress = null
   state.openLimits.mockClear()
   appStore.set(statusBarEnabledAtom, true)
   appStore.set(isFullscreenAtom, false)
@@ -176,6 +181,31 @@ describe("StatusBar", () => {
     expect(item("terminals")).toBeNull()
     expect(item("mcp")).toBeNull()
     expect(item("servers")).toBeNull()
+  })
+})
+
+describe("«Прокси / VDS» quick switch", () => {
+  const egress = (over: Record<string, unknown> = {}) => ({ enabled: false, active: false, url: "socks5h://10.8.0.1:1080", lastIp: null, lastError: null, runsBeforeSwitch: [], ...over })
+
+  it("is not drawn until a proxy address is saved", async () => {
+    await mount()
+    expect(item("egress")).toBeNull()
+  })
+
+  it("flips «Весь исходящий трафик через VDS» on a click and shows the state", async () => {
+    state.egress = egress()
+    await mount()
+    expect(item("egress")!.hasAttribute("data-on")).toBe(false)
+    await click(item("egress"))
+    expect(state.toggle).toHaveBeenCalledWith({ enabled: true })
+  })
+
+  it("shows the route as on and turns it off on a click", async () => {
+    state.egress = egress({ enabled: true, active: true, runsBeforeSwitch: [{ id: "r1", provider: "claude", startedAt: 1 }] })
+    await mount()
+    expect(item("egress")!.hasAttribute("data-on")).toBe(true)
+    await click(item("egress"))
+    expect(state.toggle).toHaveBeenLastCalledWith({ enabled: false })
   })
 })
 

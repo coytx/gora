@@ -25,8 +25,8 @@ export function Logo({ fill = "currentColor", className, style, scale = 1 }: Log
       className={cn("inline-block w-full h-full", className)}
       style={{
         backgroundColor: fill,
-        WebkitMaskImage: `url(${logoUrl})`,
-        maskImage: `url(${logoUrl})`,
+        WebkitMaskImage: `url("${logoUrl}")`,
+        maskImage: `url("${logoUrl}")`,
         WebkitMaskRepeat: "no-repeat",
         maskRepeat: "no-repeat",
         WebkitMaskPosition: "center",

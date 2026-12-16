@@ -77,10 +77,10 @@ describe("pure helpers", () => {
   it("dockTabItems names the tabs, shows counts above zero, dots and the ⌘⌥ digits", () => {
     const items = dockTabItems(["details", "changes", "tasks"], { counts: { changes: 7, tasks: 0 }, dots: { tasks: true } })
     // The label is short («Задачи»); the full name is the title (tooltip, «+», the overflow menu)
-    expect(items.map((t) => t.label)).toEqual(["Сведения", "Изменения", "Задачи"])
+    expect(items.map((t) => t.label)).toEqual(["Сессия", "Изменения", "Задачи"])
     expect(items.map((t) => t.title)).toEqual([undefined, undefined, "Фоновые задачи"])
     expect(items.map((t) => t.description)).toEqual([
-      "Ветка, MCP и сведения о чате",
+      "Среда, контекст и коннекторы чата",
       "Что изменилось в рабочей копии",
       "Фоновая работа агентов и процессов",
     ])
@@ -291,8 +291,8 @@ describe("ChatDocks", () => {
       }),
     )
     await act(async () => {
+      // the terminal group is already on screen (the dock starts open): only «Файлы» is brought forward
       out.dock!.dock.openPanel("files")
-      out.dock!.dock.togglePanel("terminal")
     })
     await act(async () => void (await new Promise((r) => setTimeout(r, 30))))
     const column = q("[data-dock-chat-column]")!
@@ -329,7 +329,7 @@ describe("ChatDocks", () => {
     expect(q("[data-right-dock]")!.getAttribute("data-open")).toBe("true")
   })
 
-  it("Hub: the dock holds «Фоновые задачи» only, with «Остановить все» in its header", async () => {
+  it("Hub: the dock holds the session panel and «Фоновые задачи», with «Остановить все» in the tasks header", async () => {
     const { out } = await mount({ hub: true })
     await act(async () => {
       out.dock!.dock.openPanel("tasks")
@@ -337,7 +337,7 @@ describe("ChatDocks", () => {
     await act(async () => void (await new Promise((r) => setTimeout(r, 30))))
     const right = q("[data-right-dock]")!
     expect(right.getAttribute("data-open")).toBe("true")
-    expect(Array.from(right.querySelectorAll("[data-dock-tab]")).map((el) => el.getAttribute("data-dock-tab"))).toEqual(["tasks"])
+    expect(Array.from(right.querySelectorAll("[data-dock-tab]")).map((el) => el.getAttribute("data-dock-tab"))).toEqual(["details", "tasks"])
     expect(right.querySelector("[data-testid=stop-all]")).not.toBeNull()
     expect(q('[data-testid="body-tasks"]')).not.toBeNull()
   })
@@ -364,8 +364,8 @@ describe("ChatDocks", () => {
     await render({ running: ["run:a", "run:b"] })
     expect(out.dock!.dock.dots.tasks).toBe(true)
     await act(async () => void (await new Promise((r) => setTimeout(r, 30))))
-    // Nothing opened by itself
-    expect(out.dock!.dock.view.right.open).toBe(false)
+    // Nothing was brought forward by itself (the dock itself is open by default)
+    expect(out.dock!.dock.isShown("tasks")).toBe(false)
     await act(async () => {
       out.dock!.dock.openPanel("tasks")
     })
@@ -376,7 +376,7 @@ describe("ChatDocks", () => {
     const { out, render } = await mount({ planPath: null })
     await render({ planPath: "/w/.claude/plans/a.md" })
     expect(out.dock!.dock.dots.plan).toBe(true)
-    expect(out.dock!.dock.view.right.open).toBe(false)
+    expect(out.dock!.dock.isShown("plan")).toBe(false)
   })
 
   it("Esc in a dock: un-maximizes first, then returns the focus to the input, and never reaches the window", async () => {

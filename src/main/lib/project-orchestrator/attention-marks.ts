@@ -67,6 +67,8 @@ export interface TaskWakeConditions {
   subagents?: boolean
   /** The task's own background job(s) have finished: no live background process and no run of its chat is left. */
   backgroundJob?: boolean
+  /** A release lock target (release-lock.ts) the task queued for: it wakes when the lock is its turn. */
+  releaseLock?: string
 }
 
 /** A task's own declaration that it is waiting on something (a lock, a deploy it observes, a long command). */
@@ -82,6 +84,14 @@ export interface TaskWaiting {
   /** Epoch ms the wait began (durable only). */
   since?: number
   wake?: TaskWakeConditions
+}
+
+/**
+ * A durable wait on the task's own background job (its own run, not the owner and not another task): the task is working,
+ * only its turn has ended. It must read as «working» everywhere and never raise an owner question.
+ */
+export function isOwnJobWait(waiting: Pick<TaskWaiting, "durable" | "wake"> | null | undefined): boolean {
+  return Boolean(waiting?.durable && waiting.wake?.backgroundJob)
 }
 
 /** The longest a durable wait lasts without any condition holding: the task is woken then to decide. */

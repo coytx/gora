@@ -8,6 +8,24 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.117] - 2026-12-16
+
+### Added
+- Me / Work: the two sections of the sidebar (formerly Space / Code).
+- A session panel in the right dock, open by default: model, effort, branch, context and the project's instructions.
+- Outbound traffic through your own VDS: a proxy setting with an on/off switch and a status-bar badge, plus automatic setup of a VDS over SSH (SOCKS5 with dante or microsocks, firewall, key-only login, removal).
+- Select several projects at once on «All projects» to archive, restore or delete them for good, with a plan of what will be removed.
+- A cleaner system agent and a nightly cleanup pass: finished task worktrees, stopped containers and stale artifacts are removed on a schedule; an idle local model is unloaded.
+- Owner questions from the main agent only: a card in the main chat, a «Questions for you» block on the board and on «All projects», and Telegram; helpers no longer ask the owner directly.
+- Private projects behind a 4–6 digit PIN, sidebar ordering by hand or by last message.
+- Telegram messages keep their formatting (code, bold, lists).
+- Liquid glass: the dark theme gets a frosted, blurred background (vibrancy on macOS, a soft gradient on web and phone), with a «Glass» setting.
+
+### Fixed
+- A stale model pick sent by a client no longer breaks a Hub turn; the chat's stored model or the default is used instead.
+- The branch picker list no longer jumps to the edge of the window while hovering.
+- The development container runs with a reaping init, so leftover shells no longer pile up.
+
 ## [0.0.116] - 2026-12-10
 
 ### Added

@@ -263,7 +263,8 @@ export class TelegramApi {
       form.set("chat_id", String(chatId))
       if (options.replyTo) form.set("reply_parameters", JSON.stringify({ message_id: options.replyTo, allow_sending_without_reply: true }))
       if (options.threadId) form.set("message_thread_id", String(options.threadId))
-      if (options.caption) form.set("caption", options.caption.slice(0, 1000))
+      if (options.caption) form.set("caption", options.caption.slice(0, 1024))
+      if (options.caption && options.parseMode) form.set("parse_mode", options.parseMode)
       form.set("document", new Blob([new Uint8Array(file.data)], { type: file.mime ?? "application/octet-stream" }), file.name)
       const response = await this.fetchImpl(this.url("sendDocument"), { method: "POST", body: form, signal: this.guard(undefined, 60_000) })
       const body = (await response.json().catch(() => null)) as { ok?: boolean; result?: TgMessage; error_code?: number; description?: string; parameters?: { retry_after?: number } } | null

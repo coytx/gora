@@ -17,6 +17,13 @@ const state = vi.hoisted(() => ({
   openProject: vi.fn(),
   newProject: vi.fn(),
   menus: [] as string[],
+  lock: { loaded: true, configured: true, locked: false, access: true, hasPrivate: false, retryAfterSec: 0 },
+  questions: [] as unknown[],
+  hiddenQuestions: 0,
+  requestUnlock: vi.fn(),
+  archiveProjects: vi.fn(),
+  restoreProjects: vi.fn(),
+  purgeProjects: vi.fn(),
 }))
 
 vi.mock("../use-work-projects-data", () => ({
@@ -34,14 +41,30 @@ vi.mock("../use-project-actions", () => ({
     pinnedProjectIds: state.pinnedProjects,
     missingProjectIds: new Set<string>(),
     missingLabel: "",
-    restoreProjects: () => {},
+    restoreProjects: state.restoreProjects,
+    archiveProjects: state.archiveProjects,
+    purgeProjects: state.purgeProjects,
     dialogs: null,
   }),
 }))
 vi.mock("../use-project-navigation", () => ({
   useProjectNavigation: () => ({ openChat: state.openChat, openDraft: state.openDraft, newChatIn: state.newChatIn }),
 }))
-vi.mock("../../../lib/trpc", () => ({ trpc: { chats: { listArchived: { useQuery: () => ({ data: state.archivedChats }) } } } }))
+vi.mock("../../../lib/trpc", () => ({
+  trpc: {
+    useUtils: () => ({ invalidate: async () => {} }),
+    chats: { listArchived: { useQuery: () => ({ data: state.archivedChats }) } },
+    projects: {
+      privateLockLock: { useMutation: () => ({ mutate: () => {}, isPending: false }) },
+      privateHiddenQuestionCount: { useQuery: () => ({ data: { count: state.hiddenQuestions } }) },
+    },
+  },
+}))
+vi.mock("../private-lock", () => ({ usePrivateGate: () => ({ lock: state.lock, request: (then?: () => void) => { state.requestUnlock(); if (state.lock.access) then?.() }, dialog: null }) }))
+vi.mock("../../project-orchestrator/owner-question-card", () => ({
+  useOwnerQuestions: () => ({ data: state.questions }),
+  OwnerQuestionCard: ({ row }: { row: { id: string } }) => <div data-owner-question={row.id} />,
+}))
 vi.mock("../../dashboard/entity-actions", () => ({
   EntityContextMenu: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   EntityActionsButton: () => null,
@@ -82,7 +105,11 @@ beforeEach(() => {
   state.pinnedProjects = []
   state.archivedChats = []
   state.menus = []
-  for (const fn of [state.openChat, state.openDraft, state.newChatIn, state.openProject, state.newProject]) fn.mockClear()
+  state.lock = { loaded: true, configured: true, locked: false, access: true, hasPrivate: false, retryAfterSec: 0 }
+  state.questions = []
+  state.hiddenQuestions = 0
+  state.requestUnlock.mockClear()
+  for (const fn of [state.openChat, state.openDraft, state.newChatIn, state.openProject, state.newProject, state.archiveProjects, state.restoreProjects, state.purgeProjects]) fn.mockClear()
 })
 afterEach(() => {
   act(() => root?.unmount())
@@ -92,6 +119,58 @@ afterEach(() => {
 })
 
 describe("WorkProjectsPage", () => {
+  describe("select mode", () => {
+    const check = (id: string) => click(host!.querySelector(`[data-wp-check="${id}"]`))
+    const bar = () => host!.querySelector("[data-wp-select-bar]")
+
+    it("shows checkboxes and a bar only after the toggle; clicking a row checks it instead of opening it", () => {
+      mount()
+      expect(host!.querySelector("[data-wp-check]")).toBeNull()
+      expect(bar()).toBeNull()
+      click(host!.querySelector("[data-wp-select-toggle]"))
+      expect(host!.querySelectorAll("[data-wp-check]")).toHaveLength(4)
+      expect(bar()!.textContent).toContain("0")
+      expect((bar()!.querySelector('[data-wp-bulk="purge"]') as HTMLButtonElement).disabled).toBe(true)
+      click(host!.querySelector('[data-wp-project="idle2"]'))
+      expect(host!.querySelector('[data-wp-check="idle2"]')!.getAttribute("data-state")).toBe("checked")
+      expect(state.openProject).not.toHaveBeenCalled()
+      expect(bar()!.textContent).toContain("1")
+    })
+
+    it("archives the checked projects and leaves the mode", () => {
+      mount()
+      click(host!.querySelector("[data-wp-select-toggle]"))
+      check("idle1"); check("idle2")
+      expect(bar()!.textContent).toContain("2")
+      click(bar()!.querySelector('[data-wp-bulk="archive"]'))
+      expect(state.archiveProjects).toHaveBeenCalledTimes(1)
+      expect([...state.archiveProjects.mock.calls[0]![0]].sort()).toEqual(["idle1", "idle2"])
+      expect(host!.querySelector("[data-wp-check]")).toBeNull()
+    })
+
+    it("hands the checked projects, with their paths, to the delete-for-good dialog", () => {
+      mount()
+      click(host!.querySelector("[data-wp-select-toggle]"))
+      check("wait1"); check("idle2")
+      click(bar()!.querySelector('[data-wp-bulk="purge"]'))
+      expect(state.purgeProjects).toHaveBeenCalledTimes(1)
+      const [list] = state.purgeProjects.mock.calls[0]!
+      expect(list.map((item: { id: string }) => item.id).sort()).toEqual(["idle2", "wait1"])
+      expect(list[0]).toEqual(expect.objectContaining({ name: expect.any(String), path: expect.stringMatching(/^\/w\//) }))
+    })
+
+    it("restores instead when every checked project is archived", () => {
+      state.archived = new Set(["idle1"])
+      mount()
+      click(host!.querySelector("[data-wp-select-toggle]"))
+      click(host!.querySelector('[data-wp-filter="archive"]'))
+      check("idle1")
+      click(bar()!.querySelector('[data-wp-bulk="archive"]'))
+      expect(state.restoreProjects).toHaveBeenCalledWith(["idle1"])
+      expect(state.archiveProjects).not.toHaveBeenCalled()
+    })
+  })
+
   it("lists projects waiting first, then working, then by last activity, with a quiet state", () => {
     mount()
     expect(names()).toEqual(["Catalog", "Helpdesk", "orders", "Contour"])
@@ -234,5 +313,70 @@ describe("WorkProjectsPage top row", () => {
     const button = header.firstElementChild as HTMLButtonElement
     expect(button.hasAttribute("data-unfold-sidebar")).toBe(true)
     expect(button.tabIndex).toBe(-1)
+  })
+})
+
+describe("WorkProjectsPage private projects and questions", () => {
+  const withPrivate = () => makeProjects([...PROJECTS, { id: "priv", name: "Личное", visibility: "private", chats: [{ id: "p1", name: "Секретный чат", minutes: 5 }] }])
+  const question = (id: string, projectId: string) => ({ id, projectId, projectName: null, taskTitle: "t", provider: "claude", model: null, orchestratorChatId: `${projectId}-main`, taskChatId: "x", askedAt: 0, mode: "text", items: [{ question: "Q?", options: [] }] })
+
+  it("keeps the private projects out of the list while the code is closed, and asks for it from a quiet row", () => {
+    state.projects = withPrivate()
+    state.lock = { loaded: true, configured: true, locked: true, access: false, hasPrivate: true, retryAfterSec: 0 }
+    mount()
+    expect(names()).not.toContain("Личное")
+    expect(host!.textContent).not.toContain("Секретный чат")
+    const row = host!.querySelector("[data-wp-private-locked] button")
+    expect(row).toBeTruthy()
+    click(row)
+    expect(state.requestUnlock).toHaveBeenCalledTimes(1)
+  })
+
+  it("asks to create the code first when none exists, and still lists nothing private", () => {
+    state.projects = withPrivate()
+    state.lock = { loaded: true, configured: false, locked: false, access: false, hasPrivate: true, retryAfterSec: 0 }
+    mount()
+    expect(names()).not.toContain("Личное")
+    expect(host!.querySelector("[data-wp-private-locked]")?.textContent).toContain("Создать код")
+  })
+
+  it("lists the private projects behind a fold once the code was entered", () => {
+    state.projects = withPrivate()
+    mount()
+    expect(names()).not.toContain("Личное")
+    click(byText("button", "Приватные"))
+    expect(names()).toContain("Личное")
+    expect(host!.querySelector("[data-wp-private-locked]")).toBeNull()
+  })
+
+  it("shows a count of the owner's questions on the project row and opens them as cards", () => {
+    state.questions = [question("q1", "wait1"), question("q2", "wait1"), question("q3", "idle1")]
+    mount()
+    const badge = host!.querySelector("[data-wp-questions='wait1']")!
+    expect(badge.textContent).toBe("2")
+    expect(host!.querySelector("[data-wp-question-list] [data-owner-question]")).toBeNull()
+    click(badge)
+    expect(Array.from(host!.querySelectorAll("[data-wp-question-list] [data-owner-question]")).map((el) => el.getAttribute("data-owner-question"))).toEqual(["q1", "q2"])
+    click(badge)
+    expect(host!.querySelector("[data-wp-question-list] [data-owner-question]")).toBeNull()
+  })
+
+  it("shows the selected project open questions at the top of the right pane", () => {
+    state.questions = [question("q1", "wait1"), question("q3", "idle1")]
+    mount()
+    click(host!.querySelector("[data-wp-questions='wait1']")!.parentElement!.querySelector("button")!)
+    const pane = host!.querySelector("[data-wp-detail-questions='wait1']")
+    expect(pane).toBeTruthy()
+    expect(Array.from(pane!.querySelectorAll("[data-owner-question]")).map((el) => el.getAttribute("data-owner-question"))).toEqual(["q1"])
+  })
+
+  it("shows the questions of a private project only when it is open, otherwise just that there is one", () => {
+    state.projects = withPrivate()
+    state.questions = [question("q1", "priv")]
+    state.lock = { loaded: true, configured: true, locked: true, access: false, hasPrivate: true, retryAfterSec: 0 }
+    state.hiddenQuestions = 1
+    mount()
+    expect(host!.querySelector("[data-wp-questions]")).toBeNull()
+    expect(host!.querySelector("[data-wp-private-locked]")?.textContent).toContain("Есть вопрос в приватном проекте")
   })
 })

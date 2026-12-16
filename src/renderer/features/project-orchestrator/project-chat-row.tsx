@@ -1,4 +1,5 @@
 import { memo } from "react"
+import { SnakeAnim } from "../../components/ui/snake"
 import { useAtomValue } from "jotai"
 import { toast } from "sonner"
 import { cn } from "../../lib/utils"
@@ -119,11 +120,11 @@ export const ProjectChatRow = memo(function ProjectChatRow({
 
   // One status at the right, in the column of the time: a dot or the time, never both
   const status = task
-    ? <TaskStatusDot status={task.status} waitingFor={task.waitingFor} waiting={task.waiting} />
+    ? <TaskStatusDot snake="running" status={task.status} waitingFor={task.waitingFor} waiting={task.waiting} />
     : hasPendingQuestion
-      ? <span role="img" className="h-2 w-2 rounded-full bg-warning" aria-label={t("macDock.chatRow.waitingReply")} />
+      ? <span role="img" className="inline-flex h-4 w-4 items-center justify-center" aria-label={t("macDock.chatRow.waitingReply")}><SnakeAnim kind="question" size={16} /></span>
       : isLoading
-        ? <LoadingDot isLoading={true} className="h-3 w-3 text-muted-foreground" />
+        ? <LoadingDot snake isLoading={true} className="h-3 w-3 text-muted-foreground" />
         : hasPendingPlan
           ? <span role="img" className="h-2 w-2 rounded-full bg-warning" aria-label={t("macDock.chatRow.planWaiting")} />
           : stateWord === "waiting"

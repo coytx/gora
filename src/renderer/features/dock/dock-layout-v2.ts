@@ -94,6 +94,8 @@ export interface ProjectLayoutV2 {
   /** Tabs the owner closed (or that start closed): not in the tree, not on a rail, listed under «+». State is kept. */
   closed: TabId[]
   chatSide: ChatSide
+  /** Set once the session panel («Сведения» became «Сессия», open by default) was brought into this layout; a later close stays closed */
+  ses?: 1
   /** Counts the writes of this project's layout; of two copies the higher one is newer (several windows) */
   rev: number
 }
@@ -104,11 +106,11 @@ export interface DockStoreV2 {
 }
 
 /** The order of tabs in a strip (the catalog's order is the order of the keys, not of the strip). */
-export const TAB_ORDER: readonly TabId[] = ["preview", "changes", "files", "terminal", "tasks", "plan", "details", "results", "goal", "structure", "artifact", "verify"]
+export const TAB_ORDER: readonly TabId[] = ["details", "preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal", "structure", "artifact", "verify"]
 /** Tabs of the one default group, in order. `plan` is in it for the chats that have a plan. */
-export const DEFAULT_OPEN: readonly TabId[] = ["preview", "changes", "files", "terminal", "tasks", "plan"]
+export const DEFAULT_OPEN: readonly TabId[] = ["details", "preview", "changes", "files", "terminal", "tasks", "plan"]
 /** Tabs that start closed; «+» and every «open this tab» path bring them back. */
-export const DEFAULT_CLOSED: readonly TabId[] = ["details", "results", "goal", "structure", "artifact", "verify"]
+export const DEFAULT_CLOSED: readonly TabId[] = ["results", "goal", "structure", "artifact", "verify"]
 /** Tabs introduced after layouts were already saved: a saved layout without them gets them closed. */
 const ADDED_CLOSED: readonly TabId[] = ["artifact", "verify"]
 /** Weights used where a group is added next to another (a fold coming back, a restored split). */
@@ -312,14 +314,17 @@ export function sanitizeProjectLayoutV2(raw: unknown): ProjectLayoutV2 | null {
   for (const tab of ADDED_CLOSED) {
     if (!taken.has(tab) && !closed.includes(tab) && !(tab in parked) && !rails.some((rail) => rail.tabs.includes(tab))) closed.push(tab)
   }
+  // The session panel arrived open: a layout saved before it keeps «Сведения» in «+», so it comes into the strip once
+  const sessionPanel = r.ses === 1 ? closed : closed.filter((tab) => tab !== "details")
   return {
     v: 2,
     gen: LAYOUT_GEN,
     tree,
     rails,
     parked,
-    closed,
+    closed: sessionPanel,
     chatSide,
+    ses: 1,
     rev,
   }
 }
@@ -411,7 +416,7 @@ export function defaultTree(tabs: readonly TabId[] = DOCK_TAB_IDS): LayoutNode |
 }
 
 export function defaultLayoutV2(): ProjectLayoutV2 {
-  return { v: 2, gen: LAYOUT_GEN, tree: defaultTree(), rails: [], parked: {}, closed: [...DEFAULT_CLOSED], chatSide: "left", rev: 0 }
+  return { v: 2, gen: LAYOUT_GEN, tree: defaultTree(), rails: [], parked: {}, closed: [...DEFAULT_CLOSED], chatSide: "left", ses: 1, rev: 0 }
 }
 
 /** «Сбросить раскладку»: the default arrangement; the tabs that do not apply are parked by `reconcileTabs`. */

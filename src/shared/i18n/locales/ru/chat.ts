@@ -155,6 +155,7 @@ export const chat = {
     noBranches: "Веток нет",
     branchLocal: "локальная",
     branchRemote: "удалённая",
+    taskBranches: "Ветки задач ({count})",
     branchDefault: "основная",
   },
   subChatMenu: {

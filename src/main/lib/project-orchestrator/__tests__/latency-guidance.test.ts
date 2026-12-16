@@ -32,4 +32,17 @@ describe("latency guidance for the main agent and the task agent", () => {
     expect(ORCHESTRATOR_GUIDE).toMatch(/pass `size` instead \(small = .*: medium; normal = a feature: high; hard = .*: xhigh\)/)
     expect(ORCHESTRATOR_GUIDE).toMatch(/slow\/unreliable: explicit only.*ownerRequested: true/)
   })
+
+  it("task agents fix in-scope defects before done and send owner decisions as questions", () => {
+    expect(TASK_AGENT_GUIDE).toMatch(/Fix what your own checks find/)
+    expect(TASK_AGENT_GUIDE).toMatch(/inside your scope .* is fixed BEFORE you report completed/)
+    expect(TASK_AGENT_GUIDE).toMatch(/nextSteps\` is only for things outside your scope or blocked on someone else, and each such item says why it is not yours/)
+    expect(TASK_AGENT_GUIDE).toMatch(/Owner decisions are questions, not notes/)
+  })
+
+  it("the main agent turns owner decisions in reports into ask_owner cards and never uses AskUserQuestion", () => {
+    expect(ORCHESTRATOR_GUIDE).toMatch(/Owner decisions inside task reports: .*never leave it as a line of text/)
+    expect(ORCHESTRATOR_GUIDE).toMatch(/ONE short card with options and your recommendation/)
+    expect(ORCHESTRATOR_GUIDE).toMatch(/Never use the built-in AskUserQuestion to ask the owner: use action=ask_owner/)
+  })
 })

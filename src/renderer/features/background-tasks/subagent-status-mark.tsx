@@ -1,13 +1,14 @@
 "use client"
 
 import { Check, X } from "../../icons/gora"
+import { SnakeAnim } from "../../components/ui/snake"
 import { cn } from "../../lib/utils"
 import type { BackgroundStatus } from "./model"
 
 /**
  * How a sub-agent's status is drawn, one map for the Hub header's list and the task board:
- * running a blue dot, waiting (stalled, needs an answer) an amber dot, queued a hollow dot, done a check,
- * stopped by the owner a grey cross, failed / interrupted / unknown a red cross. Static: the duration moves, the mark does not.
+ * running the working pixel snake, waiting (stalled, needs an answer) an amber dot, queued a hollow dot, done a check,
+ * stopped by the owner a grey cross, failed / interrupted / unknown a red cross. The 16 px snake sprite overflows the 12 px column evenly.
  */
 export type SubagentMarkKind = "running" | "waiting" | "queued" | "done" | "stopped" | "failed"
 
@@ -31,7 +32,7 @@ export function SubagentStatusMark({ status, label, className }: { status: Backg
   const kind = subagentMarkKind(status)
   return (
     <span className={cn("flex size-3 shrink-0 items-center justify-center", className)} data-status-mark={kind} {...(label ? { role: "img", "aria-label": label } : { "aria-hidden": true })}>
-      {kind === "running" ? <span className="size-2 rounded-full bg-blue-500" />
+      {kind === "running" ? <SnakeAnim kind="working" size={16} className="shrink-0" />
         : kind === "waiting" ? <span className="size-2 rounded-full bg-wait" />
         : kind === "queued" ? <span className="size-2 rounded-full border border-muted-foreground/60" />
         : kind === "done" ? <Check className="size-3 text-muted-foreground" />
