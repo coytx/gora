@@ -29,7 +29,7 @@ html[data-glass="on"][data-glass-surface="mesh"] [data-dashboard-titlebar] { bac
 /* The panels float on the glass: a hairline edge and a soft shadow so they read as separate solid sheets */
 html[data-glass="on"] .gora-main-sidebar,
 html[data-glass="on"] [data-dashboard-surface] > .gora-main-surface {
-  box-shadow: 0 0 0 1px hsl(0 0% 100% / 0.06), 0 8px 28px hsl(0 0% 0% / 0.35);
+  box-shadow: 0 0 0 1px hsl(0 0% 100% / 0.06);
 }
 
 /* Phone: the mesh behind the screen, the bars and sheets stay solid */
