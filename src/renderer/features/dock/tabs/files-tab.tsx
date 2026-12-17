@@ -2,7 +2,7 @@
 
 import { Fragment, memo, useCallback, useMemo, useRef, useState } from "react"
 import { useAtom } from "jotai"
-import { ChevronLeft, ChevronRight, FileDiff, ListFilter, Search, X } from "../../../icons/gora"
+import { ChevronLeft, ChevronRight, FileDiff, ListFilter, Search, Upload, X } from "../../../icons/gora"
 import { Button } from "../../../components/ui/button"
 import {
   DropdownMenu,
@@ -24,6 +24,7 @@ import { usePhoneShell } from "../../mobile-shell/viewport"
 import { FileViewerBody } from "../../file-viewer/components/file-viewer-body"
 import { AssetViewerBody } from "./asset-viewer-body"
 import { FilesTab, type FilesTabHandle } from "../../details-sidebar/sections/files-tab"
+import { FilesDockDesktop, filesViewAtom } from "./files-dock-desktop"
 import { DEFAULT_FILES_VIEW, crumbsOf, sanitizeFilesView, type FilesView } from "../../details-sidebar/sections/files-tree-lazy"
 import { getFileName } from "../../file-viewer/utils/file-utils"
 import { applyReveal, stepFilesHistory } from "../dock-model"
@@ -41,7 +42,7 @@ export interface FilesDockTabProps {
 }
 
 /** How the owner looks at the tree (order, folders first, service entries): one choice for every project of the profile. */
-export const filesViewAtom = atomWithProfileStorage<FilesView>("gora:files:view:v1", DEFAULT_FILES_VIEW, { getOnInit: true })
+export { filesViewAtom }
 
 const SMALL_BUTTON =
   "size-6 flex-shrink-0 rounded-sm p-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground disabled:opacity-30"
@@ -54,7 +55,7 @@ const SMALL_BUTTON =
  * anything that opens a file (the tree, a chat link, ⌘P, a row of «Изменения») goes through «Открыть X» with a
  * `file` reveal and this tab only shows what the record says.
  */
-export const FilesDockTab = memo(function FilesDockTab({ chatId, worktreePath }: FilesDockTabProps) {
+const FilesDockPhone = memo(function FilesDockPhone({ chatId, worktreePath }: FilesDockTabProps) {
   const t = useT()
   const rootRef = useRef<HTMLDivElement>(null)
   const treeRef = useRef<FilesTabHandle>(null)
@@ -205,6 +206,9 @@ export const FilesDockTab = memo(function FilesDockTab({ chatId, worktreePath }:
               </button>
             )}
           </label>
+          <IconAction label={t("shell.filesTab.upload.button")} size="sm" onClick={() => treeRef.current?.upload()} data-files-upload="">
+            <Upload />
+          </IconAction>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -308,4 +312,10 @@ export const FilesDockTab = memo(function FilesDockTab({ chatId, worktreePath }:
       )}
     </div>
   )
+})
+
+/** A desktop or tablet dock gets the editor-and-tree panel (files-dock-desktop.tsx); a phone keeps the one-column list. */
+export const FilesDockTab = memo(function FilesDockTab(props: FilesDockTabProps) {
+  const phone = usePhoneShell()
+  return phone ? <FilesDockPhone {...props} /> : <FilesDockDesktop {...props} />
 })

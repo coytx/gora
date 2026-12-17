@@ -6,7 +6,11 @@
  * - `@[agent:x]`, `@[skill:x]`, `@[tool:x]`, files and folders: Claude reads these itself (parseMentions); every
  *   other engine got the raw tokens before. They become plain text and hints here.
  */
+import { eq } from "drizzle-orm"
 import { SYSAGENT_MENTION_TYPE } from "../../shared/gora-agents"
+import { getRuntime } from "../runtime"
+import { getDatabase, subChats } from "./db"
+import { expandPastedMentions } from "./pasted-mentions"
 import { delegationModeForChat } from "./gora-agents/delegation"
 import { agentMentionDirective } from "./gora-agents/prompt"
 import { findAgentRow, toView } from "./gora-agents/store"
@@ -48,10 +52,24 @@ export interface MentionContext {
   adapterId: string
   chatId: string
   chatKind: string
+  /** The sub-chat the turn runs in (an over-long pasted text is copied into its own folder). */
+  subChatId?: string
+}
+
+/** Pasted-text and chat-history chips become the text they stand for (pasted-mentions.ts); a failure leaves the token. */
+function withPastedText(prompt: string, context: MentionContext): string {
+  if (!prompt.includes("@[pasted:") && !prompt.includes("@[chatHistory:")) return prompt
+  try {
+    const ownSubChatIds = getDatabase().select({ id: subChats.id }).from(subChats).where(eq(subChats.chatId, context.chatId)).all().map((row) => row.id)
+    return expandPastedMentions(prompt, { sessionsRoot: getRuntime().host.paths.claudeSessions, ownSubChatIds, subChatId: context.subChatId })
+  } catch {
+    return prompt
+  }
 }
 
 /** The prompt the model gets. Unchanged when there is nothing to read. */
-export function prepareMentionedPrompt(prompt: string, context: MentionContext): string {
+export function prepareMentionedPrompt(rawPrompt: string, context: MentionContext): string {
+  const prompt = withPastedText(rawPrompt, context)
   if (!prompt.includes("@[")) return prompt
   let text = context.adapterId === "claude" ? prompt : neutralizeEngineMentions(prompt)
   const slugs = systemAgentMentions(text)

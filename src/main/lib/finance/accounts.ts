@@ -4,6 +4,8 @@
  * An expense is paid from an account (`accountId`) or with a credit card
  * (`liabilityId`, a credit_card liability — a card purchase that adds to its
  * debt); never both. Money in minor units (cents/kopecks).
+ * An account's `balance` is its live balance: income on the account adds to it,
+ * an expense takes from it; edits, deletes and restores move it back and forth.
  */
 import { and, asc, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm"
 import { getDatabase } from "../db"
@@ -94,6 +96,23 @@ export function createFinanceService(database: () => Db = getDatabase, now: () =
   const payer = (accountId: string | null, liabilityId: string | null, type: TransactionType) => {
     if (accountId && liabilityId) throw new FinanceError("BAD_REQUEST", tm("srvMisc.accounts.accountOrCard"))
     if (liabilityId && type !== "expense") throw new FinanceError("BAD_REQUEST", tm("srvMisc.accounts.cardExpenseOnly"))
+  }
+
+  /** Signed effect of an operation on its account's balance (transfers have no counterpart side, so none). */
+  const effect = (row: { accountId: string | null; type: string; amount: number; deletedAt?: Date | null } | null | undefined) => {
+    if (!row || !row.accountId || row.deletedAt) return null
+    const sign = row.type === "income" ? 1 : row.type === "expense" ? -1 : 0
+    return sign ? { accountId: row.accountId, delta: sign * row.amount } : null
+  }
+  const shift = (before: ReturnType<typeof effect>, after: ReturnType<typeof effect>) => {
+    const deltas = new Map<string, number>()
+    if (before) deltas.set(before.accountId, (deltas.get(before.accountId) ?? 0) - before.delta)
+    if (after) deltas.set(after.accountId, (deltas.get(after.accountId) ?? 0) + after.delta)
+    for (const [id, delta] of deltas) {
+      if (!delta) continue
+      database().update(financeAccounts).set({ balance: sql`${financeAccounts.balance} + ${delta}`, updatedAt: new Date(now()) })
+        .where(eq(financeAccounts.id, id)).run()
+    }
   }
 
   return {
@@ -208,6 +227,7 @@ export function createFinanceService(database: () => Db = getDatabase, now: () =
         note: input.note?.trim() || null,
         date: txDate(input.date),
       }).returning().get()
+      shift(null, effect(row))
       liabilities().refresh(row.liabilityId)
       return row
     },
@@ -227,6 +247,7 @@ export function createFinanceService(database: () => Db = getDatabase, now: () =
       if (input.date !== undefined) patch.date = txDate(input.date)
       payer(patch.accountId !== undefined ? patch.accountId ?? null : current.accountId, patch.liabilityId !== undefined ? patch.liabilityId ?? null : current.liabilityId, (patch.type ?? current.type) as TransactionType)
       const row = database().update(financeTransactions).set(patch).where(eq(financeTransactions.id, input.id)).returning().get()
+      shift(effect(current), effect(row))
       liabilities().refresh(current.liabilityId)
       if (row.liabilityId !== current.liabilityId) liabilities().refresh(row.liabilityId)
       return row
@@ -235,6 +256,7 @@ export function createFinanceService(database: () => Db = getDatabase, now: () =
     deleteTransaction(id: string) {
       const row = transaction(id)
       database().update(financeTransactions).set({ deletedAt: new Date(now()) }).where(eq(financeTransactions.id, id)).run()
+      shift(effect(row), null)
       liabilities().refresh(row.liabilityId)
       return { success: true as const }
     },
@@ -243,6 +265,7 @@ export function createFinanceService(database: () => Db = getDatabase, now: () =
       transaction(id, { includeDeleted: true })
       const row = database().update(financeTransactions).set({ deletedAt: null, updatedAt: new Date(now()) })
         .where(eq(financeTransactions.id, id)).returning().get()
+      shift(null, effect(row))
       liabilities().refresh(row.liabilityId)
       return row
     },

@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { router, publicProcedure } from "../index"
-import { readdir, stat, readFile, writeFile, mkdir, rename as fsRename, rm } from "node:fs/promises"
+import { readdir, stat, readFile, writeFile, mkdir, open as fsOpen, realpath, rename as fsRename, rm } from "node:fs/promises"
 import { join, relative, basename, extname, dirname, resolve, isAbsolute } from "node:path"
 import { getRuntime } from "../../../runtime"
 import { watch } from "node:fs"
@@ -8,6 +8,7 @@ import { observable } from "@trpc/server/observable"
 import { TRPCError } from "@trpc/server"
 import { assertDevicePath } from "../../device-file-scope"
 import { RUN_STATUS_CHANGED_CHANNEL } from "../../../../shared/run-status-events"
+import { discardProjectUpload, PROJECT_UPLOAD_MAX_CHUNK_BYTES, writeProjectUploadChunk } from "../../project-upload"
 
 /** A sub-chat id is joined into a session folder path: only plain id characters. */
 const SUB_CHAT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
@@ -115,6 +116,29 @@ function validatePathSafe(targetPath: string, allowedParent?: string): void {
       throw new Error("Path escapes allowed directory")
     }
   }
+}
+
+/** Shared by files.createFile / files.createFolder. */
+async function createProjectEntry(ctx: Parameters<typeof assertDevicePath>[0], parentDir: string, name: string, kind: "file" | "folder"): Promise<{ success: true; path: string }> {
+  validatePathSafe(parentDir)
+  validateFileName(name)
+  if (name === ".git" || parentDir.split("/").includes(".git")) throw new TRPCError({ code: "FORBIDDEN", message: "Git's own folder is not changed from here" })
+  const newPath = join(parentDir, name)
+  validatePathSafe(newPath, parentDir)
+  assertDevicePath(ctx, parentDir, { write: true })
+  assertDevicePath(ctx, newPath, { write: true })
+  // The folder must be a real directory, and what is made lands in it (no link in the way).
+  const realParent = await realpath(parentDir).catch(() => null)
+  if (!realParent || !(await stat(realParent)).isDirectory()) throw new TRPCError({ code: "NOT_FOUND", message: "Folder not found" })
+  const target = join(realParent, name)
+  try {
+    if (kind === "folder") await mkdir(target)
+    else await (await fsOpen(target, "wx", 0o644)).close()
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new TRPCError({ code: "CONFLICT", message: "Name already taken" })
+    throw error
+  }
+  return { success: true, path: join(parentDir, name) }
 }
 
 function validateFileName(name: string): void {
@@ -612,6 +636,52 @@ export const filesRouter = router({
         size: text.length,
       }
     }),
+
+  /**
+   * One chunk of a file sent from the owner's device into a project folder (Files tab: drop or «Загрузить»).
+   * Chunks of one file share `uploadId` and arrive in order; the last one publishes the file (project-upload.ts).
+   */
+  uploadChunk: publicProcedure
+    .input(
+      z.object({
+        projectPath: z.string().min(1),
+        dir: z.string().max(4096).default(""),
+        relativeDir: z.string().max(4096).optional(),
+        name: z.string().min(1).max(255),
+        uploadId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+        offset: z.number().int().min(0),
+        size: z.number().int().min(0),
+        base64: z.string().max(Math.ceil(PROJECT_UPLOAD_MAX_CHUNK_BYTES / 3) * 4 + 8).regex(/^[A-Za-z0-9+/]*={0,2}$/),
+        onConflict: z.enum(["keepBoth", "replace", "skip"]).optional(),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      assertDevicePath(ctx, input.projectPath, { write: true })
+      const { base64, ...rest } = input
+      return writeProjectUploadChunk({ ...rest, data: Buffer.from(base64, "base64") })
+    }),
+
+  /** A partial upload that will not be finished (cancelled, failed): drop its temporary file. */
+  uploadDiscard: publicProcedure
+    .input(z.object({ projectPath: z.string().min(1), dir: z.string().max(4096).default(""), relativeDir: z.string().max(4096).optional(), uploadId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/) }))
+    .mutation(async ({ ctx, input }) => {
+      assertDevicePath(ctx, input.projectPath, { write: true })
+      await discardProjectUpload(input)
+      return { success: true }
+    }),
+
+  /**
+   * «Новый файл»: an empty file in a project folder. Fails when the name is taken. Same fences as upload and
+   * rename: a plain name (no separators, no `.git`), the folder is real, and the new path stays inside it.
+   */
+  createFile: publicProcedure
+    .input(z.object({ parentDir: z.string().min(1), name: z.string().min(1).max(255) }))
+    .mutation(async ({ ctx, input }) => createProjectEntry(ctx, input.parentDir, input.name, "file")),
+
+  /** «Новая папка»: a folder in a project folder (one level; fails when the name is taken). */
+  createFolder: publicProcedure
+    .input(z.object({ parentDir: z.string().min(1), name: z.string().min(1).max(255) }))
+    .mutation(async ({ ctx, input }) => createProjectEntry(ctx, input.parentDir, input.name, "folder")),
 
   /**
    * Rename a file or folder

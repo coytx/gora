@@ -18,7 +18,7 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { constants, createReadStream, createWriteStream, existsSync } from "node:fs"
-import { copyFile, rm, stat, statfs, writeFile } from "node:fs/promises"
+import { copyFile, realpath, rm, stat, statfs, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { pipeline } from "node:stream/promises"
 import { basename, join } from "node:path"
@@ -72,12 +72,20 @@ const safely = <T>(operation: () => T, fallback: T): T => { try { return operati
  * the local window and internal callers.
  */
 function checkDrive(ctx: Context, write: boolean, items: Array<string | readonly string[] | undefined>): void {
+  const one = (item: string): void => {
+    if (write && !gitAllowed && hasGitSegment(item)) throw new TRPCError({ code: "FORBIDDEN", message: tm("srvConnection.fileManager.gitProtected") })
+    assertDeviceDrivePath(ctx, item, { write })
+  }
   for (const item of items) {
     if (item === undefined) continue
-    if (typeof item === "string") assertDeviceDrivePath(ctx, item, { write })
-    else for (const one of item) assertDeviceDrivePath(ctx, one, { write })
+    if (typeof item === "string") one(item)
+    else for (const entry of item) one(entry)
   }
 }
+/** A drive path through a repository's `.git` folder: its internals are Git's, never written from the file manager. */
+const hasGitSegment = (path: string): boolean => path.split("/").some((part) => part === ".git")
+/** Moving a whole `.git` folder to the trash is allowed (it is a recoverable delete of one item). */
+let gitAllowed = false
 /** Paths the call reads. */
 const drive = (ctx: Context, ...items: Array<string | readonly string[] | undefined>): void => checkDrive(ctx, false, items)
 /** Paths the call writes, renames, deletes, moves, chmods or extracts into (agent/tool config needs `settings` in full). */
@@ -212,6 +220,21 @@ export const fileManagerRouter = router({
   move: ownerProcedure.input(z.object({ paths, to: path, onConflict: conflict.optional() })).mutation(({ ctx, input }) => run(async () => { driveWrite(ctx, input.paths, input.to, landing(input.paths, input.to)); return getFileManager().move(input) })),
   copy: ownerProcedure.input(z.object({ paths, to: path, onConflict: conflict.optional() })).mutation(({ ctx, input }) => run(async () => { drive(ctx, input.paths); driveWrite(ctx, input.to, landing(input.paths, input.to)); return getFileManager().copy(input) })),
   trash: ownerProcedure.input(z.object({ paths })).mutation(({ ctx, input }) => run(async () => { driveWrite(ctx, input.paths); return getFileManager().trash(input) })),
+  /**
+   * The drive path of a project folder or chat worktree given by its real path on this machine (the file manager
+   * embedded in a project's dock is rooted there), or null when the folder is not on the shared drive (it then
+   * keeps the plain tree). Resolved on real paths, so a symlink cannot lead out; a `.git` folder is never a root.
+   */
+  projectRoot: ownerProcedure.input(z.object({ absolutePath: path })).query(({ ctx, input }) => run(async () => {
+    if (!input.absolutePath.startsWith("/") || input.absolutePath.includes("\0")) return { path: null }
+    let real: string
+    try { real = await realpath(input.absolutePath) } catch { return { path: null } }
+    const drivePath = await getFileManager().drivePathOf(real)
+    // The drive's own roots («library», «workspaces») are not projects.
+    if (!drivePath || !drivePath.includes("/") || hasGitSegment(drivePath)) return { path: null }
+    drive(ctx, drivePath)
+    return { path: drivePath }
+  })),
   trashList: ownerProcedure.query(({ ctx }) => run(async () => keep(ctx, await getFileManager().trashList(), (entry) => entry.originalPath))),
   restore: ownerProcedure.input(z.object({ ids: z.array(z.string().uuid()).min(1).max(1000) })).mutation(({ ctx, input }) => run(async () => { await reachableTrashIds(ctx, input.ids); return getFileManager().restore(input) })),
   purge: ownerProcedure.input(z.object({ ids: z.array(z.string().uuid()).max(1000).optional() })).mutation(({ ctx, input }) => run(async () => getFileManager().purge({ ...input, ids: await reachableTrashIds(ctx, input.ids) }))),

@@ -512,6 +512,13 @@
       "when": 1796300000000,
       "tag": "0072_main_questions",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "6",
+      "when": 1797526766739,
+      "tag": "0073_board_subtasks",
+      "breakpoints": true
     }
   ]
 }

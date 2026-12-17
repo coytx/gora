@@ -18,7 +18,7 @@ export const StepsLine = memo(function StepsLine({ subChatId }: { subChatId: str
     <div
       data-testid="steps-line"
       title={text}
-      className="mb-1 flex h-6 min-w-0 items-center gap-2 px-1 text-meta text-muted-foreground"
+      className="mb-0.5 flex h-6 min-w-0 items-center gap-2 px-3 text-meta text-muted-foreground"
     >
       <span className="shrink-0 tabular-nums text-ink-secondary">
         {t("macDock.steps.line", { completed: summary.completed, total: summary.total })}

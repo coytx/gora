@@ -79,3 +79,25 @@ describe("finance transactions", () => {
     expect((await api.transactionsList({})).map((t) => t.id)).toEqual([tx.id])
   })
 })
+
+describe("account balance follows operations", () => {
+  it("income adds, expense takes, edit/delete/restore move it back", async () => {
+    const api = caller()
+    const a = await api.accountsCreate({ name: "1Pay", currency: "USD", balance: 41000 })
+    const b = await api.accountsCreate({ name: "Нал", currency: "USD", balance: 0 })
+    const bal = async (id: string) => (await api.accountsList()).find((x) => x.id === id)!.balance
+    const tx = await api.transactionsCreate({ accountId: a.id, type: "expense", amount: 41000, date: Date.now() })
+    expect(await bal(a.id)).toBe(0)
+    await api.transactionsCreate({ accountId: a.id, type: "income", amount: 500, date: Date.now() })
+    expect(await bal(a.id)).toBe(500)
+    await api.transactionsUpdate({ id: tx.id, amount: 1000 })
+    expect(await bal(a.id)).toBe(40500)
+    await api.transactionsUpdate({ id: tx.id, accountId: b.id })
+    expect(await bal(a.id)).toBe(41500)
+    expect(await bal(b.id)).toBe(-1000)
+    await api.transactionsDelete({ id: tx.id })
+    expect(await bal(b.id)).toBe(0)
+    await api.transactionsRestore({ id: tx.id })
+    expect(await bal(b.id)).toBe(-1000)
+  })
+})

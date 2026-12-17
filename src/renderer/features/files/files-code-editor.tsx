@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete"
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands"
-import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, syntaxHighlighting } from "@codemirror/language"
+import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language"
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search"
 import { Compartment, EditorState } from "@codemirror/state"
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from "@codemirror/view"
@@ -74,15 +74,24 @@ const phrases = () => EditorState.phrases.of(Object.fromEntries(PHRASES.map(([ph
 
 const readWrap = () => { try { return localStorage.getItem("files:wrap") !== "0" } catch { return true } }
 
+/** The editor inside a project's dock: the dock owns the header, so the owner's toggles come in as props. */
+export interface EmbeddedEditorOptions { wrap: boolean; autosave: boolean; tabSize: number; onStatus?: (status: SaverStatus) => void }
+
 /** Any text or code file (≤ 4 MiB): syntax colours, search, autosave with conflict handling. */
-export function FilesCodeEditor({ path, onClose }: { path: string; onClose: () => void }) {
+export function FilesCodeEditor({ path, onClose, embedded }: { path: string; onClose: () => void; embedded?: EmbeddedEditorOptions }) {
   const t = useT()
   const utils = trpc.useUtils()
   const file = trpc.fileManager.readText.useQuery({ path, maxBytes: MAX_EDIT_BYTES }, { staleTime: Infinity, refetchOnWindowFocus: false, gcTime: 0 })
   const writeText = trpc.fileManager.writeText.useMutation()
   const [status, setStatus] = useState<SaverStatus>("saved")
   const [conflict, setConflict] = useState<{ text: string; revision: string } | null>(null)
-  const [wrap, setWrap] = useState(readWrap)
+  const [wrapState, setWrap] = useState(readWrap)
+  const wrap = embedded ? embedded.wrap : wrapState
+  const tabSize = embedded?.tabSize ?? 4
+  const autosave = embedded ? embedded.autosave : true
+  const autosaveRef = useRef(autosave)
+  autosaveRef.current = autosave
+  const tabSlot = useRef(new Compartment())
   const host = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
   const saver = useRef<NoteSaver | null>(null)
@@ -90,6 +99,8 @@ export function FilesCodeEditor({ path, onClose }: { path: string; onClose: () =
   const languageSlot = useRef(new Compartment())
   /** Set while their version replaces the text: that is not an edit to save. */
   const applying = useRef(false)
+  /** Autosave is off and there are edits ⌘S has not saved. */
+  const unsaved = useRef(false)
   const name = path.split("/").pop() ?? path
   const language = languageOf(name)
   const editable = Boolean(file.data && !file.data.binary && !file.data.truncated && file.data.revision)
@@ -126,13 +137,19 @@ export function FilesCodeEditor({ path, onClose }: { path: string; onClose: () =
           lineNumbers(), highlightActiveLineGutter(), foldGutter(), drawSelection(), highlightActiveLine(), history(), indentOnInput(), bracketMatching(),
           closeBrackets(), autocompletion({ activateOnTyping: false }), highlightSelectionMatches(), search({ top: false }),
           keymap.of([
-            { key: "Mod-s", preventDefault: true, run: () => { void saver.current?.flush(); return true } },
+            { key: "Mod-s", preventDefault: true, run: () => { const s = saver.current; if (s) { s.change(editor.state.doc.toString()); void s.flush() } return true } },
             ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap, ...completionKeymap, indentWithTab,
           ]),
           EditorState.readOnly.of(!editable), EditorView.editable.of(editable),
           wrapSlot.current.of(wrap ? EditorView.lineWrapping : []), languageSlot.current.of([]),
+          tabSlot.current.of([EditorState.tabSize.of(tabSize), indentUnit.of(" ".repeat(tabSize))]),
           theme, highlighting, phrases(),
-          EditorView.updateListener.of((update) => { if (update.docChanged && !applying.current) saver.current?.change(update.state.doc.toString()) }),
+          EditorView.updateListener.of((update) => {
+            if (!update.docChanged || applying.current) return
+            // Autosave off: the text waits for ⌘S (the saver is told only then); the dock shows it as unsaved.
+            if (autosaveRef.current) saver.current?.change(update.state.doc.toString())
+            else { unsaved.current = true; setStatus("dirty") }
+          }),
         ],
       }),
     })
@@ -148,11 +165,17 @@ export function FilesCodeEditor({ path, onClose }: { path: string; onClose: () =
   // Save on close/unmount: never lose the last keystrokes.
   useEffect(() => () => {
     const s = saver.current
-    if (s) void s.flush().finally(() => s.dispose())
+    if (s && !unsaved.current) void s.flush().finally(() => s.dispose())
+    else s?.dispose()
     view.current?.destroy()
     view.current = null
   }, [])
 
+  useEffect(() => { view.current?.dispatch({ effects: wrapSlot.current.reconfigure(wrap ? EditorView.lineWrapping : []) }) }, [wrap])
+  useEffect(() => { view.current?.dispatch({ effects: tabSlot.current.reconfigure([EditorState.tabSize.of(tabSize), indentUnit.of(" ".repeat(tabSize))]) }) }, [tabSize])
+  // Autosave turned back on: what waited is saved now.
+  useEffect(() => { if (autosave && unsaved.current) { unsaved.current = false; saver.current?.change(view.current?.state.doc.toString() ?? ""); } }, [autosave])
+  useEffect(() => { embedded?.onStatus?.(status) }, [status])
   const toggleWrap = () => {
     const next = !wrap
     setWrap(next)
@@ -165,7 +188,7 @@ export function FilesCodeEditor({ path, onClose }: { path: string; onClose: () =
     applying.current = true
     try { editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: text } }) } finally { applying.current = false }
   }
-  const close = () => { void saver.current?.flush(); onClose() }
+  const close = () => { if (!unsaved.current) void saver.current?.flush(); onClose() }
 
   if (file.error) return (
     <div className="files-note"><div className="files-empty"><p className="files-empty-title">{t("files.editor.openFailed")}</p><p className="files-muted">{file.error.message}</p><Button size="sm" variant="outline" onClick={onClose}>{t("common.back")}</Button></div></div>
@@ -173,7 +196,7 @@ export function FilesCodeEditor({ path, onClose }: { path: string; onClose: () =
 
   return (
     <div className="files-note">
-      <div className="files-note-head">
+      {!embedded && <div className="files-note-head">
         <button type="button" className="files-icon-btn" aria-label={t("files.editor.back")} onClick={close}><ArrowLeft className="h-4 w-4" /></button>
         <span className="files-note-title" title={path}>{name}</span>
         <span className="text-meta text-muted-foreground">{language.label}</span>
@@ -188,7 +211,7 @@ export function FilesCodeEditor({ path, onClose }: { path: string; onClose: () =
         )}
         <button type="button" className="files-icon-btn" aria-label={t("files.editor.find")} title={t("files.editor.findShortcut")} onClick={() => view.current && openSearchPanel(view.current)}><Search className="h-4 w-4" /></button>
         <button type="button" className={wrap ? "files-icon-btn is-on" : "files-icon-btn"} aria-pressed={wrap} aria-label={t("files.editor.wrap")} title={t("files.editor.wrap")} onClick={toggleWrap}><WrapText className="h-4 w-4" /></button>
-      </div>
+      </div>}
       {conflict && (
         <div className="files-note-conflict" role="alert">
           <span><b>{t("files.editor.conflictTitle")}</b> {t("files.editor.conflictHint")}</span>

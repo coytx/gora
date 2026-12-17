@@ -272,7 +272,24 @@ function realOrSelf(path: string): string {
 }
 
 /** The folders of a project: its own and the worktrees of its chats (real paths, no duplicates). */
+// Resolving every project and chat worktree costs a filesystem walk per path (hundreds of realpath calls), and
+// callers ask once per listed file: a file list of a big folder froze the event loop for 25-35 s and dropped every
+// client. The roots are reused for a short while; a project created meanwhile is picked up within ROOTS_TTL_MS.
+const ROOTS_TTL_MS = 3_000
+let rootsCache: { db: Db; at: number; value: Map<string, string[]> } | null = null
+
 export function projectRootsById(db: Db = getDatabase()): Map<string, string[]> {
+  const now = Date.now()
+  if (rootsCache && rootsCache.db === db && now - rootsCache.at < ROOTS_TTL_MS) return rootsCache.value
+  const value = computeProjectRootsById(db)
+  rootsCache = { db, at: Date.now(), value }
+  return value
+}
+
+/** Drops the cached roots (tests, and writers that need the next check to see a new project at once). */
+export function forgetProjectRoots(): void { rootsCache = null }
+
+function computeProjectRootsById(db: Db): Map<string, string[]> {
   const out = new Map<string, Set<string>>()
   const add = (id: string, path: string | null | undefined) => {
     if (!path) return

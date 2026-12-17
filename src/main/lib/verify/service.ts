@@ -176,7 +176,13 @@ function savedBlock(ledger: Ledger) {
 export async function executeVerify(raw: unknown, scope: VerifyScope): Promise<Record<string, unknown>> {
   const input = verifyInputSchema.parse(raw ?? {})
   const made = createEnv(scope)
-  if ("error" in made) return { ok: false, error: made.error }
+  if ("error" in made) {
+    // Outside git there is nothing to fingerprint, so nothing is cached, but a plain command still runs.
+    if ((input.action ?? "run") !== "run" || !input.command) return { ok: false, error: made.error }
+    const run = await (scope.exec ?? realExec)(input.command, { cwd: scope.cwd, env: scope.runEnv ?? sanitizedRunEnv(), timeoutMs: 900_000, signal: scope.signal })
+    const output = run.output.length > 8000 ? `…${run.output.slice(-8000)}` : run.output
+    return { ok: run.exit === 0, uncached: true, note: "Not a git repository: the command ran directly and nothing was cached.", exitCode: run.exit, timedOut: run.timedOut, output }
+  }
   const { env, checks } = made
   const defs = checks?.file.checks ?? []
   const warnings = checks?.warnings ?? []

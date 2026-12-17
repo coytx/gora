@@ -83,6 +83,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git openssh-client procps python3 python3-venv python3-pip ffmpeg jq xz-utils \
       libsm6 libice6 postgresql-client \
+      build-essential pkg-config libssl-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # pnpm and yarn for the owner's projects (agent shells, integration checks):
@@ -90,6 +91,11 @@ RUN apt-get update \
 # `packageManager`, fetched on first use into $HOME/.cache/node/corepack
 # (the profile volume). No prompt: nothing here has a terminal to answer it.
 RUN corepack enable
+
+# Toolchains an agent installs for the owner's projects (rustup, go, pipx, uv) live on the profile volume under
+# $HOME (compose sets HOME=/srv/gora/profile/home), so they survive image updates; their bin folders are on PATH.
+# build-essential above is the C toolchain and linker that cargo, cgo and native Python/Node modules need.
+ENV PATH=/srv/gora/profile/home/.cargo/bin:/srv/gora/profile/home/.local/bin:/srv/gora/profile/home/go/bin:$PATH
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
 # Official immutable release, pinned against its published SHA2-256SUMS.

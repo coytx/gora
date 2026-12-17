@@ -638,6 +638,31 @@ export const ChatViewInner = memo(function ChatViewInner({
 
   // Track previous scroll position to detect scroll direction
   const prevScrollTopRef = useRef(0)
+  // Until when a scroll counts as the reader's own (wheel, touch, keys, scrollbar drag). Scrolls outside this
+  // window come from layout (blocks collapsing, reflow, anchoring) and must not stop following the answer.
+  const userScrollUntilRef = useRef(0)
+  const followFrameRef = useRef<number | null>(null)
+
+  // Glides to the bottom while following: a fraction of the gap per frame, so a growing answer scrolls smoothly
+  // instead of jumping by every chunk. A gap of more than ~1.5 screens is closed at once.
+  const followBottom = useCallback(() => {
+    if (followFrameRef.current !== null) return
+    const step = () => {
+      followFrameRef.current = null
+      const container = chatContainerRef.current
+      if (!container || !shouldAutoScrollRef.current || !isVisiblePaneRef.current) { isAutoScrollingRef.current = false; return }
+      const target = container.scrollHeight - container.clientHeight
+      const gap = target - container.scrollTop
+      if (gap <= 1) { isAutoScrollingRef.current = false; return }
+      isAutoScrollingRef.current = true
+      container.scrollTop = gap > container.clientHeight * 1.5 ? target : container.scrollTop + Math.max(2, gap * 0.22)
+      prevScrollTopRef.current = container.scrollTop
+      followFrameRef.current = requestAnimationFrame(step)
+    }
+    followFrameRef.current = requestAnimationFrame(step)
+  }, [])
+
+  useEffect(() => () => { if (followFrameRef.current !== null) cancelAnimationFrame(followFrameRef.current) }, [])
 
   // Handle scroll events to detect user scrolling
   // Updates shouldAutoScrollRef based on scroll direction
@@ -656,19 +681,22 @@ export const ChatViewInner = memo(function ChatViewInner({
     // Ignore scroll events during initialization (content loading)
     if (isInitializingScrollRef.current) return
 
-    // If user scrolls UP - disable auto-scroll immediately
-    // This works even during auto-scroll animation (user intent takes priority)
-    if (currentScrollTop < prevScrollTop) {
+    const readerUp = performance.now() < userScrollUntilRef.current && currentScrollTop < prevScrollTop
+
+    // Reaching the bottom resumes following, unless the reader is on the way up from it
+    if (!readerUp && isAtBottom()) { shouldAutoScrollRef.current = true; return }
+
+    // Only the reader's own scroll up stops following (user intent beats the glide)
+    if (readerUp) {
       shouldAutoScrollRef.current = false
+      if (followFrameRef.current !== null) { cancelAnimationFrame(followFrameRef.current); followFrameRef.current = null }
+      isAutoScrollingRef.current = false
       return
     }
 
-    // Ignore other scroll direction checks during auto-scroll animation
-    if (isAutoScrollingRef.current) return
-
-    // If user scrolls DOWN and reaches bottom - enable auto-scroll
-    shouldAutoScrollRef.current = isAtBottom()
-  }, [isAtBottom])
+    // A layout change moved us off the bottom while following: catch up
+    if (shouldAutoScrollRef.current) followBottom()
+  }, [isAtBottom, followBottom])
 
   // Scroll to bottom handler with ease-in-out animation
   const scrollToBottom = useCallback(() => {
@@ -2161,24 +2189,9 @@ export const ChatViewInner = memo(function ChatViewInner({
       if (newContentHeight === lastContentHeight) return
       lastContentHeight = newContentHeight
 
-      if (shouldAutoScrollRef.current) {
-        // Auto-scroll to bottom as content grows
-        requestAnimationFrame(() => {
-          isAutoScrollingRef.current = true
-          container.scrollTop = container.scrollHeight
-          requestAnimationFrame(() => {
-            isAutoScrollingRef.current = false
-          })
-        })
-      } else {
-        // User is scrolled up — maintain their relative position as content height changes
-        // (e.g., syntax highlighting expanding code blocks above the viewport)
-        const newScrollHeight = container.scrollHeight
-        if (newScrollHeight !== prevScrollHeight && prevScrollHeight > 0) {
-          const delta = newScrollHeight - prevScrollHeight
-          container.scrollTop = container.scrollTop + delta
-        }
-      }
+      // Following: glide to the new bottom. Scrolled up: the browser's scroll anchoring keeps what the
+      // reader looks at in place when content above changes.
+      if (shouldAutoScrollRef.current) followBottom()
       prevScrollHeight = container.scrollHeight
     })
 
@@ -2197,9 +2210,38 @@ export const ChatViewInner = memo(function ChatViewInner({
     const container = chatContainerRef.current
     if (!container) return
 
+    const mark = () => { userScrollUntilRef.current = performance.now() + 400 }
+    const onWheel = (event: WheelEvent) => {
+      mark()
+      // Scrolling up with the wheel stops following at once, even mid-glide
+      if (event.deltaY < 0 && shouldAutoScrollRef.current) {
+        shouldAutoScrollRef.current = false
+        if (followFrameRef.current !== null) { cancelAnimationFrame(followFrameRef.current); followFrameRef.current = null }
+      }
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) mark()
+    }
+    // The scrollbar: a press keeps counting as the reader's until release
+    let dragging = false
+    const onPointerDown = () => { dragging = true; mark() }
+    const onPointerMove = () => { if (dragging) mark() }
+    const onPointerUp = () => { if (dragging) { dragging = false; mark() } }
     container.addEventListener("scroll", handleScroll, { passive: true })
+    container.addEventListener("wheel", onWheel, { passive: true })
+    container.addEventListener("touchmove", mark, { passive: true })
+    container.addEventListener("keydown", onKey)
+    container.addEventListener("pointerdown", onPointerDown)
+    window.addEventListener("pointermove", onPointerMove, { passive: true })
+    window.addEventListener("pointerup", onPointerUp)
     return () => {
       container.removeEventListener("scroll", handleScroll)
+      container.removeEventListener("wheel", onWheel)
+      container.removeEventListener("touchmove", mark)
+      container.removeEventListener("keydown", onKey)
+      container.removeEventListener("pointerdown", onPointerDown)
+      window.removeEventListener("pointermove", onPointerMove)
+      window.removeEventListener("pointerup", onPointerUp)
     }
   }, [handleScroll])
 
@@ -2212,21 +2254,8 @@ export const ChatViewInner = memo(function ChatViewInner({
     if (!scrollInitializedRef.current) return
 
     // Auto-scroll during streaming if user hasn't scrolled up
-    if (shouldAutoScrollRef.current && status === "streaming") {
-      const container = chatContainerRef.current
-      if (container) {
-        // Always scroll during streaming if auto-scroll is enabled
-        // (user can disable by scrolling up)
-        requestAnimationFrame(() => {
-          isAutoScrollingRef.current = true
-          container.scrollTop = container.scrollHeight
-          requestAnimationFrame(() => {
-            isAutoScrollingRef.current = false
-          })
-        })
-      }
-    }
-  }, [isVisiblePane, messages, status, subChatId])
+    if (shouldAutoScrollRef.current && status === "streaming") followBottom()
+  }, [isVisiblePane, messages, status, subChatId, followBottom])
 
   // Scroll to bottom when QueueProcessor auto-sends a queued message.
   // QueueProcessor runs globally and can't access scroll refs, so it
@@ -3082,8 +3111,10 @@ export const ChatViewInner = memo(function ChatViewInner({
 
       {/* Stacked cards container - queue + status */}
       {shouldShowStackedCards && (
-          <div className="px-2 -mb-6 relative z-10">
+          <div className="px-2 mb-1.5 relative z-10">
             <div className="w-full max-w-2xl mx-auto px-2">
+              {/* One framed block: the cards share a single border and radius, rows split by hairlines */}
+              <div data-testid="composer-card-stack" className="overflow-hidden rounded-lg border border-border bg-muted/30 [&>*+*]:border-t [&>*+*]:border-border">
               {/* Owner messages waiting behind the main agent's turn (server-side queue) */}
               {ownerQueue.length > 0 && (
                 <OwnerQueueCard
@@ -3114,6 +3145,7 @@ export const ChatViewInner = memo(function ChatViewInner({
                   hasQueueCardAbove={queue.length > 0}
                 />
               )}
+              </div>
             </div>
           </div>
         )}

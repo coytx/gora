@@ -100,6 +100,7 @@ export const srvConnection = {
     cannotUpload: "«{name}» нельзя загрузить",
     ownerOnly: "Файлы доступны только владельцу",
     marksUnavailable: "«Помеченные» и «Недавние» сейчас недоступны",
+    gitProtected: "Внутри .git файлы не меняются: это служебная папка Git",
     noPermission: "Нет прав на этот файл",
     noSpace: "На сервере закончилось место",
     macOnly: "{what} выполняется на Mac",

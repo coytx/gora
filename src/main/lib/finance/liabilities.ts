@@ -457,6 +457,9 @@ export function createLiabilityService(database: () => Db = getDatabase, now: ()
           category: row.kind === "debt" ? tm("srvMisc.liabilities.category.debt") : kindLabel(row.kind as LiabilityKind),
           note: input.note?.trim() || row.name, date: new Date(y!, m! - 1, d!, 12),
         }).returning({ id: financeTransactions.id }).get().id
+        // The payment left (or reached) the account: its balance follows, as for any operation.
+        db.update(financeAccounts).set({ balance: sql`${financeAccounts.balance} + ${incoming ? amount : -amount}`, updatedAt: new Date(now()) })
+          .where(eq(financeAccounts.id, account.id)).run()
       }
       const payment = db.insert(financeLiabilityPayments).values({ liabilityId: row.id, date: paymentDate, amount, note: input.note?.trim() || null, transactionId }).returning().get()
       const all = paymentsOf([row.id]).get(row.id) ?? []

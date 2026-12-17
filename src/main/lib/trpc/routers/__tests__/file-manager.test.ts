@@ -1,5 +1,5 @@
 import Database from "better-sqlite3"
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
@@ -114,5 +114,34 @@ describe("fileManager router", () => {
 
   it("keeps Mac-only halves off the server", async () => {
     await expect(device.upload({ dir: "library", localPath: "/Users/x/a.jpg", key: "k" })).rejects.toMatchObject({ code: "PRECONDITION_FAILED" })
+  })
+})
+
+describe("fileManager project roots and .git", () => {
+  it("maps a project folder to its drive path on real paths, never a root, a link out, or .git", async () => {
+    await mkdir(join(base, "library", "proj", ".git"), { recursive: true })
+    await mkdir(join(base, "elsewhere"), { recursive: true })
+    await symlink(join(base, "elsewhere"), join(base, "library", "hop"))
+    expect(await device.projectRoot({ absolutePath: join(base, "library", "proj") })).toEqual({ path: "library/proj" })
+    expect(await device.projectRoot({ absolutePath: join(base, "library") })).toEqual({ path: null })
+    expect(await device.projectRoot({ absolutePath: join(base, "elsewhere") })).toEqual({ path: null })
+    expect(await device.projectRoot({ absolutePath: join(base, "library", "hop") })).toEqual({ path: null })
+    expect(await device.projectRoot({ absolutePath: join(base, "library", "proj", ".git") })).toEqual({ path: null })
+    expect(await device.projectRoot({ absolutePath: join(base, "library", "gone") })).toEqual({ path: null })
+    expect(await device.projectRoot({ absolutePath: "library/proj" })).toEqual({ path: null })
+    await expect(agent.projectRoot({ absolutePath: join(base, "library", "proj") })).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+
+  it("refuses writes inside .git and creating a .git entry, but still lists and reads", async () => {
+    await mkdir(join(base, "library", "proj", ".git"), { recursive: true })
+    await writeFile(join(base, "library", "proj", ".git", "HEAD"), "ref: refs/heads/main")
+    await writeFile(join(base, "library", "proj", "a.txt"), "a")
+    await expect(device.createFile({ dir: "library/proj/.git", name: "x" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(device.mkdir({ parent: "library/proj", name: ".git" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(device.rename({ path: "library/proj/a.txt", name: ".git" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(device.trash({ paths: ["library/proj/.git/HEAD"] })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    await expect(device.move({ paths: ["library/proj/a.txt"], to: "library/proj/.git" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+    expect((await device.readText({ path: "library/proj/.git/HEAD" })).text).toContain("refs/heads")
+    await expect(device.mkdir({ parent: "library/proj", name: "src" })).resolves.toBeTruthy()
   })
 })

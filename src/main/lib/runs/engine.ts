@@ -731,7 +731,7 @@ async function executeTurn<I extends EngineTurnInput, P>(adapter: EngineAdapter<
 async function runTurn<I extends EngineTurnInput, P>(adapter: EngineAdapter<I, P>, context: TurnContext<I, P>): Promise<RunOutcome> {
   const { run, scope, provider } = context
   // The transcript keeps the owner's text with its mention tokens; the model gets them read (mentions.ts), whatever the engine.
-  const modelPrompt = prepareMentionedPrompt(context.input.prompt, { adapterId: adapter.id, chatId: context.input.chatId, chatKind: scope.chat.kind })
+  const modelPrompt = prepareMentionedPrompt(context.input.prompt, { adapterId: adapter.id, chatId: context.input.chatId, chatKind: scope.chat.kind, subChatId: context.input.subChatId })
   const input = modelPrompt === context.input.prompt ? context.input : { ...context.input, prompt: modelPrompt }
   const turnLog = createLogger(`${adapter.id}:${run.runId.slice(-8)}`)
   context.answer.userMessageId = run.userMessage?.id ?? null

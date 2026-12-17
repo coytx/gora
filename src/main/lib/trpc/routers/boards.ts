@@ -9,6 +9,7 @@ import {
   boardSyncConflicts,
   boardSyncOutbox,
   boardTasks,
+  boardSubtasks,
 } from "../../db/schema"
 import { getDatabase } from "../../db"
 import type { BoardRemoteCredentialStore } from "../../boards/remote-credentials"
@@ -24,6 +25,7 @@ import type { RemoteBoardSyncRunResult } from "../../boards/remote-sync"
 import { tm } from "../../i18n"
 
 const idSchema = z.string().min(1)
+export type SubtaskRow = { id: string; taskId: string; title: string; done: number; position: number }
 const memberInputSchema = z.object({
   memberKey: z.string().trim().min(1),
   displayName: z.string().trim().min(1),
@@ -1114,10 +1116,124 @@ export function createBoardsRouter(options?: {
             .where(eq(boardTasks.id, inserted.id)).returning().get()
           : inserted
         if (remote) enqueueRemoteMutation(tx, board.id, "task", copy.id, "create", 0, copy)
+        // The checklist is copied with its progress (device-local, no outbox).
+        const items = tx.select().from(boardSubtasks).where(and(
+          eq(boardSubtasks.taskId, task.id), isNull(boardSubtasks.deletedAt),
+        )).orderBy(asc(boardSubtasks.position)).all() as Array<typeof boardSubtasks.$inferSelect>
+        items.forEach((item, position) => {
+          tx.insert(boardSubtasks).values({ taskId: copy.id, title: item.title, done: item.done, position }).run()
+        })
         return copy
       })
       if (boardId) publish(boardId, "local-mutation", remote)
       return copy
+    }),
+
+  // A card's checklist (migration 0073). Device-local on every board kind: the
+  // remote board sync does not carry it, so no revision/outbox bookkeeping.
+  subtasksList: publicProcedure
+    .input(z.object({ boardId: idSchema.optional(), taskId: idSchema.optional() })
+      .refine((value) => Boolean(value.boardId || value.taskId), { message: "boardId or taskId is required" }))
+    .query(({ input }) => {
+      const db = database()
+      const conditions = [isNull(boardSubtasks.deletedAt), isNull(boardTasks.deletedAt)]
+      if (input.boardId) conditions.push(eq(boardTasks.boardId, input.boardId))
+      if (input.taskId) conditions.push(eq(boardSubtasks.taskId, input.taskId))
+      return db
+        .select({
+          id: boardSubtasks.id, taskId: boardSubtasks.taskId, title: boardSubtasks.title,
+          done: boardSubtasks.done, position: boardSubtasks.position,
+        })
+        .from(boardSubtasks)
+        .innerJoin(boardTasks, eq(boardTasks.id, boardSubtasks.taskId))
+        .where(and(...conditions))
+        .orderBy(asc(boardSubtasks.position), asc(boardSubtasks.createdAt))
+        .all() as SubtaskRow[]
+    }),
+
+  subtasksAdd: publicProcedure
+    .input(z.object({ taskId: idSchema, title: z.string().trim().min(1).max(500), done: z.boolean().optional() }))
+    .mutation(({ input }) => {
+      const db = database()
+      const task = db.select().from(boardTasks).where(eq(boardTasks.id, input.taskId)).get()
+      if (!task || task.deletedAt) notFound(tm("srvConnection.boards.taskNotFound"))
+      const siblings = db.select({ position: boardSubtasks.position }).from(boardSubtasks)
+        .where(and(eq(boardSubtasks.taskId, task.id), isNull(boardSubtasks.deletedAt))).all() as Array<{ position: number }>
+      const position = siblings.reduce((next, row) => Math.max(next, row.position + 1), 0)
+      const created = db.insert(boardSubtasks).values({
+        taskId: task.id, title: input.title, done: input.done ? 1 : 0, position,
+      }).returning().get()
+      publish(task.boardId, "local-mutation")
+      return created
+    }),
+
+  subtasksUpdate: publicProcedure
+    .input(z.object({ id: idSchema, title: z.string().trim().min(1).max(500).optional(), done: z.boolean().optional() }))
+    .mutation(({ input }) => {
+      const db = database()
+      const row = db.select().from(boardSubtasks).where(eq(boardSubtasks.id, input.id)).get()
+      if (!row || row.deletedAt) notFound(tm("srvConnection.boards.taskNotFound"))
+      const patch: Record<string, unknown> = { updatedAt: new Date() }
+      if (input.title !== undefined) patch.title = input.title
+      if (input.done !== undefined) patch.done = input.done ? 1 : 0
+      const updated = db.update(boardSubtasks).set(patch).where(eq(boardSubtasks.id, input.id)).returning().get()
+      const task = db.select().from(boardTasks).where(eq(boardTasks.id, row.taskId)).get()
+      if (task) publish(task.boardId, "local-mutation")
+      return updated
+    }),
+
+  subtasksReorder: publicProcedure
+    .input(z.object({ taskId: idSchema, ids: orderedIdsSchema }))
+    .mutation(({ input }) => {
+      const db = database()
+      const task = db.select().from(boardTasks).where(eq(boardTasks.id, input.taskId)).get()
+      if (!task || task.deletedAt) notFound(tm("srvConnection.boards.taskNotFound"))
+      const changed = db.transaction((tx) => {
+        const rows = tx.select().from(boardSubtasks).where(and(
+          eq(boardSubtasks.taskId, task.id), isNull(boardSubtasks.deletedAt),
+        )).all() as Array<typeof boardSubtasks.$inferSelect>
+        const byId = new Map(rows.map((row) => [row.id, row]))
+        if (input.ids.length !== rows.length || input.ids.some((id) => !byId.has(id))) {
+          badRequest("The order must include all subtasks of this task")
+        }
+        let changed = 0
+        input.ids.forEach((id, position) => {
+          if (byId.get(id)!.position === position) return
+          changed++
+          tx.update(boardSubtasks).set({ position, updatedAt: new Date() }).where(eq(boardSubtasks.id, id)).run()
+        })
+        return changed
+      })
+      if (changed > 0) publish(task.boardId, "local-mutation")
+      return { success: true, changed }
+    }),
+
+  subtasksDelete: publicProcedure
+    .input(z.object({ id: idSchema }))
+    .mutation(({ input }) => {
+      const db = database()
+      const row = db.select().from(boardSubtasks).where(eq(boardSubtasks.id, input.id)).get()
+      if (!row || row.deletedAt) return { success: true }
+      db.update(boardSubtasks).set({ deletedAt: new Date(), updatedAt: new Date() })
+        .where(eq(boardSubtasks.id, input.id)).run()
+      const task = db.select().from(boardTasks).where(eq(boardTasks.id, row.taskId)).get()
+      if (task) publish(task.boardId, "local-mutation")
+      return { success: true }
+    }),
+
+  subtasksRestore: publicProcedure
+    .input(z.object({ id: idSchema }))
+    .mutation(({ input }) => {
+      const db = database()
+      const row = db.select().from(boardSubtasks).where(eq(boardSubtasks.id, input.id)).get()
+      if (!row) notFound(tm("srvConnection.boards.taskNotFound"))
+      const task = db.select().from(boardTasks).where(eq(boardTasks.id, row.taskId)).get()
+      if (!task || task.deletedAt) notFound(tm("srvConnection.boards.taskNotFound"))
+      if (!row.deletedAt) return row
+      const restored = db.update(boardSubtasks).set({ deletedAt: null, updatedAt: new Date() })
+        .where(eq(boardSubtasks.id, input.id)).returning().get()
+      publish(task.boardId, "local-mutation")
+      return restored
     }),
 
   tasksMove: publicProcedure

@@ -1270,6 +1270,35 @@ export const boardTasks = sqliteTable(
   ],
 )
 
+/**
+ * A card's checklist (migration 0073). Local to this device: remote boards do
+ * not sync it. Soft-deleted rows (deletedAt) back the undo toast.
+ */
+export const boardSubtasks = sqliteTable(
+  "board_subtasks",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => createId()),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => boardTasks.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    done: integer("done").notNull().default(0),
+    position: integer("position").notNull().default(0),
+    deletedAt: integer("deleted_at", { mode: "timestamp" }),
+    createdAt: integer("created_at", { mode: "timestamp" }).$defaultFn(
+      () => new Date(),
+    ),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).$defaultFn(
+      () => new Date(),
+    ),
+  },
+  (table) => [
+    index("board_subtasks_task_position_idx").on(table.taskId, table.position),
+  ],
+)
+
 export const boardsRelations = relations(boards, ({ many }) => ({
   columns: many(boardColumns),
   members: many(boardMembers),

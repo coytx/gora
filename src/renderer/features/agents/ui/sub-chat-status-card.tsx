@@ -137,9 +137,8 @@ export const SubChatStatusCard = memo(function SubChatStatusCard({
   return (
     <div
       className={cn(
-        "border border-border bg-muted/30 overflow-hidden flex flex-col border-b-0 pb-6",
-        // If queue card above - no top radius
-        hasQueueCardAbove ? "rounded-none" : "rounded-t-lg"
+        // The frame (border, radius, background) belongs to the stack wrapper in chat-view-inner
+        "overflow-hidden flex flex-col",
       )}
     >
       {/* Header - at top */}

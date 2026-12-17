@@ -81,7 +81,9 @@ describe("liabilities service", () => {
     expect(rub.totalDebt).toBe(100_000_000 - 7_884_879 + 5_000_000)
     expect(rub.owedToMe).toBe(1_000_000)
     expect(rub.monthlyObligations).toBe(8_884_879 + 250_000)
-    expect(rub.netWorth).toBe(20_000_000 + 1_000_000 - rub.totalDebt)
+    // The payment left the account, so its balance went down by it.
+    expect(db.select().from(financeAccounts).where(eq(financeAccounts.id, "a1")).get()!.balance).toBe(20_000_000 - 8_884_879)
+    expect(rub.netWorth).toBe(20_000_000 - 8_884_879 + 1_000_000 - rub.totalDebt)
     expect(o.upcoming.map((u) => u.name)).toEqual(["Tinkoff"])
   })
 

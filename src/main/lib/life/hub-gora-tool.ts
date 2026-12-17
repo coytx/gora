@@ -50,7 +50,7 @@ export const HUB_SECTION_OPERATIONS = {
   calendar: ["eventsList", "entriesList", "eventsCreate", "eventsUpdate", "eventsDelete"],
   reminders: ["create", "list", "get", "update", "complete", "reopen", "snooze", "delete", "upcoming"],
   finance: ["accountsList", "accountsCreate", "accountsUpdate", "accountsDelete", "transactionsList", "transactionsCreate", "transactionsUpdate", "transactionsDelete"],
-  boards: ["list", "get", "create", "update", "delete", "columnsList", "columnsCreate", "columnsUpdate", "columnsDelete", "tasksList", "tasksCreate", "tasksUpdate", "tasksDelete", "tasksMove", "membersList", "membersCreate", "membersUpdate", "membersArchive"],
+  boards: ["list", "get", "create", "update", "delete", "columnsList", "columnsCreate", "columnsUpdate", "columnsDelete", "tasksList", "tasksCreate", "tasksUpdate", "tasksDelete", "tasksMove", "subtasksList", "subtasksAdd", "subtasksUpdate", "subtasksReorder", "subtasksDelete", "membersList", "membersCreate", "membersUpdate", "membersArchive"],
   spaces: ["spacesList", "foldersList", "entriesList", "entriesGet", "historyList", "organizationTrash", "folderHistoryList", "spaceHistoryList"],
   library: ["overview", "pageLocation", "children", "commentsList", "sourcesList", "sourceLink", "sourceRead", "sourceRestore", "sourceDelete"],
   agents: ["list", "listEnabled", "get", "create", "update", "delete"],

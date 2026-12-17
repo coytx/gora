@@ -34,7 +34,7 @@ export const OwnerQueueCard = memo(function OwnerQueueCard({
   return (
     <div
       data-testid="owner-queue-card"
-      className={cn("border border-border border-b-0 bg-muted/30 overflow-hidden flex flex-col rounded-t-lg", !hasCardBelow && "pb-6")}
+      className="overflow-hidden flex flex-col"
     >
       <div className="flex items-center justify-between gap-2 pr-1 pl-3 min-h-8">
         <span className="text-meta text-muted-foreground min-w-0">

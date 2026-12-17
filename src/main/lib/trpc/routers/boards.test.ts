@@ -73,6 +73,7 @@ function createTestDatabase() {
     "0026_board_sync_outbox_retry.sql",
     "0031_board_remote_identity.sql",
     "0051_board_management.sql",
+    "0073_board_subtasks.sql",
   ]) {
     for (const statement of readFileSync(resolve(process.cwd(), "drizzle", migration), "utf8").split("--> statement-breakpoint")) {
       if (statement.trim()) sqlite.exec(statement)
@@ -572,5 +573,61 @@ describe("CAPTURE boards router", () => {
       assignee_id: "local-member",
       participant_ids: '["local-member"]',
     })
+  })
+
+  it("keeps a card's checklist: add, toggle, rename, reorder, delete with undo, per-board list", async () => {
+    const board = await caller.create({ title: "Home" })
+    const column = await caller.columnsCreate({ boardId: board.id, title: "Inbox" })
+    const task = await caller.tasksCreate({ boardId: board.id, columnId: column.id, title: "Trip" })
+    const other = await caller.tasksCreate({ boardId: board.id, columnId: column.id, title: "Other" })
+
+    const a = await caller.subtasksAdd({ taskId: task.id, title: "  Tickets " })
+    const b = await caller.subtasksAdd({ taskId: task.id, title: "Hotel" })
+    const c = await caller.subtasksAdd({ taskId: task.id, title: "Bags", done: true })
+    await caller.subtasksAdd({ taskId: other.id, title: "Elsewhere" })
+    expect([a.position, b.position, c.position]).toEqual([0, 1, 2])
+    expect(a.title).toBe("Tickets")
+    await expect(caller.subtasksAdd({ taskId: task.id, title: "   " })).rejects.toThrow()
+
+    expect((await caller.subtasksList({ taskId: task.id })).map((row) => [row.title, row.done]))
+      .toEqual([["Tickets", 0], ["Hotel", 0], ["Bags", 1]])
+    expect(await caller.subtasksList({ boardId: board.id })).toHaveLength(4)
+    await expect(caller.subtasksList({})).rejects.toThrow()
+
+    await caller.subtasksUpdate({ id: a.id, done: true })
+    await caller.subtasksUpdate({ id: b.id, title: "Hotel Roma" })
+    await caller.subtasksReorder({ taskId: task.id, ids: [c.id, a.id, b.id] })
+    expect((await caller.subtasksList({ taskId: task.id })).map((row) => [row.title, row.done]))
+      .toEqual([["Bags", 1], ["Tickets", 1], ["Hotel Roma", 0]])
+    await expect(caller.subtasksReorder({ taskId: task.id, ids: [c.id, a.id] })).rejects.toThrow()
+    await expect(caller.subtasksReorder({ taskId: task.id, ids: [c.id, a.id, "nope"] })).rejects.toThrow()
+
+    await caller.subtasksDelete({ id: a.id })
+    expect(await caller.subtasksList({ taskId: task.id })).toHaveLength(2)
+    await caller.subtasksRestore({ id: a.id })
+    expect(await caller.subtasksList({ taskId: task.id })).toHaveLength(3)
+
+    // A new item goes after the last one; deleted cards hide their checklist.
+    const d = await caller.subtasksAdd({ taskId: task.id, title: "Visa" })
+    expect(d.position).toBe(3)
+    await caller.tasksDelete({ id: other.id })
+    expect(await caller.subtasksList({ boardId: board.id })).toHaveLength(4)
+    await expect(caller.subtasksAdd({ taskId: other.id, title: "x" })).rejects.toThrow()
+    // Local only: nothing is queued for sync.
+    expect(sqlite.prepare("SELECT COUNT(*) AS count FROM board_sync_outbox").get()).toEqual({ count: 0 })
+  })
+
+  it("copies the checklist with its progress when a card is duplicated", async () => {
+    const board = await caller.create({ title: "Home" })
+    const column = await caller.columnsCreate({ boardId: board.id, title: "Inbox" })
+    const task = await caller.tasksCreate({ boardId: board.id, columnId: column.id, title: "Trip" })
+    const a = await caller.subtasksAdd({ taskId: task.id, title: "Tickets", done: true })
+    await caller.subtasksAdd({ taskId: task.id, title: "Hotel" })
+    const gone = await caller.subtasksAdd({ taskId: task.id, title: "Dropped" })
+    await caller.subtasksDelete({ id: gone.id })
+    const copy = await caller.tasksDuplicate({ id: task.id })
+    expect((await caller.subtasksList({ taskId: copy.id })).map((row) => [row.title, row.done, row.position]))
+      .toEqual([["Tickets", 1, 0], ["Hotel", 0, 1]])
+    expect((await caller.subtasksList({ taskId: task.id })).map((row) => row.id)).toContain(a.id)
   })
 })

@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FolderInput,
   KanbanSquare,
+  ListChecks,
   Pencil,
   Plus,
   RefreshCw,
@@ -65,6 +66,8 @@ import {
   isBoardInteractionActive,
 } from "./boards-sync-refresh"
 import { DateTimeField } from "./time-field"
+import { SubtaskChecklist } from "./subtask-checklist"
+import { subtaskProgress, type SubtaskItem } from "./subtask-helpers"
 import { EntityActionsButton, EntityContextMenu, type EntityAction } from "./entity-actions"
 import { DatePicker } from "../../components/ui/date-picker"
 import { useGuardedSetSection, useSectionOn } from "../modules/modules-state"
@@ -316,6 +319,20 @@ export function BoardsView() {
     [allTasks, pendingDeletion],
   )
 
+  const { data: allSubtasks = [] } = trpc.boards.subtasksList.useQuery(
+    { boardId: selectedBoardId! },
+    boardQueryOptions,
+  )
+  const subtasksByTask = useMemo(() => {
+    const map = new Map<string, SubtaskItem[]>()
+    for (const item of allSubtasks as SubtaskItem[]) {
+      const list = map.get(item.taskId)
+      if (list) list.push(item)
+      else map.set(item.taskId, [item])
+    }
+    return map
+  }, [allSubtasks])
+
   const { data: members = [] } = trpc.boards.membersList.useQuery(
     { boardId: selectedBoardId! },
     boardQueryOptions,
@@ -352,6 +369,7 @@ export function BoardsView() {
     if (id) {
       void utils.boards.columnsList.invalidate({ boardId: id })
       void utils.boards.tasksList.invalidate({ boardId: id })
+      void utils.boards.subtasksList.invalidate()
       void utils.boards.membersList.invalidate({ boardId: id })
       void utils.boards.remoteConflictsList.invalidate({ boardId: id })
       void utils.boards.remoteSyncStatus.invalidate({ boardId: id })
@@ -1210,6 +1228,7 @@ export function BoardsView() {
                         const assignee = task.assigneeId
                           ? (members as BoardMemberRow[]).find((member) => member.id === task.assigneeId)?.displayName ?? t("calendarBoards.boards.unknown")
                           : null
+                        const checklist = subtaskProgress(subtasksByTask.get(task.id))
                         return (
                           <div key={task.id} className="contents">
                           {dropIndex === taskIndex && dropLine}
@@ -1253,7 +1272,7 @@ export function BoardsView() {
                                     {task.description}
                                   </span>
                                 )}
-                                {(label || assignee || participants.length > 0) && (
+                                {(label || assignee || participants.length > 0 || checklist) && (
                                   <span className="mt-2 flex flex-wrap items-center gap-1 text-meta">
                                     {label && tone && (
                                       <span
@@ -1262,6 +1281,18 @@ export function BoardsView() {
                                       >
                                         <CalendarDays className="size-3" />
                                         {label}
+                                      </span>
+                                    )}
+                                    {checklist && (
+                                      <span
+                                        className={cn(
+                                          "inline-flex h-5 items-center gap-1 rounded-sm bg-foreground/5 px-1.5 tabular-nums",
+                                          checklist.done === checklist.total ? "text-foreground" : "text-muted-foreground",
+                                        )}
+                                        title={t("calendarBoards.boards.subtaskProgress", { done: checklist.done, total: checklist.total })}
+                                      >
+                                        <ListChecks className="size-3" />
+                                        {checklist.done}/{checklist.total}
                                       </span>
                                     )}
                                     {assignee && (
@@ -1482,6 +1513,7 @@ export function BoardsView() {
                     rows={4}
                   />
                 </label>
+                <SubtaskChecklist taskId={editingTask.id} />
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-body font-medium">{t("calendarBoards.boards.due")}</span>

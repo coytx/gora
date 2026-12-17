@@ -22,6 +22,8 @@ import { getAppOption } from "@/components/open-in-button"
 import { ChevronRight, FileAudio, FileCode, FileIcon, FileImage, FileJson, FileText, FileVideo, FileWarning, Folder, FolderOpen, FolderSearch, MoreHorizontal } from "../../../icons/gora"
 import { fileSearchDialogOpenAtom } from "../../agents/atoms"
 import { fileTreeExpandedAtomFamily } from "../atoms"
+import { collectDropped, dragHasFiles, uploadTargetDir } from "./project-upload-client"
+import { useProjectUpload } from "./use-project-upload"
 import { confirmDialog } from "../../../components/ui/confirm-dialog"
 import { SkeletonRows } from "../../../components/ui/skeleton-list"
 import {
@@ -60,6 +62,8 @@ interface FilesTabProps {
   onCursorChange?: (path: string | null) => void
   /** A folder was picked among the matches: the tree shows it, so the filter should go */
   onLeaveFilter?: () => void
+  /** An entry went away here (deleted or renamed): its absolute path, so a viewer showing it can close */
+  onPathRemoved?: (absolutePath: string) => void
 }
 
 export interface FilesTabHandle {
@@ -73,6 +77,8 @@ export interface FilesTabHandle {
   collapseAll: () => void
   /** List the open folders again */
   refresh: () => void
+  /** Open the file picker; what is chosen goes into the folder the cursor is in (the project's root without one) */
+  upload: () => void
   /** Keys typed in the filter field that belong to the list of matches (↑ ↓ Enter). True when the key was used */
   filterKey: (key: string) => boolean
 }
@@ -193,6 +199,7 @@ const TreeRow = memo(function TreeRow({
   expanded,
   touch,
   menuLabel,
+  dropTarget,
   onRowClick,
 }: {
   node: FileTreeNode
@@ -202,6 +209,8 @@ const TreeRow = memo(function TreeRow({
   expanded: boolean
   touch: boolean
   menuLabel: string
+  /** A drop of files would land in this folder */
+  dropTarget: boolean
   onRowClick: (node: FileTreeNode) => void
 }) {
   const isFolder = node.type === "folder"
@@ -215,10 +224,11 @@ const TreeRow = memo(function TreeRow({
       data-path={node.path}
       data-kind={node.type}
       data-cursor={focused ? "" : undefined}
+      data-drop={dropTarget ? "" : undefined}
       // The tree keeps the DOM focus (its keys work), a row never takes it
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => onRowClick(node)}
-      className={cn(ROW_BASE, touch ? "h-11 text-body" : "h-[26px] text-caption", rowTone(focused, active, node.muted))}
+      className={cn(ROW_BASE, touch ? "h-11 text-body" : "h-[26px] text-caption", rowTone(focused, active, node.muted), dropTarget && "bg-accent/15 ring-1 ring-inset ring-accent")}
       style={{ paddingLeft: ROW_PAD_PX + depth * INDENT_PX }}
     >
       {/* Indent guides: one hairline per level above this row, under the parent's chevron */}
@@ -323,6 +333,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
   touch = false,
   onCursorChange,
   onLeaveFilter,
+  onPathRemoved,
 }, ref) {
   const t = useT()
   // activePath = file currently open in viewer (secondary highlight), derived from prop
@@ -381,8 +392,13 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
   const openInAppMutation = trpc.external.openInApp.useMutation()
   const openInFinderMutation = trpc.external.openInFinder.useMutation()
   const renameMutation = trpc.files.renameFile.useMutation()
+  const createFileMutation = trpc.files.createFile.useMutation()
+  const createFolderMutation = trpc.files.createFolder.useMutation()
+  /** «Новый файл» / «Новая папка»: the folder (relative to the project, "" = its root) the name is asked for */
+  const [createTarget, setCreateTarget] = useState<{ dir: string; kind: "file" | "folder" } | null>(null)
   const deleteMutation = trpc.files.deleteFile.useMutation()
   const trpcUtils = trpc.useUtils()
+  const [dropDir, setDropDir] = useState<string | null>(null)
 
   // ---- Data ----
   // A light listing per opened folder (files.listDir): no scan of the whole project, no polling. The lists refresh
@@ -569,6 +585,38 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     return true
   }, [filtering, matches, matchCursor, pickMatch])
 
+  // ── Upload from this device: a drop of Finder files on the tree, or the picker ──
+  const projectName = useMemo(() => (worktreePath ? worktreePath.split("/").filter(Boolean).pop() ?? worktreePath : ""), [worktreePath])
+  const upload = useProjectUpload(worktreePath, refreshListing)
+  /** The folder under the pointer (a file's folder), else the one the cursor is in, else the root. */
+  const uploadTarget = useCallback((from: Element | null) => {
+    const row = from?.closest<HTMLElement>("[data-path]") ?? scrollRef.current?.querySelector<HTMLElement>("[data-cursor]") ?? null
+    const dir = row ? uploadTargetDir({ path: row.dataset.path!, type: row.dataset.kind === "folder" ? "folder" : "file" }) : ""
+    return { dir, name: dir ? dir.split("/").pop()! : projectName }
+  }, [projectName])
+  const pickUpload = useCallback(() => {
+    const target = uploadTarget(null)
+    upload.pick(target.dir, target.name)
+  }, [upload, uploadTarget])
+  const onDragOver = useCallback((e: React.DragEvent) => {
+    if (!upload.enabled || !dragHasFiles(e.dataTransfer.types)) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = "copy"
+    setDropDir(uploadTarget(e.target as Element).dir)
+  }, [upload.enabled, uploadTarget])
+  const onDragLeave = useCallback((e: React.DragEvent) => {
+    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropDir(null)
+  }, [])
+  const onDrop = useCallback((e: React.DragEvent) => {
+    if (!upload.enabled || !dragHasFiles(e.dataTransfer.types)) return
+    e.preventDefault()
+    e.stopPropagation()
+    setDropDir(null)
+    const target = uploadTarget(e.target as Element)
+    // The entries are read first, while the event still holds them.
+    void collectDropped(e.dataTransfer).then((items) => upload.run(items, target.dir, target.name))
+  }, [upload, uploadTarget])
+
   // Expose actions to parent
   useImperativeHandle(ref, () => ({
     toggleExpandCollapse,
@@ -577,8 +625,9 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     reveal,
     collapseAll,
     refresh: refreshListing,
+    upload: pickUpload,
     filterKey,
-  }), [toggleExpandCollapse, openSearch, isAllExpanded, reveal, collapseAll, refreshListing, filterKey])
+  }), [toggleExpandCollapse, openSearch, isAllExpanded, reveal, collapseAll, refreshListing, pickUpload, filterKey])
 
   // The breadcrumbs follow the cursor
   useEffect(() => {
@@ -654,6 +703,17 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
         setRenameTarget(node)
         break
 
+      case "new-file":
+      case "new-folder":
+        setCreateTarget({ dir: uploadTargetDir(node), kind: action === "new-file" ? "file" : "folder" })
+        break
+
+      case "upload-here": {
+        const dir = uploadTargetDir(node)
+        upload.pick(dir, dir ? dir.split("/").pop()! : projectName)
+        break
+      }
+
       case "delete": {
         void confirmDialog({
           title: t("shell.filesTab.trash.title", { name: node.name }),
@@ -667,6 +727,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
             {
               onSuccess: () => {
                 toast.success(t("shell.filesTab.trash.done", { name: node.name }))
+                onPathRemoved?.(absolutePath)
                 invalidateFiles()
               },
               onError: (err) => {
@@ -678,7 +739,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
         break
       }
     }
-  }, [toAbsolute, activateFile, reveal, onLeaveFilter, openInAppMutation, openInFinderMutation, preferredEditor, deleteMutation, invalidateFiles, t])
+  }, [toAbsolute, activateFile, reveal, onLeaveFilter, onPathRemoved, openInAppMutation, openInFinderMutation, preferredEditor, deleteMutation, invalidateFiles, t])
 
   const handleRenameSave = useCallback(async (newName: string) => {
     if (!renameTarget || !worktreePath) return
@@ -687,6 +748,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     try {
       await renameMutation.mutateAsync({ absolutePath, newName })
       toast.success(t("shell.filesTab.renamedTo", { name: newName }))
+      onPathRemoved?.(absolutePath)
 
       // Update expanded paths: replace old path prefix with new
       const oldPath = renameTarget.path
@@ -723,7 +785,26 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     } finally {
       setRenameLoading(false)
     }
-  }, [renameTarget, worktreePath, toAbsolute, renameMutation, invalidateFiles, setExpandedPaths, t])
+  }, [renameTarget, worktreePath, toAbsolute, renameMutation, onPathRemoved, invalidateFiles, setExpandedPaths, t])
+
+  const handleCreateSave = useCallback(async (name: string) => {
+    if (!createTarget || !worktreePath) return
+    const parentDir = createTarget.dir ? toAbsolute(createTarget.dir) : worktreePath
+    try {
+      const mutation = createTarget.kind === "file" ? createFileMutation : createFolderMutation
+      await mutation.mutateAsync({ parentDir, name })
+    } catch (err: any) {
+      toast.error(err?.data?.code === "CONFLICT" ? t("shell.filesTab.nameTaken") : t("shell.filesTab.createFailed"), { description: err?.data?.code === "CONFLICT" ? undefined : err?.message })
+      throw err // Keep the dialog open
+    }
+    const rel = createTarget.dir ? createTarget.dir + "/" + name : name
+    toast.success(t(createTarget.kind === "file" ? "shell.filesTab.createdFile" : "shell.filesTab.createdFolder", { name }))
+    invalidateFiles()
+    setCreateTarget(null)
+    reveal(rel)
+    // A new file opens like a click on it
+    if (createTarget.kind === "file") activateFile(rel)
+  }, [createTarget, worktreePath, toAbsolute, createFileMutation, createFolderMutation, invalidateFiles, reveal, activateFile, t])
 
   // ---- Keyboard (VS Code behaviour) ----
 
@@ -894,8 +975,8 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     const row = (e.target as Element).closest<HTMLElement>("[data-path]")
     const node = row ? nodeByPath.get(row.dataset.path!) : undefined
     if (!node) {
-      // Nothing under the pointer: no menu of ours (and Radix opens none)
-      e.preventDefault()
+      // Empty space: the menu of the project's root (new file, new folder, upload)
+      setMenuNode(null)
       return
     }
     setMenuNode(node)
@@ -904,6 +985,9 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
   const menuAction = (action: string) => () => {
     if (menuNode) handleContextAction(action, menuNode)
   }
+  /** The root of the project stands in for the row when the menu was opened on empty space */
+  const ROOT_NODE: FileTreeNode = { id: "", name: projectName, path: "", type: "folder" } as FileTreeNode
+  const createAction = (action: string) => () => handleContextAction(action, menuNode ?? ROOT_NODE)
 
   // ---- Render ----
 
@@ -975,6 +1059,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
             expanded={node.type === "folder" && expandedPaths.has(node.path)}
             touch={touch}
             menuLabel={menuLabel}
+            dropTarget={dropDir !== null && node.type === "folder" && node.path === dropDir}
             onRowClick={handleRowClick}
           />
         ))}
@@ -986,12 +1071,33 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     <div className={cn("flex flex-col h-full min-w-0 overflow-hidden", className)}>
       <ContextMenu>
         <ContextMenuTrigger asChild>
-          <div ref={scrollRef} onContextMenu={handleContextMenu} className="flex-1 overflow-y-auto overflow-x-hidden pb-2">
+          <div
+            ref={scrollRef}
+            onContextMenu={handleContextMenu}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+            data-files-drop={dropDir !== null ? "" : undefined}
+            className={cn("relative flex-1 overflow-y-auto overflow-x-hidden pb-2", dropDir === "" && "bg-accent/10 ring-1 ring-inset ring-accent")}
+          >
             {body}
+            {/* Empty space under the rows: a right click here is the menu of the project's root */}
+            {!filtering && tree.length > 0 && <div aria-hidden className="h-12" data-files-empty-space="" />}
+            {dropDir !== null && (
+              <div className="pointer-events-none sticky bottom-2 mx-2 mt-2 flex justify-center">
+                <span className="rounded-md border border-accent bg-background px-2.5 py-1 text-meta text-foreground shadow-sm" data-files-drop-hint="">
+                  {t("shell.filesTab.upload.dropHere", { name: dropDir ? dropDir.split("/").pop()! : projectName })}
+                </span>
+              </div>
+            )}
           </div>
         </ContextMenuTrigger>
-        {menuNode && (
-          <ContextMenuContent className="w-56">
+        <ContextMenuContent className="w-56">
+          <ContextMenuItem onClick={createAction("new-file")}>{t("shell.filesTab.newFile")}</ContextMenuItem>
+          <ContextMenuItem onClick={createAction("new-folder")}>{t("shell.filesTab.newFolder")}</ContextMenuItem>
+          {upload.enabled && <ContextMenuItem onClick={createAction("upload-here")}>{t("shell.filesTab.uploadHere")}</ContextMenuItem>}
+          {menuNode && <ContextMenuSeparator />}
+          {menuNode && (<>
             {menuNode.type === "file" && (
               <ContextMenuItem onClick={menuAction("open-preview")}>{t("shell.filesTab.openInPreview")}</ContextMenuItem>
             )}
@@ -1008,9 +1114,19 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
             <ContextMenuItem onClick={menuAction("delete")} className="data-[highlighted]:bg-negative/10 data-[highlighted]:text-negative">
               {t("shell.filesTab.deleteEllipsis")}
             </ContextMenuItem>
-          </ContextMenuContent>
-        )}
+          </>)}
+        </ContextMenuContent>
       </ContextMenu>
+
+      {/* New file / new folder */}
+      <RenameDialog
+        isOpen={!!createTarget}
+        onClose={() => setCreateTarget(null)}
+        onSave={handleCreateSave}
+        currentName=""
+        title={createTarget?.kind === "folder" ? t("shell.filesTab.newFolder") : t("shell.filesTab.newFile")}
+        placeholder={createTarget?.kind === "folder" ? t("shell.filesTab.newFolderHint") : t("shell.filesTab.newFileHint")}
+      />
 
       {/* Rename Dialog */}
       <RenameDialog

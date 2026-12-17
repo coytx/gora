@@ -149,10 +149,8 @@ export const AgentQueueIndicator = memo(function AgentQueueIndicator({
   return (
     <div
       className={cn(
-        "border border-border bg-muted/30 overflow-hidden flex flex-col rounded-t-lg",
-        // If status card below - no bottom border/radius, no padding
-        // If no status card - need pb-6 for input overlap
-        hasStatusCardBelow ? "border-b-0" : "border-b-0 pb-6"
+        // The frame (border, radius, background) belongs to the stack wrapper in chat-view-inner
+        "overflow-hidden flex flex-col"
       )}
     >
       {/* Header - at top */}

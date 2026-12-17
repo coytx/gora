@@ -19,6 +19,8 @@ vi.mock("./asset-viewer-body", () => ({
     </div>
   ),
 }))
+vi.mock("./use-project-drive", () => ({ useProjectDrive: () => null, driveFileOf: () => null }))
+vi.mock("../../files/files-code-editor", () => ({ FilesCodeEditor: () => null }))
 vi.mock("../../../lib/hotkeys", () => ({ useResolvedHotkeyDisplay: () => null }))
 vi.mock("../../details-sidebar/sections/files-tab", () => ({
   FilesTab: ({ worktreePath, onSelectFile }: { worktreePath: string; onSelectFile: (p: string) => void }) => (
@@ -222,8 +224,8 @@ describe("the tree's own row: filter, view, breadcrumbs", () => {
 
   it("has the filter field and the view menu, and no title of its own (the dock's strip is the header)", async () => {
     await render()
-    expect(document.querySelector<HTMLInputElement>("[data-files-filter]")?.placeholder).toBe("Найти файл")
-    expect(document.querySelector("[data-files-view]")?.textContent).toBe("Имя")
+    expect(document.querySelector<HTMLInputElement>("[data-files-filter]")?.placeholder).toBe("Фильтр или ? для поиска")
+    expect(document.querySelector("[data-files-view]")?.getAttribute("aria-label")).toBe("Ещё")
     expect(document.querySelector("h1, h2, h3")).toBeNull()
   })
 
@@ -262,6 +264,6 @@ describe("the tree's own row: filter, view, breadcrumbs", () => {
     const store = createStore()
     store.set(filesViewAtom, { by: "type", desc: true, foldersFirst: false, showMuted: false })
     await render({}, store)
-    expect(document.querySelector("[data-files-view]")?.textContent).toBe("Тип")
+    expect(document.querySelector("[data-files-view]")).not.toBeNull()
   })
 })

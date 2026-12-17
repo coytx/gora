@@ -129,7 +129,9 @@ describe("verify tool", () => {
     const sug = await executeVerify({ action: "suggest" }, scope(bare).s) as { yaml: string }
     expect(sug.yaml).toMatch(/id: typecheck/)
     expect(sug.yaml).toMatch(/test-e2e/)
-    expect(await executeVerify({ command: "ls" }, { ...scope(root).s, cwd: tmpdir() })).toMatchObject({ ok: false })
+    // Outside git: the command still runs, uncached; other actions still need git.
+    expect(await executeVerify({ command: "ls" }, { ...scope(root).s, cwd: tmpdir() })).toMatchObject({ ok: true, uncached: true, exitCode: 0 })
+    expect(await executeVerify({ action: "status" }, { ...scope(root).s, cwd: tmpdir() })).toMatchObject({ ok: false })
   })
   it("summarizes the ledger for the orchestrator: verified vs stale vs failed", async () => {
     const root = makeRepo(REPO)

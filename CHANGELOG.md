@@ -8,6 +8,24 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.119] - 2026-12-18
+
+### Added
+- Board cards get subtasks: a checklist under the description, a «2/5» progress chip on the card, and the same operations for agents through the hub tool.
+- Project Files dock: an editor beside the file tree (tree on the right in a wide dock), a header with breadcrumbs, collapse-all, tree toggle and a «…» menu (go to file, tree side, word wrap, autosave, tab size); create files and folders, rename, delete to the server trash.
+- Upload from this device into a project folder on the server: drop files or folders from Finder onto the tree or use Upload, sent in 1 MiB chunks with progress and a 200 MB limit.
+- Agents can build Rust and native code: a C toolchain in the server image and user toolchains under HOME on PATH.
+
+### Changed
+- Pasted long text reaches every engine: the server reads the pasted chip's file and puts its text into the prompt instead of passing a path the agent cannot open.
+- Finance: an account balance follows its operations (income adds, expenses and debt payments take; edits, deletes and restores move it back).
+- The chat follows a streaming answer smoothly; only the reader scrolling up stops it, and collapsing blocks no longer throw the view up.
+- The composer's card stack is one framed block above the composer.
+
+### Fixed
+- File lists of large folders no longer freeze the server for 25–35 s and drop every client: project roots for visibility checks are cached.
+- fileManager writes refuse any path inside `.git`.
+
 ## [0.0.118] - 2026-12-17
 
 ### Added

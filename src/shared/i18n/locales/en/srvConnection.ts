@@ -102,6 +102,7 @@ export const srvConnection: Messages<typeof source> = {
     cannotUpload: "“{name}” can't be uploaded",
     ownerOnly: "Files are only available to the owner",
     marksUnavailable: "“Starred” and “Recent” aren't available right now",
+    gitProtected: "Files inside .git are not changed here: it is Git's own folder",
     noPermission: "You don't have permission for this file",
     noSpace: "The server is out of space",
     macOnly: "{what} is only available on your Mac",
