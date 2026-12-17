@@ -6,7 +6,7 @@ import { useAtomValue } from "jotai"
 import { toast } from "sonner"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../components/ui/tooltip"
 import { ProviderBrandMark } from "../../components/ui/provider-brand-mark"
-import { Activity, Cpu, Download, Globe, Play, Plug, RefreshCw, Server, Terminal } from "../../icons/gora"
+import { Activity, BackgroundTasks, Cpu, Download, Globe, Plug, RefreshCw, Server, Terminal } from "../../icons/gora"
 import { isFullscreenAtom, statusBarEnabledAtom } from "../../lib/atoms"
 import { useLocale, useT } from "../../lib/i18n"
 import { isServerTargetBlocked, useRuntimeTarget, type RuntimeTargetStatus } from "../../lib/runtime-target"
@@ -165,7 +165,7 @@ function SystemItems({ status, local }: { status: SystemStatus; local: boolean }
         aria-label={t("shell.statusBar.runs.tip", { count: runs.active })}
         tip={<><Title>{runs.active > 0 ? t("shell.statusBar.runs.tip", { count: runs.active }) : t("shell.statusBar.runs.none")}</Title>{runs.subagents > 0 && <Line>{t("shell.statusBar.runs.subagents", { count: runs.subagents })}</Line>}<Line>{t("shell.statusBar.runs.open")}</Line></>}
       >
-        <Play aria-hidden="true" />
+        <BackgroundTasks aria-hidden="true" />
         <span>{runs.active}</span>
       </Item>
       {terminals > 0 && (

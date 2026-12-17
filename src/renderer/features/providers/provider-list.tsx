@@ -17,6 +17,7 @@ import { settingsRouteAtom } from "../settings/settings-state"
 import { SettingsDisclosure, SettingsSection } from "../settings/settings-layout"
 import { LimitsPage } from "../limits/limits-page"
 import { ClaudeCodeCard } from "./claude-code-card"
+import { GithubCard } from "./github-card"
 import { AcpAgentsCard } from "./acp-agents-card"
 import { AddProviderDialog } from "./add-provider-dialog"
 import { ProviderStatus } from "./provider-card"
@@ -134,6 +135,7 @@ export function ProvidersPage({ anchor }: { anchor?: string }) {
     <LimitsPage title={t("providersPage.limitsTitle")} />
 
     <ClaudeCodeCard />
+    <GithubCard />
     <AcpAgentsCard />
 
     <SettingsDisclosure id="advanced" title={t("providersPage.advancedTitle")} description={t("providersPage.advancedDescription")} open={anchor === "advanced" || anchor === "acp"}>

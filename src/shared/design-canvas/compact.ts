@@ -14,10 +14,11 @@
  * the field goes to `raw={...}`.
  * Pure TypeScript: no disk, no browser.
  */
-import { sortKeys } from "./format"
-import { FIELD_ORDER, FIELD_SCHEMAS, normalizeColor, TOKEN_RE, type CanvasNode, type FieldName, type NodeType, type Paint } from "./model"
+import { nodeLine, sortKeys } from "./format"
+import { FIELD_DEFAULTS, FIELD_ORDER, FIELD_SCHEMAS, normalizeColor, TOKEN_RE, type CanvasNode, type FieldName, type NodeType, type Paint } from "./model"
 import { CANVAS_ICON_NAMES } from "./canvas-icons"
 import { suggestToken } from "./tokens"
+import { BUILTIN_FONT, RADIUS, SHADOWS, SHADOW_NAMES, SPACE, TEXT_STYLES, TEXT_STYLE_NAMES } from "./scales"
 
 export interface SceneIssue { line: number; message: string; hint?: string }
 
@@ -122,7 +123,7 @@ const ID_PREFIX: Record<string, string> = { FRAME: "f", RECTANGLE: "r", ELLIPSE:
 export const TYPE_LABEL: Record<string, string> = { FRAME: "Frame", RECTANGLE: "Rectangle", ELLIPSE: "Ellipse", LINE: "Line", REGULAR_POLYGON: "Polygon", STAR: "Star", VECTOR: "Vector", BOOLEAN_OPERATION: "Boolean", TEXT: "Text", GROUP: "Group", SECTION: "Section", COMPONENT: "Component", COMPONENT_SET: "Component set", SLICE: "Slice", UNSUPPORTED: "Unsupported", INSTANCE: "Instance" }
 const PRINT_WORD: Record<string, string> = { FRAME: "frame", RECTANGLE: "rect", ELLIPSE: "ellipse", LINE: "line", REGULAR_POLYGON: "poly", STAR: "star", VECTOR: "vec", BOOLEAN_OPERATION: "bool", TEXT: "text", GROUP: "group", SECTION: "section", COMPONENT: "component", COMPONENT_SET: "componentset", SLICE: "slice", UNSUPPORTED: "unsupported", INSTANCE: "comp" }
 
-const FLAGS = new Set(["row", "col", "column", "wrap", "abs", "grow", "clip", "noclip", "hide", "lock", "mask", "u", "underline", "strike", "italic", "i", "back", "on", "stack"])
+const FLAGS = new Set(["row", "col", "column", "wrap", "abs", "grow", "clip", "noclip", "hide", "lock", "mask", "u", "underline", "strike", "italic", "i", "back", "on", "stack", "wide", "switch", "chev", "dot", "disabled", "loading", "pressed", "selected", "focus", "line", "status", "inset"])
 
 const NAMED: Record<string, string> = { white: "#ffffff", black: "#000000", red: "#e5484d", green: "#30a46c", blue: "#0034ff", gray: "#8b8d98", grey: "#8b8d98", orange: "#f76b15", yellow: "#ffc53d", transparent: "#00000000", purple: "#8e4ec6", pink: "#d6409f" }
 const WEIGHTS: Record<string, number> = { thin: 100, light: 300, regular: 400, normal: 400, medium: 500, semibold: 600, bold: 700, extrabold: 800, black: 900 }
@@ -130,7 +131,7 @@ const WEIGHTS: Record<string, number> = { thin: 100, light: 300, regular: 400, n
 // ---------------------------------------------------------------------------------------------------------------------------------
 // context
 // ---------------------------------------------------------------------------------------------------------------------------------
-export type CompHook = (name: string, kvs: Array<[string, string]>, flags: Set<string>) =>
+export type CompHook = (name: string, kvs: Array<[string, string]>, flags: Set<string>, parent?: SceneParent | null) =>
   | { kind: "macro"; scene: string; /** keys and flags of the line the macro uses up (not passed on to its first node) */ drop?: string[] }
   | { kind: "instance"; componentId: string; overrides?: Record<string, Record<string, unknown>>; rest: Array<[string, string]>; own?: Partial<Record<FieldName, unknown>> }
   | { kind: "error"; message: string; hint?: string }
@@ -145,6 +146,10 @@ export interface ExpandCtx {
   boardRef?(ref: string): { id: string; screen?: string } | null
   /** The text a board is named by in `go=`: its screen key or `board:<id>`. */
   boardRefOf?(id: string): string | null
+  /** Families the page carries besides the built-in Geist and PT Sans (downloaded fonts): any other family is drawn in Geist, and the scene says so. */
+  fonts?: readonly string[]
+  /** Size words the project adds to the built-in ones (`space.m`, `radius.card` variables of the brand): `pad=` and `r=` read them first. */
+  scales?: { space?: Record<string, number>; radius?: Record<string, number> }
   /** Token names that exist (for hints on `$unknown`). */
   vars?: readonly string[]
   comp?: CompHook
@@ -165,10 +170,15 @@ const num = (v: string, what = "a number"): number => {
   if (!m) throw new Bad(`${JSON.stringify(v)} is not ${what}`, "numbers are plain: 12, -4, 0.5 (px is allowed)")
   return Number(m[1])
 }
-const nums = (v: string, min: number, max: number, what: string): number[] => {
+const nums = (v: string, min: number, max: number, what: string, words?: Readonly<Record<string, number>>): number[] => {
   const parts = v.split(",").map((s) => s.trim()).filter((s) => s !== "")
   if (parts.length < min || parts.length > max) throw new Bad(`${what} takes ${min === max ? min : `${min}-${max}`} numbers, got ${parts.length}`)
-  return parts.map((p) => num(p))
+  return parts.map((p) => {
+    const w = words?.[p.toLowerCase()]
+    if (w !== undefined) return w
+    if (words && /^[a-z][a-z0-9]*$/i.test(p)) throw new Bad(`${what}=${v}: "${p}" is not a size word`, `${what} words: ${Object.keys(words).join(" ")}; or a number`)
+    return num(p)
+  })
 }
 
 function colorOf(v: string): string {
@@ -268,13 +278,13 @@ const ANIMS: Record<string, { type: string; direction?: string }> = {
 const ANIM_PRINT = ["push-left", "push-right", "push-up", "push-down", "slide-left", "slide-right", "slide-up", "slide-down", "fade", "smart"]
 
 /** Every key the table knows (for hints). */
-export const SCENE_KEYS = ["x", "y", "w", "h", "gap", "pad", "wrap", "jc", "ai", "abs", "grow", "clip", "noclip", "fill", "stroke", "dash", "sides", "r", "smooth", "op", "blend", "rot", "shadow", "ishadow", "blur", "bblur", "mask", "font", "c", "ta", "va", "ls", "lh", "case", "u", "strike", "italic", "auto", "lines", "go", "on", "anim", "ms", "ease", "bind", "data", "repeat", "role", "note", "icon", "hide", "lock", "constraints", "raw", "n", "grid", "src", "d", "pts", "bool", "id", "minw", "maxw", "minh", "maxh"] as const
+export const SCENE_KEYS = ["x", "y", "w", "h", "gap", "pad", "wrap", "jc", "ai", "abs", "grow", "clip", "noclip", "fill", "stroke", "dash", "sides", "r", "smooth", "op", "blend", "rot", "shadow", "ishadow", "blur", "bblur", "mask", "font", "c", "ta", "va", "ls", "lh", "case", "u", "strike", "italic", "auto", "lines", "go", "on", "anim", "ms", "ease", "bind", "data", "repeat", "role", "note", "icon", "hide", "t", "lock", "constraints", "raw", "n", "grid", "src", "d", "pts", "bool", "id", "minw", "maxw", "minh", "maxh"] as const
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // expanding one line
 // ---------------------------------------------------------------------------------------------------------------------------------
 type Draft = Record<string, unknown> & { style?: Record<string, unknown>; gora?: Record<string, unknown> }
-interface Local { explicitW: boolean; explicitH: boolean; goTarget?: string; trigger?: string; anim?: string; ms?: number; ease?: string; warn: (m: string, hint?: string) => void }
+interface Local { scales?: ExpandCtx["scales"]; explicitW: boolean; explicitH: boolean; /** x or y was written (not raw) */ xy?: boolean; fonts?: readonly string[]; goTarget?: string; trigger?: string; anim?: string; ms?: number; ease?: string; warn: (m: string, hint?: string) => void }
 type Safe = { safeParse: (x: unknown) => { success: boolean; data?: unknown; error?: { issues: Array<{ message: string; path: Array<string | number> }> } } }
 
 const setStyle = (d: Draft, k: string, v: unknown): void => { d.style = { ...(d.style ?? {}), [k]: v } }
@@ -289,8 +299,8 @@ const pick = <T>(table: Record<string, T>, v: string, what: string, hint: string
 function applyKey(d: Draft, key: string, val: string, type: NodeType, loc: Local): void {
   const k = key.toLowerCase()
   switch (k) {
-    case "x": d.x = num(val); return
-    case "y": d.y = num(val); return
+    case "x": d.x = num(val); loc.xy = true; return
+    case "y": d.y = num(val); loc.xy = true; return
     case "w": case "width": case "h": case "height": {
       const horizontal = k.startsWith("w")
       const word = val.trim().toLowerCase()
@@ -308,9 +318,9 @@ function applyKey(d: Draft, key: string, val: string, type: NodeType, loc: Local
     case "maxw": d.maxWidth = num(val); return
     case "minh": d.minHeight = num(val); return
     case "maxh": d.maxHeight = num(val); return
-    case "gap": { const [a, b] = nums(val, 1, 2, "gap"); d.itemSpacing = a; if (b !== undefined) d.counterAxisSpacing = b; return }
+    case "gap": { const [a, b] = nums(val, 1, 2, "gap", { ...SPACE, ...loc.scales?.space }); d.itemSpacing = a; if (b !== undefined) d.counterAxisSpacing = b; return }
     case "pad": case "padding": {
-      const p = nums(val, 1, 4, "pad")
+      const p = nums(val, 1, 4, "pad", { ...SPACE, ...loc.scales?.space })
       const [t, r, b, l] = p.length === 1 ? [p[0]!, p[0]!, p[0]!, p[0]!] : p.length === 2 ? [p[0]!, p[1]!, p[0]!, p[1]!] : p.length === 3 ? [p[0]!, p[1]!, p[2]!, p[1]!] : [p[0]!, p[1]!, p[2]!, p[3]!]
       d.paddingTop = t; d.paddingRight = r; d.paddingBottom = b; d.paddingLeft = l
       return
@@ -335,7 +345,7 @@ function applyKey(d: Draft, key: string, val: string, type: NodeType, loc: Local
     case "dash": d.strokeDashes = nums(val, 1, 6, "dash"); return
     case "sides": { const s = nums(val, 4, 4, "sides"); d.individualStrokeWeights = { top: s[0]!, right: s[1]!, bottom: s[2]!, left: s[3]! }; return }
     case "r": case "radius": case "round": {
-      const p = nums(val, 1, 4, "r")
+      const p = nums(val, 1, 4, "r", { ...RADIUS, ...loc.scales?.radius })
       if (p.length === 1) d.cornerRadius = p[0]!
       else if (p.length === 4) d.rectangleCornerRadii = p
       else throw new Bad("r takes 1 or 4 numbers: r=12 or r=12,12,0,0 (top-left, top-right, bottom-right, bottom-left)")
@@ -346,6 +356,13 @@ function applyKey(d: Draft, key: string, val: string, type: NodeType, loc: Local
     case "blend": d.blendMode = pick(BLEND_WORDS, val, "blend", Object.keys(BLEND_WORDS).slice(0, 6).join(", ")); return
     case "rot": case "rotate": case "rotation": d.rotation = num(val.replace("deg", "")); return
     case "shadow": case "ishadow": {
+      const word = val.trim().toLowerCase()
+      if (k === "shadow" && SHADOWS[word]) {
+        d.effects = [...((d.effects as unknown[]) ?? []), ...SHADOWS[word]!.map((e) => ({ type: "DROP_SHADOW", visible: true, color: e.color, offset: { x: 0, y: e.y }, radius: e.blur, spread: e.spread ?? 0, blendMode: "NORMAL" }))]
+        return
+      }
+      if (word === "none") { d.effects = []; return }
+      if (/^[a-z]+$/.test(word)) throw new Bad(`shadow=${val}: not known`, `shadow=${SHADOW_NAMES.join("|")} or x,y,blur[,spread],colour`)
       const parts = splitTop(val).map((s) => s.trim())
       if (parts.length < 4 || parts.length > 5) throw new Bad(`${k}=${val}: use x,y,blur[,spread],colour`, "shadow=0,4,12,#0003")
       const color = colorOf(parts[parts.length - 1]!)
@@ -357,13 +374,25 @@ function applyKey(d: Draft, key: string, val: string, type: NodeType, loc: Local
     case "mask": { d.isMask = true; d.maskType = pick({ alpha: "ALPHA", lum: "LUMINANCE", luminance: "LUMINANCE", vec: "VECTOR", vector: "VECTOR", "": "ALPHA", true: "ALPHA" }, val, "mask", "alpha, lum, vec"); return }
     case "font": {
       const m = /^(?:"([^"]+)"|([^/]*))(?:\/([^/]*))?(?:\/([^/]*))?(?:\/([^/]*))?$/.exec(val.trim())
-      if (!m) throw new Bad(`font=${val}: use family/weight/size[/line-height]`, "font=PT Sans/700/28")
+      if (!m) throw new Bad(`font=${val}: use family/weight/size[/line-height]`, "font=Geist/600/20, or a style word: t=title|h|body|label|sub|cap")
       const fam = (m[1] ?? m[2] ?? "").trim()
-      if (fam) setStyle(d, "fontFamily", fam)
+      if (fam) {
+        setStyle(d, "fontFamily", fam)
+        if (loc.fonts && fam !== BUILTIN_FONT && fam !== "PT Sans" && !loc.fonts.includes(fam)) loc.warn(`font ${fam} is not on the page: the text is drawn in ${BUILTIN_FONT}`, "leave the family out (Geist) or download the font first")
+      }
       const wv = m[3]?.trim().toLowerCase()
       if (wv) setStyle(d, "fontWeight", WEIGHTS[wv] ?? num(wv, "a weight like 400 or bold"))
       if (m[4]?.trim()) setStyle(d, "fontSize", num(m[4]))
       if (m[5]?.trim()) { setStyle(d, "lineHeightPx", num(m[5])); setStyle(d, "lineHeightUnit", "PIXELS") }
+      return
+    }
+    case "ts": case "t": {
+      const st = TEXT_STYLES[val.trim().toLowerCase()]
+      if (!st) throw new Bad(`t=${val}: not a text style`, `t=${TEXT_STYLE_NAMES.join("|")}`)
+      setStyle(d, "fontFamily", BUILTIN_FONT); setStyle(d, "fontWeight", st.weight); setStyle(d, "fontSize", st.size)
+      setStyle(d, "lineHeightPx", st.lineHeight); setStyle(d, "lineHeightUnit", "PIXELS")
+      if (st.letterSpacing !== undefined) setStyle(d, "letterSpacing", st.letterSpacing)
+      if (st.color) d.fills = [{ type: "SOLID", color: st.color }]
       return
     }
     case "size": case "fs": case "fontsize": setStyle(d, "fontSize", num(val)); return
@@ -440,6 +469,38 @@ function applyKey(d: Draft, key: string, val: string, type: NodeType, loc: Local
   void type
 }
 
+/** The call of a kit macro as text, without ids: `comp Button "Войти" wide`. */
+function kitCallText(toks: Tok[], name: string): string {
+  const out: string[] = ["comp", name]
+  let skipped = false
+  for (const t of toks.slice(1)) {
+    if (t.kind === "word" && (/^#[A-Za-z0-9_.:;-]+$/.test(t.text))) continue
+    if (t.kind === "kv" && t.key!.toLowerCase() === "id") continue
+    if (!skipped && t.kind === "word" && t.text === name) { skipped = true; continue }
+    if (t.kind === "str") out.push(JSON.stringify(t.text))
+    else if (t.kind === "kv") out.push(`${t.key}=${quoteIf(t.text)}`)
+    else out.push(t.text)
+  }
+  return out.join(" ")
+}
+
+function findSlot(n: SceneNode, name = "@slot"): { parent: SceneNode; index: number } | null {
+  for (let i = 0; i < n.children.length; i++) {
+    const c = n.children[i]!
+    if (c.toks[0]?.text === name) return { parent: n, index: i }
+    const r = findSlot(c, name)
+    if (r) return r
+  }
+  return null
+}
+/** An overlay among the children of a macro (a Sheet, a Dialog, a Fab, a Toast or anything `abs`): it goes after the content, on top. */
+const OVERLAYS = new Set(["sheet", "dialog", "fab", "toast"])
+function isOverlayLine(c: SceneNode): boolean {
+  const [a, b] = c.toks
+  const name = a?.kind === "word" && a.text.toLowerCase() === "comp" ? b?.text : a?.text
+  return c.toks.some((t) => t.kind === "word" && t.text === "abs") || (name !== undefined && OVERLAYS.has(name.toLowerCase()))
+}
+
 const roundN = (n: number): number => Math.round(n * 100) / 100
 const estimateTextWidth = (chars: string, size: number): number => Math.max(1, Math.round(chars.split("\n").reduce((m, l) => Math.max(m, l.length), 0) * size * 0.56 + 2))
 
@@ -471,9 +532,19 @@ function goActions(loc: Local, ctx: ExpandCtx, d: Draft): void {
 
 /** Finish a draft: context defaults (a column child fills its width, a text takes a font). */
 function finish(d: Draft, type: NodeType, parent: SceneParent | null, loc: Local): void {
+  // x,y inside an auto-layout parent were silently ignored (the node sat in the flow): they mean "place it here", so the node is absolute
+  if (loc.xy && parent !== null && parent.layout !== null && d.layoutPositioning === undefined) {
+    d.layoutPositioning = "ABSOLUTE"
+    loc.warn("x,y inside an auto-layout parent: the node is absolute (abs)", "write abs yourself to say it on purpose, or drop x,y to keep the node in the flow")
+  }
   const flow = parent !== null && parent.layout !== null && d.layoutPositioning !== "ABSOLUTE"
+  // what the renderer has no use for is said, not swallowed
+  if (type === "FRAME" && d.layoutMode === undefined && (d.itemSpacing !== undefined || d.paddingTop !== undefined || d.primaryAxisAlignItems !== undefined || d.counterAxisAlignItems !== undefined)) {
+    loc.warn("gap, pad, jc and ai do nothing on a frame without a direction", "write row or col (frame -> col) to lay the children out")
+  }
+  if (type === "TEXT" && ((d.strokes as unknown[] | undefined)?.length || d.cornerRadius !== undefined)) loc.warn("a text has no stroke or radius: wrap it in a frame", "col pad=m r=l stroke=$border/1/in")
   if (type === "TEXT") {
-    if (!d.style || d.style.fontFamily === undefined) setStyle(d, "fontFamily", "PT Sans")
+    if (!d.style || d.style.fontFamily === undefined) setStyle(d, "fontFamily", BUILTIN_FONT)
     if (d.style!.fontWeight === undefined) setStyle(d, "fontWeight", 400)
     if (d.style!.fontSize === undefined) setStyle(d, "fontSize", 16)
     if (d.fills === undefined) d.fills = [{ type: "SOLID", color: "$fg" }]
@@ -576,7 +647,8 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
       const kl = k.toLowerCase()
       if (kl === "id") { idTok = v; continue }
       if (kl === "n" || kl === "name") { nameTok = v; continue }
-      if (kl === "t" || kl === "text" || kl === "characters") { strTok = v; continue }
+      if (kl === "t" && typeSpec === "TEXT" && TEXT_STYLES[v.trim().toLowerCase()]) { kvList.push(["ts", v]); continue }
+      if ((kl === "t" || kl === "text" || kl === "characters") && typeSpec !== "comp" && typeSpec !== "inst") { strTok = v; continue }
       if ((kl === "comp" || kl === "component") && (typeSpec === "inst" || typeSpec === "comp")) { compName = v; continue }
       kvList.push([k, v])
     }
@@ -588,8 +660,8 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
       instance = { componentId: compName }
     } else if (typeSpec === "comp") {
       if (!compName) { err(sn.no, "comp needs a component name: comp Button label=\"OK\""); return null }
-      const hit = ctx.comp?.(compName, kvList, flags) ?? null
-      if (!hit) { err(sn.no, `no component "${compName}"`, "kit: Button Input Chip ListRow Badge Divider Avatar Icon Card AppBar TabBar; yours: declare with the component action, then comp <name>"); return null }
+      const hit = ctx.comp?.(compName, strTok !== null ? [["_", strTok], ...kvList] : kvList, flags, parent) ?? null
+      if (!hit) { err(sn.no, `no component "${compName}"`, "kit: Button IconButton Input Search Chip Badge Avatar Divider Icon ListRow SettingRow SectionHeader Card Section AppBar TabBar Segmented Screen Sheet Dialog Fab Bubble ToolStep Composer QuestionCard EmptyState Banner Skeleton Toast StatusDot; yours: declare with the component action, then comp <name>"); return null }
       if (hit.kind === "error") { err(sn.no, hit.message, hit.hint); return null }
       if (hit.kind === "macro") {
         // the macro's lines replace this line; the keys of this line are appended to its first line, its children go under it
@@ -601,15 +673,27 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
         let skipped = false
         for (const t of own) {
           if (!skipped && t.kind === "word" && t.text === compName) { skipped = true; continue }
+          if (t.kind === "str") continue // the positional text was handed to the macro as `_`
           if (hit.drop && ((t.kind === "kv" && hit.drop.includes(t.key!.toLowerCase())) || (t.kind === "word" && hit.drop.includes(t.text.toLowerCase())))) continue
           if (t.kind === "kv" && ["comp", "component"].includes(t.key!.toLowerCase())) continue
           extra.push(t)
         }
         head.toks = [...head.toks, ...extra]
-        head.children = [...head.children, ...sn.children]
+        // `@slot` in the macro's lines is where the children of the line go (else they follow the macro's own)
+        const slot = findSlot(head)
+        const abs = findSlot(head, "@abs")
+        const content = abs ? sn.children.filter((c) => !isOverlayLine(c)) : sn.children
+        const overlays = abs ? sn.children.filter(isOverlayLine) : []
+        // the markers go first from the back, so the indices of the one in front stay right
+        const marks = [slot && { at: slot, kids: content }, abs && { at: abs, kids: overlays }].filter((m): m is { at: { parent: SceneNode; index: number }; kids: SceneNode[] } => !!m)
+        if (!slot) head.children = [...head.children, ...content]
+        for (const m of marks.sort((x, y) => (x.at.parent === y.at.parent ? y.at.index - x.at.index : 0))) m.at.parent.children.splice(m.at.index, 1, ...m.kids)
         const tag = (n: SceneNode): void => { n.no = sn.no; n.children.forEach(tag) }
         tag(head)
-        return expandLine(head, parentId, parent)
+        const made = expandLine(head, parentId, parent)
+        // the call is kept on the root (`gora.kit`), so a read prints the one line again while the subtree is still what the call makes
+        if (made) made.node = { ...made.node, gora: { ...(made.node.gora ?? {}), kit: kitCallText(sn.toks, compName) } } as CanvasNode
+        return made
       }
       instance = { componentId: hit.componentId, ...(hit.overrides ? { overrides: hit.overrides } : {}), ...(hit.own ? { own: hit.own } : {}) }
       activeKvs = hit.rest
@@ -617,7 +701,7 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
 
     const type: NodeType = typeSpec === "comp" || typeSpec === "inst" ? "INSTANCE" : typeSpec
     const draft: Draft = {}
-    const loc: Local = { explicitW: false, explicitH: false, warn }
+    const loc: Local = { explicitW: false, explicitH: false, warn, ...(ctx.fonts ? { fonts: ctx.fonts } : {}), ...(ctx.scales ? { scales: ctx.scales } : {}) }
     if (layoutWord) draft.layoutMode = layoutWord
     if (flags.has("row")) draft.layoutMode = "HORIZONTAL"
     if (flags.has("col") || flags.has("column") || flags.has("stack")) draft.layoutMode = "VERTICAL"
@@ -631,10 +715,11 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
     if (flags.has("u") || flags.has("underline")) setStyle(draft, "textDecoration", "UNDERLINE")
     if (flags.has("strike")) setStyle(draft, "textDecoration", "STRIKETHROUGH")
     if (flags.has("italic") || flags.has("i")) setStyle(draft, "italic", true)
-    if (pos) { draft.x = pos[0]; draft.y = pos[1] }
+    if (pos) { draft.x = pos[0]; draft.y = pos[1]; loc.xy = true }
     if (size) { draft.w = size[0]; draft.h = size[1]; loc.explicitW = true; loc.explicitH = true }
     if (instance?.own) Object.assign(draft, instance.own)
-    for (const [k, v] of activeKvs) {
+    // a text style first, so the keys written after it (c=, size=) refine it
+    for (const [k, v] of [...activeKvs].sort((a, b) => Number(b[0] === "ts") - Number(a[0] === "ts"))) {
       try { applyKey(draft, k, v, type, loc) } catch (e) { if (e instanceof Bad) err(sn.no, e.message, e.hint); else throw e }
     }
     // `grow`: fill the parent's main axis (after the keys, so a stray size cannot undo it)
@@ -692,6 +777,8 @@ export interface CompactCtx {
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(sortKeys(a)) === JSON.stringify(sortKeys(b))
+/** A field of a stored node against the same field of an expansion: a value the file drops (a zero padding, a default) equals no value. */
+const sameField = (f: FieldName, a: unknown, b: unknown): boolean => same(a, b) || (a === undefined && f in FIELD_DEFAULTS && same(FIELD_DEFAULTS[f], b)) || (b === undefined && f in FIELD_DEFAULTS && same(FIELD_DEFAULTS[f], a))
 const nn = (n: number): string => String(roundN(n))
 const numList = (a: number[]): string => a.map(nn).join(",")
 
@@ -723,6 +810,13 @@ const paintsText = (ps: Paint[] | undefined): string | null => {
   if (ps.length === 0) return "none"
   const parts = ps.map(paintText)
   return parts.every((p): p is string => p !== null) ? parts.join(",") : null
+}
+
+/** The named text style a style is exactly (Geist, weight, size, line height in pixels, spacing), or null. */
+function styleName(s: NonNullable<CanvasNode["style"]>): string | null {
+  if (s.fontFamily !== BUILTIN_FONT || s.lineHeightUnit !== "PIXELS") return null
+  for (const [name, sp] of Object.entries(TEXT_STYLES)) if (s.fontWeight === sp.weight && s.fontSize === sp.size && s.lineHeightPx === sp.lineHeight && s.letterSpacing === sp.letterSpacing) return name
+  return null
 }
 
 interface Printer { fields: FieldName[]; tokens: (n: CanvasNode, ctx: CompactCtx, parent: SceneParent | null) => string[] | null }
@@ -811,13 +905,17 @@ const GROUPS: Printer[] = [
     if (!n.style) return []
     const s = n.style
     const out: string[] = []
-    if (s.fontFamily !== undefined || s.fontWeight !== undefined || s.fontSize !== undefined) {
+    const named = styleName(s)
+    if (named) {
+      out.push(`t=${named}`)
+      if (s.letterSpacing !== undefined && s.letterSpacing !== TEXT_STYLES[named]!.letterSpacing) out.push(`ls=${nn(s.letterSpacing)}`)
+    } else if (s.fontFamily !== undefined || s.fontWeight !== undefined || s.fontSize !== undefined) {
       const fam = s.fontFamily ?? ""
       let f = `${/[\s"=()/]/.test(fam) ? JSON.stringify(fam) : fam}/${s.fontWeight ?? ""}/${s.fontSize ?? ""}`
       if (s.lineHeightPx !== undefined) { if (s.lineHeightUnit !== "PIXELS") return null; f += `/${nn(s.lineHeightPx)}` }
       out.push(`font=${f}`)
     } else if (s.lineHeightPx !== undefined) out.push(`lh=${nn(s.lineHeightPx)}`)
-    if (s.letterSpacing !== undefined) out.push(`ls=${nn(s.letterSpacing)}`)
+    if (!named && s.letterSpacing !== undefined) out.push(`ls=${nn(s.letterSpacing)}`)
     if (s.textAlignHorizontal) out.push(`ta=${({ LEFT: "left", CENTER: "center", RIGHT: "right", JUSTIFIED: "just" } as Record<string, string>)[s.textAlignHorizontal]}`)
     if (s.textAlignVertical) out.push(`va=${({ TOP: "top", CENTER: "mid", BOTTOM: "bottom" } as Record<string, string>)[s.textAlignVertical]}`)
     if (s.textCase) { const w = ({ UPPER: "upper", LOWER: "lower", TITLE: "title", ORIGINAL: "none", SMALL_CAPS: "smallcaps" } as Record<string, string | undefined>)[s.textCase]; if (!w) return null; out.push(`case=${w}`) }
@@ -893,7 +991,8 @@ function verifyCtx(ctx: CompactCtx, node: CanvasNode): ExpandCtx {
 }
 
 /** One node as one scene line (no indentation). */
-export function compactNode(node: CanvasNode, ctx: CompactCtx = {}, parent: SceneParent | null = null): string {
+export function compactNode(node0: CanvasNode, ctx: CompactCtx = {}, parent: SceneParent | null = null): string {
+  const node = withoutKit(node0)
   const lossless = ctx.lossless !== false
   const comp = node.type === "INSTANCE" ? ctx.compPrint?.(node) ?? null : null
   const defaultName = node.type === "TEXT" ? String(node.characters ?? "").replace(/\s+/g, " ").trim().slice(0, 40) || TYPE_LABEL.TEXT! : node.type === "INSTANCE" ? (comp?.name ?? TYPE_LABEL.INSTANCE!) : TYPE_LABEL[node.type] ?? node.type
@@ -915,11 +1014,14 @@ export function compactNode(node: CanvasNode, ctx: CompactCtx = {}, parent: Scen
       if (t) out.push(...t)
       else skip.add(i)
     })
+    // a named style brings its own muted colour: `t=sub c=$muted` is just `t=sub`
+    const ts = out.find((t) => t.startsWith("t="))
+    if (ts && node.type === "TEXT") { const c = TEXT_STYLES[ts.slice(2)]?.color; const i = c ? out.indexOf(`c=${c}`) : -1; if (i >= 0) out.splice(i, 1) }
     if (comp) { for (const [k, v] of comp.kvs) out.push(`${k}=${quoteIf(v)}`); out.push(...(comp.flags ?? [])) }
     return out
   }
   const rec = node as unknown as Record<string, unknown>
-  const diff = (built: CanvasNode | undefined): FieldName[] => FIELD_ORDER.filter((f) => f !== "ext" && !same(rec[f], (built as unknown as Record<string, unknown> | undefined)?.[f]))
+  const diff = (built: CanvasNode | undefined): FieldName[] => FIELD_ORDER.filter((f) => f !== "ext" && !sameField(f, rec[f], (built as unknown as Record<string, unknown> | undefined)?.[f]))
   let tokens = tokensOf()
   let built: CanvasNode | undefined
   for (let round = 0; round <= GROUPS.length + 1; round++) {
@@ -939,7 +1041,7 @@ export function compactNode(node: CanvasNode, ctx: CompactCtx = {}, parent: Scen
   const builtRec = (built ?? {}) as unknown as Record<string, unknown>
   for (const f of FIELD_ORDER) {
     if (f === "ext") continue
-    if (!same(rec[f], builtRec[f])) rest[f] = rec[f] === undefined ? null : rec[f]
+    if (!sameField(f, rec[f], builtRec[f])) rest[f] = rec[f] === undefined ? null : rec[f]
   }
   // a raw size switches the context defaults off, so the sizing modes it would have got must be said too
   if ("w" in rest && !("layoutSizingHorizontal" in rest)) rest.layoutSizingHorizontal = rec.layoutSizingHorizontal === undefined ? null : rec.layoutSizingHorizontal
@@ -949,6 +1051,112 @@ export function compactNode(node: CanvasNode, ctx: CompactCtx = {}, parent: Scen
   if (hasExt) rest.ext = node.ext
   if (Object.keys(rest).length) extra.push(lossless ? `raw=${JSON.stringify(rest)}` : `+raw(${Object.keys(rest).length})`)
   return [...head, ...tokens, ...extra].join(" ")
+}
+
+/**
+ * A node a kit macro made (`gora.kit` holds its call): the call as one line when the stored subtree is still exactly what the call
+ * expands to. The children the line was given (the slot of a Card, a Sheet, a Screen ...) come back as `user`, to be printed under it.
+ * Anything the agent changed inside (a text edited, a node added or moved) makes it a mismatch, and the nodes print as they are.
+ */
+function matchKit(root: CanvasNode, byParent: Map<string, CanvasNode[]>, ctx: CompactCtx, parent: SceneParent | null): { line: string; user: CanvasNode[] } | null {
+  const call = root.gora?.kit
+  if (typeof call !== "string" || !ctx.comp) return null
+  let counter = 0
+  const ectx: ExpandCtx = { newId: (p) => `${p}~${++counter}`, claimId: (id) => id, boardRef: ctx.boardRef, boardRefOf: ctx.boardRefOf, comp: ctx.comp }
+  const probe = expandScene(`${call}\n  frame #__slot 1x1\n  frame #__abs 1x1 abs 0,0`, ectx, { parent })
+  if (probe.errors.length || !probe.nodes.length) return null
+  const pKids = new Map<string, CanvasNode[]>()
+  for (const n of probe.nodes) if (n.p !== undefined) { const l = pKids.get(n.p); if (l) l.push(n); else pKids.set(n.p, [n]) }
+  const user: CanvasNode[] = []
+  const sentinel = (n: CanvasNode): boolean => n.id === "__slot" || n.id === "__abs"
+  // the canonical line of both, ids aside: the file drops zero paddings and defaults, an expansion has them
+  const equal = (s: CanvasNode, p: CanvasNode): boolean => nodeLine({ ...s, id: "-", p: undefined } as CanvasNode) === nodeLine({ ...p, id: "-", p: undefined } as CanvasNode)
+  const walk = (s: CanvasNode, p: CanvasNode, isRoot = false): boolean => {
+    if (!isRoot && !equal(s, p)) return false
+    const sc = byParent.get(s.id) ?? [], pc = pKids.get(p.id) ?? []
+    const sent = pc.filter(sentinel).length
+    const extra = sc.length - (pc.length - sent)
+    if (extra < 0 || (sent === 0 && extra !== 0)) return false
+    let si = 0, took = false
+    for (const c of pc) {
+      if (sentinel(c)) { if (!took) { user.push(...sc.slice(si, si + extra)); si += extra; took = true } continue }
+      const k = sc[si++]
+      if (!k || !walk(k, c)) return false
+    }
+    return true
+  }
+  if (!walk(root, probe.nodes[0]!, true)) return null
+  const toks = tokenizeLine(call)
+  const text = (t: Tok): string => (t.kind === "str" ? JSON.stringify(t.text) : t.kind === "kv" ? `${t.key}=${quoteIf(t.text)}` : t.text)
+  // the root may carry more than the call says (a link, a bind, a move, a width set later): those fields follow the call as tokens, if they say it exactly
+  let extra: string[] = []
+  const probeRoot = probe.nodes[0]!
+  if (!equal(withoutKit(root), withoutKit(probeRoot))) {
+    const tokensOf = (n: CanvasNode): Tok[] => tokenizeLine(compactNode(n, ctx, parent)).slice(2)
+    const have = new Set(tokensOf({ ...probeRoot, id: root.id }).map(text))
+    extra = tokensOf(root).filter((t) => !have.has(text(t))).map(text)
+    const check = expandScene([call, ...extra].join(" "), ectx, { parent })
+    if (check.errors.length || !check.nodes[0] || !equal(withoutKit(root), withoutKit(check.nodes[0]))) return null
+  }
+  const line = ["comp", ...toks.slice(1, 2).map((t) => t.text), `#${root.id}`, ...toks.slice(2).map(text), ...extra].join(" ")
+  return { line, user }
+}
+/** The node without the record of the call that made it (a node printed as itself no longer is that call). */
+function withoutKit(n: CanvasNode): CanvasNode {
+  if (n.gora?.kit === undefined) return n
+  const { kit: _k, ...rest } = n.gora as Record<string, unknown>
+  void _k
+  const { gora: _g, ...others } = n as unknown as Record<string, unknown>
+  void _g
+  return (Object.keys(rest).length ? { ...others, gora: rest } : others) as unknown as CanvasNode
+}
+
+/** The props of a `set` that name keys of a kit call (`label=..`, `icon=..`, `on`) and the rest of it (`w=fill`, `fill=..`), which stays a plain patch. */
+export function splitKitEdits(props: string | Array<[string, string]>, keys: readonly string[]): { edits: Array<[string, string]>; rest: string | Array<[string, string]> } {
+  const toks: Tok[] = typeof props === "string" ? tokenizeLine(props) : props.map(([k, v]) => ({ kind: "kv" as const, key: k, text: v }))
+  const edits: Array<[string, string]> = []
+  const rest: Tok[] = []
+  for (const t of toks) {
+    if (t.kind === "kv" && keys.includes(t.key!.toLowerCase())) edits.push([t.key!, t.text])
+    else if (t.kind === "word" && keys.includes(t.text.toLowerCase())) edits.push([t.text, "true"])
+    else rest.push(t)
+  }
+  const text = (t: Tok): string => (t.kind === "str" ? JSON.stringify(t.text) : t.kind === "kv" ? `${t.key}=${quoteIf(t.text)}` : t.text)
+  return { edits, rest: typeof props === "string" ? rest.map(text).join(" ") : rest.filter((t) => t.kind === "kv").map((t) => [t.key!, t.text] as [string, string]) }
+}
+
+/**
+ * `set` on a node a kit macro made: the call with the new props, expanded again in place of the old subtree. The children the line was
+ * given are kept (ids too). Null when the subtree is no longer what its call makes (edited by hand): then nothing is replaced.
+ */
+export function reKit(nodes: CanvasNode[], rootId: string, edits: Array<[string, string]>, ctx: ExpandCtx & CompactCtx, parent: SceneParent | null): { nodes: CanvasNode[]; removed: string[]; errors: SceneIssue[]; warnings: SceneIssue[] } | null {
+  const sub = subtreeOf(nodes, rootId)
+  const root = sub[0]
+  const call = root?.gora?.kit
+  if (!root || typeof call !== "string") return null
+  const byParent = new Map<string, CanvasNode[]>()
+  for (const n of sub) if (n.p !== undefined) { const l = byParent.get(n.p); if (l) l.push(n); else byParent.set(n.p, [n]) }
+  const m = matchKit(root, byParent, ctx, parent)
+  if (!m) return null
+  const toks = tokenizeLine(call)
+  for (const [k, v] of edits) {
+    const kl = k.toLowerCase()
+    const strAt = toks.findIndex((t, i) => i > 1 && t.kind === "str")
+    if (["text", "label", "title", "_"].includes(kl) && strAt >= 0) { toks[strAt] = { kind: "str", text: v }; continue }
+    for (let i = toks.length - 1; i > 1; i--) if ((toks[i]!.kind === "kv" && toks[i]!.key!.toLowerCase() === kl) || (toks[i]!.kind === "word" && toks[i]!.text.toLowerCase() === kl)) toks.splice(i, 1)
+    if (["text", "label", "title", "_"].includes(kl)) toks.splice(2, 0, { kind: "str", text: v })
+    else toks.push({ kind: "kv", key: k, text: v })
+  }
+  const line = ["comp", toks[1]!.text, `#${rootId}`, ...toks.slice(2).map((t) => (t.kind === "str" ? JSON.stringify(t.text) : t.kind === "kv" ? `${t.key}=${quoteIf(t.text)}` : t.text))].join(" ")
+  const kids = m.user.map((k) => compactTree(subtreeOf(nodes, k.id), ctx, k.id).split("\n").map((l) => `  ${l}`).join("\n"))
+  const oldIds = new Set(sub.map((n) => n.id))
+  const ectx: ExpandCtx = { ...ctx, claimId: (id) => (oldIds.has(id) ? id : ctx.claimId(id)) }
+  const res = expandScene([line, ...kids].join("\n"), ectx, { parentId: root.p ?? null, parent })
+  if (res.errors.length) return { nodes: [], removed: [], errors: res.errors, warnings: res.warnings }
+  const first = nodes.findIndex((n) => n.id === rootId)
+  const rest = nodes.filter((n) => !oldIds.has(n.id))
+  const before = nodes.slice(0, first).filter((n) => !oldIds.has(n.id)).length
+  return { nodes: [...rest.slice(0, before), ...res.nodes, ...rest.slice(before)], removed: [...oldIds].filter((id) => !res.nodes.some((n) => n.id === id)), errors: [], warnings: res.warnings }
 }
 
 /** A whole subtree (nodes in z-order, parent before children) as a scene text. `rootId` starts at that node (default: the first). */
@@ -961,6 +1169,13 @@ export function compactTree(nodes: CanvasNode[], ctx: CompactCtx = {}, rootId?: 
   if (!root) return ""
   const lines: string[] = []
   const walk = (n: CanvasNode, depth: number, parent: SceneParent | null): void => {
+    const kit = n.gora?.kit !== undefined ? matchKit(n, byParent, ctx, parent) : null
+    if (kit) {
+      lines.push("  ".repeat(depth) + kit.line)
+      const pinfo = parentOf(n)
+      for (const k of kit.user) walk(k, depth + 1, pinfo)
+      return
+    }
     lines.push("  ".repeat(depth) + compactNode(n, ctx, parent))
     if (n.type === "INSTANCE") return
     const pinfo = parentOf(n)
@@ -996,7 +1211,7 @@ export function expandPatch(current: CanvasNode, input: string | Array<[string, 
   const errors: string[] = []
   const warnings: SceneIssue[] = []
   const draft: Draft = {}
-  const loc: Local = { explicitW: false, explicitH: false, warn: (message, hint) => { warnings.push({ line: 1, message, ...(hint ? { hint } : {}) }) } }
+  const loc: Local = { explicitW: false, explicitH: false, ...(ctx.scales ? { scales: ctx.scales } : {}), warn: (message, hint) => { warnings.push({ line: 1, message, ...(hint ? { hint } : {}) }) } }
   const toks: Tok[] = typeof input === "string" ? tokenizeLine(input) : input.map(([k, v]) => ({ kind: "kv" as const, key: k, text: v }))
   let name: string | undefined
   let chars: string | undefined
@@ -1029,11 +1244,16 @@ export function expandPatch(current: CanvasNode, input: string | Array<[string, 
     const k = t.key!.toLowerCase()
     try {
       if (k === "n" || k === "name") name = t.text
+      else if (k === "t" && current.type === "TEXT" && TEXT_STYLES[t.text.trim().toLowerCase()]) applyKey(draft, "ts", t.text, current.type, loc)
       else if (k === "t" || k === "text" || k === "characters") chars = t.text
       else applyKey(draft, t.key!, t.text, current.type, loc)
     } catch (e) { if (e instanceof Bad) errors.push(`${t.key}=${t.text}: ${e.message}${e.hint ? ` (${e.hint})` : ""}`); else throw e }
   }
   goActions(loc, ctx, draft)
+  if ((draft.x !== undefined || draft.y !== undefined) && parent?.layout && current.layoutPositioning !== "ABSOLUTE" && draft.layoutPositioning === undefined) {
+    draft.layoutPositioning = "ABSOLUTE"
+    warnings.push({ line: 1, message: "x,y inside an auto-layout parent: the node is now absolute (abs)", hint: "set abs yourself to say it on purpose" })
+  }
   const patch: Record<string, unknown> = {}
   const cur = current as unknown as Record<string, unknown>
   for (const [k, v] of Object.entries(draft)) {

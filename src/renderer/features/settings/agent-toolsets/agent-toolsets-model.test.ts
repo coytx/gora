@@ -96,9 +96,9 @@ describe("agent toolsets tab model", () => {
     expect(agentKeys("ru").length).toBeGreaterThan(50)
   })
 
-  it("the tab sits beside the MCP tab as a form page and settings search finds it", () => {
+  it("the tab sits beside the plugins tab (which holds the MCP servers) as a form page and settings search finds it", () => {
     const page = SETTINGS_SECTIONS.find((section) => section.id === "tools:extensions")!
-    expect(SETTINGS_TABS["tools:extensions"]!.map((tab) => tab.id)).toEqual(["skills", "agents", "mcp", "agent-tools", "plugins"])
+    expect(SETTINGS_TABS["tools:extensions"]!.map((tab) => tab.id)).toEqual(["skills", "agents", "plugins", "agent-tools"])
     expect(SETTINGS_TABS["tools:extensions"]!.find((tab) => tab.id === "agent-tools")!.label).toBe("Инструменты агентов")
     expect(settingsTabForRoute("tools:extensions", "agent-tools")).toBe("agent-tools")
     expect(settingsTabForRoute("tools:extensions", "agent-spend")).toBe("agent-tools")

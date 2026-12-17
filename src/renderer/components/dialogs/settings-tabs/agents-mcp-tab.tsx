@@ -143,7 +143,10 @@ function McpServerDetail({
   scopeLabel,
   otherProjectNote,
   policySlot,
+  unified,
 }: {
+  /** In «Плагины → Установленные» a server's header is the same as a plugin's: remove, status, switch. */
+  unified?: boolean
   provider: McpProvider
   server: McpServer
   onAuth?: () => void
@@ -182,7 +185,11 @@ function McpServerDetail({
       actions={<>
         {needsAuth && onAuth && <Button size="sm" onClick={onAuth}>{isConnected ? t("settingsAgents.mcp.reconnect") : t("settingsAgents.mcp.authorize")}</Button>}
         {onLogout && <IconAction label={t("settingsAgents.mcp.signOut")} onClick={onLogout}><LogOut className="h-4 w-4" /></IconAction>}
-        {isEditable && onDelete && <Button variant="ghost" size="icon" className="text-destructive hover:text-destructive hover:bg-destructive/10" onClick={onDelete} aria-label={t("settingsAgents.mcp.deleteServer")} title={t("settingsAgents.mcp.deleteServer")}><Trash2 className="h-4 w-4" /></Button>}
+        {isEditable && onDelete && (unified
+          ? <IconAction label={t("settingsAgents.mcp.deleteServer")} danger onClick={onDelete}><Trash2 aria-hidden="true" className="h-4 w-4" /></IconAction>
+          : <Button variant="ghost" size="icon" className="text-destructive hover:text-destructive hover:bg-destructive/10" onClick={onDelete} aria-label={t("settingsAgents.mcp.deleteServer")} title={t("settingsAgents.mcp.deleteServer")}><Trash2 className="h-4 w-4" /></Button>)}
+        {unified && <SettingsStatus tone={statusTone}>{isDisabled ? statusText : isConnected ? t("settingsAgents.shared.mcpStatus.connected") : statusText}</SettingsStatus>}
+        {unified && isToggleable && onToggleEnabled && <Switch aria-label={t("settingsAgents.mcp.enabled")} title={t("settingsAgents.mcp.enabledHint")} checked={!isDisabled} onCheckedChange={onToggleEnabled} disabled={isToggling} />}
       </>}
     >
       <SettingsSection title={t("settingsAgents.mcp.state")}>
@@ -190,7 +197,7 @@ function McpServerDetail({
           <SettingsRow label={t("settingsAgents.mcp.connection")} description={server.status === "pending" ? t("settingsAgents.mcp.starting") : undefined}>
             <SettingsStatus tone={statusTone}>{statusText}</SettingsStatus>
           </SettingsRow>
-          {isToggleable && onToggleEnabled && (
+          {isToggleable && onToggleEnabled && !unified && (
             <SettingsRow label={t("settingsAgents.mcp.enabled")} description={t("settingsAgents.mcp.enabledHint")} htmlFor="mcp-enabled">
               <Switch id="mcp-enabled" checked={!isDisabled} onCheckedChange={onToggleEnabled} disabled={isToggling} />
             </SettingsRow>
@@ -232,16 +239,23 @@ function McpServerDetail({
 }
 
 // --- Create Form ---
-function CreateMcpServerForm({
+export function CreateMcpServerForm({
   onCreated,
   onCancel,
   hasProject,
   defaultProvider,
   projectPath,
   projectName,
+  title,
+  description,
 }: {
-  onCreated: () => void
-  onCancel: () => void
+  /** What was added (the page that holds the form opens it in the list). */
+  onCreated: (created?: { name: string; provider: McpProvider }) => void
+  /** Without it there is nothing to go back to (the form is the page's own block): no «Отмена». */
+  onCancel?: () => void
+  /** The form's own heading, where it is not the «new server» pane of the list. */
+  title?: string
+  description?: string
   hasProject: boolean
   defaultProvider: McpProvider
   projectPath?: string
@@ -295,7 +309,7 @@ function CreateMcpServerForm({
         })
       }
       toast.success(t("settingsAgents.mcp.toast.added", { name: name.trim() }))
-      onCreated()
+      onCreated({ name: name.trim(), provider })
     } catch (error) {
       const message = error instanceof Error ? error.message : t("settingsAgents.mcp.toast.addFailed")
       toast.error(t("settingsAgents.mcp.toast.addFailedTitle"), { description: message })
@@ -305,10 +319,10 @@ function CreateMcpServerForm({
   return (
     <CollectionDetail
       dirty={dirty}
-      title={t("settingsAgents.mcp.newServer")}
-      description={t("settingsAgents.mcp.newServerHint")}
+      title={title ?? t("settingsAgents.mcp.newServer")}
+      description={description ?? t("settingsAgents.mcp.newServerHint")}
       actions={<>
-        <Button variant="ghost" size="sm" onClick={onCancel}>{t("common.cancel")}</Button>
+        {onCancel && <Button variant="ghost" size="sm" onClick={onCancel}>{t("common.cancel")}</Button>}
         <Button size="sm" onClick={handleSubmit} disabled={!canSave || isSaving}>{isSaving ? t("settingsAgents.mcp.adding") : t("common.add")}</Button>
       </>}
     >
@@ -369,6 +383,27 @@ function CreateMcpServerForm({
   )
 }
 
+/**
+ * Rows that are not MCP servers of an engine's own configuration but belong in the same list: the installed plugins
+ * («Плагины → Установленные» is this collection with the plugins in front). The collection owns the selection, the
+ * search and the keyboard; the extra rows bring their own list groups and detail panes.
+ */
+export interface CollectionExtra {
+  /** Keys of the extra rows that match the search, in list order. */
+  keys(query: string): string[]
+  renderGroups(context: { query: string; selectedKey: string | null; onSelect: (key: string) => void }): ReactNode
+  /** The detail pane of an extra row, or null when the key is not one. */
+  renderDetail(key: string, context: { select: (key: string | null) => void }): ReactNode | null
+  /** A plugin that has its own row: its servers are part of that row, not rows of their own. */
+  ownsPluginGroup(groupName: string): boolean
+  loading: boolean
+  /** How many extra rows there are without a search. */
+  count: number
+  /** «Добавить свой» and «Каталог» of the page around the list. */
+  onAdd(): void
+  onOpenCatalog(): void
+}
+
 // --- Main Component ---
 export function AgentsMcpTab(props: { embedded?: boolean; initialSelection?: CollectionSelection } = {}) {
   const { target } = useRuntimeTarget()
@@ -376,7 +411,7 @@ export function AgentsMcpTab(props: { embedded?: boolean; initialSelection?: Col
   return <SettingsRuntimeBoundary access={access}><AgentsMcpTabContent {...props} /></SettingsRuntimeBoundary>
 }
 
-function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedded?: boolean; initialSelection?: CollectionSelection }) {
+export function AgentsMcpTabContent({ initialSelection: requestedSelection, extra }: { embedded?: boolean; initialSelection?: CollectionSelection; extra?: CollectionExtra }) {
   const t = useT()
   const { rootRef, confirmDiscard } = useCollectionGuard()
   const initialSelection = useGuardedCollectionSelection(requestedSelection, confirmDiscard)
@@ -513,9 +548,10 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
   // A run gets the user-level servers plus its own project's: the list shows
   // exactly those, other projects' servers go to a separate list by project.
   const scopedServers = useMemo(
-    () => partitionMcpByProject(allListedServers, selectedProjectPath),
-    [allListedServers, selectedProjectPath],
+    () => partitionMcpByProject(extra ? allListedServers.filter((item) => !extra.ownsPluginGroup(item.groupName)) : allListedServers, selectedProjectPath),
+    [allListedServers, selectedProjectPath, extra],
   )
+  const extraKeys = useMemo(() => extra?.keys(searchQuery) ?? [], [extra, searchQuery])
   const orderedListedServers = useMemo(
     () => [...scopedServers.visible, ...scopedServers.otherProjects.flatMap((group) => group.items)],
     [scopedServers],
@@ -551,15 +587,17 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
     [providerSections, filteredListedServers],
   )
 
-  const totalServers = allListedServers.length
+  const totalServers = scopedServers.visible.length + scopedServers.otherProjects.reduce((sum, group) => sum + group.items.length, 0)
+  const totalRows = totalServers + (extra?.count ?? 0)
 
   // Flat list of all server keys for keyboard navigation
   const allServerKeys = useMemo(
     () => [
+      ...extraKeys,
       ...filteredSections.flatMap((section) => section.servers.map((server) => server.key)),
       ...(showOtherProjects ? filteredOtherProjects.flatMap((group) => group.items.map((server) => server.key)) : []),
     ],
-    [filteredSections, filteredOtherProjects, showOtherProjects],
+    [extraKeys, filteredSections, filteredOtherProjects, showOtherProjects],
   )
 
   const { containerRef: listRef, onKeyDown: listKeyDown } = useListKeyboardNav({
@@ -573,12 +611,17 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
   useEffect(() => {
     if ((initialSelection?.projectId && !selectedProject) || appliedSelection.current === selectionRequest) return
     const target = findCollectionItem(orderedListedServers.map((item) => ({ ...item, id: item.key, name: item.server.name, scope: mcpScopeKind(item), projectId: item.projectPath === selectedProject?.path ? selectedProject?.id : item.projectPath ?? undefined })), initialSelection)
-    if (!isCollectionSelectionReady(initialSelection, { "claude-code": claudeMcpQuery, codex: codexMcpQuery }, Boolean(target))) return
+    // A routed plugin row (`plugin:…`, `catalog:…`, `ext:…`) is the extra rows' own.
+    const extraTarget = extra && initialSelection?.itemId ? extra.keys("").find((key) => key === initialSelection.itemId) : undefined
+    if (extra?.loading && !target) return
+    if (!extraTarget && !isCollectionSelectionReady(initialSelection, { "claude-code": claudeMcpQuery, codex: codexMcpQuery }, Boolean(target))) return
     if (appliedSelection.current !== null) setShowAddForm(false)
     if (target && !scopedServers.visible.some((item) => item.key === target.key)) setOtherProjectsOpen(true)
-    setSelectedServerKey(initialSelection?.itemId ? target?.key ?? null : orderedListedServers[0]?.key ?? null)
+    // One pane at a time (a phone, a narrow window): the list comes first, nothing is opened for the owner.
+    const narrow = !!extra && typeof window !== "undefined" && window.matchMedia?.("(max-width: 960px)").matches
+    setSelectedServerKey(initialSelection?.itemId ? extraTarget ?? target?.key ?? null : narrow ? null : extra?.keys("")[0] ?? orderedListedServers[0]?.key ?? null)
     appliedSelection.current = selectionRequest
-  }, [orderedListedServers, scopedServers, selectionRequest, initialSelection, selectedProject, claudeMcpQuery.data, claudeMcpQuery.isLoading, claudeMcpQuery.isFetching, claudeMcpQuery.isError, codexMcpQuery.data, codexMcpQuery.isLoading, codexMcpQuery.isFetching, codexMcpQuery.isError])
+  }, [extra, orderedListedServers, scopedServers, selectionRequest, initialSelection, selectedProject, claudeMcpQuery.data, claudeMcpQuery.isLoading, claudeMcpQuery.isFetching, claudeMcpQuery.isError, codexMcpQuery.data, codexMcpQuery.isLoading, codexMcpQuery.isFetching, codexMcpQuery.isError])
 
   // Find selected server
   const selectedServer = useMemo<ListedServer | null>(() => {
@@ -761,46 +804,60 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
     item.provider === "claude-code" && mcpScopeKind(item) === "plugin" ? null : item.projectPath ?? MCP_GLOBAL_ORIGIN
   const selectedPolicyOrigin = selectedServer ? policyOriginOf(selectedServer) : null
 
-  const openCreate = async () => { if (await confirmDiscard()) { setShowAddForm(true); setSelectedServerKey(null) } }
+  const openCreate = async () => { if (!(await confirmDiscard())) return; if (extra) extra.onAdd(); else { setShowAddForm(true); setSelectedServerKey(null) } }
+  const select = useCallback((key: string | null) => { setSelectedServerKey(key); setShowAddForm(false) }, [])
+  // A row that went away (removed, or uninstalled from the catalog) leaves the first row selected, not an empty pane.
+  const extraDetail = extra && selectedServerKey ? extra.renderDetail(selectedServerKey, { select }) : null
+  const builtinGroups = <>
+    {!isSearching && (
+      <CollectionGroup title={extra ? t("settingsAgents.plugins.unified.groupBuiltin") : t("settingsAgents.mcp.goraGroup")}>
+        {GORA_TURN_MCP_SERVERS.map((s) => (
+          <CollectionItem key={s.name} id={`gora:${s.name}`} interactive={false} title={s.name} subtitle={extra ? t(s.scope === "every-turn" ? "settingsAgents.plugins.unified.builtin.everyTurn" : "settingsAgents.plugins.unified.builtin.projectChats") : s.scope === "every-turn" ? t("settingsAgents.mcp.goraEveryTurn") : t("settingsAgents.mcp.goraProjectChats")} trailing={<McpStatusDot status="connected" />} />
+        ))}
+        {/* The group's title already says «встроено в Gora»: the row says only what the server is for. */}
+        {extra && builtinServers.map((s) => POLICY_GATED_BUILTINS.has(s.name) ? (
+          <CollectionItem key={s.name} id={`builtin:${s.name}`} selected={selectedServerKey === `builtin:${s.name}`} onSelect={selectItem} title={s.name} subtitle={t(`settingsAgents.plugins.unified.builtin.${s.name === "blender" ? "blender" : s.name === "decisions" ? "decisions" : "browser"}`)} trailing={<McpStatusDot status="connected" />} />
+        ) : (
+          <CollectionItem key={s.name} id={`builtin:${s.name}`} interactive={false} title={s.name} subtitle={t(`settingsAgents.plugins.unified.builtin.${s.name === "decisions" ? "decisions" : "browser"}`)} trailing={<McpStatusDot status="connected" />} />
+        ))}
+      </CollectionGroup>
+    )}
+    {!extra && builtinServers.length > 0 && !isSearching && (
+      <CollectionGroup title={t("settingsAgents.mcp.builtinGroup")}>
+        {builtinServers.map((s) => POLICY_GATED_BUILTINS.has(s.name) ? (
+          // Gated by Gora's MCP policy: selectable, with «Где работает» (everywhere / selected projects).
+          <CollectionItem key={s.name} id={`builtin:${s.name}`} selected={selectedServerKey === `builtin:${s.name}`} onSelect={selectItem} title={s.name} subtitle={t(builtinSubtitleKey(s.name))} trailing={<McpStatusDot status="connected" />} />
+        ) : (
+          <CollectionItem key={s.name} id={`builtin:${s.name}`} interactive={false} title={s.name} subtitle={t("settingsAgents.mcp.builtinSubtitle")} trailing={<McpStatusDot status="connected" />} />
+        ))}
+      </CollectionGroup>
+    )}
+  </>
 
   return (
     <SettingsCollectionFrame rootRef={rootRef} selectionKey={selectedServerKey} selected={!!selectedServerKey || showAddForm} list={
       <CollectionList
         widthAtom={settingsMcpSidebarWidthAtom}
-        search={{ inputRef: searchInputRef, value: searchQuery, onChange: setSearchQuery, placeholder: t("settingsAgents.mcp.searchPlaceholder"), label: t("settingsAgents.mcp.searchLabel"), onKeyDown: listKeyDown }}
+        search={{ inputRef: searchInputRef, value: searchQuery, onChange: setSearchQuery, placeholder: extra ? t("settingsAgents.plugins.unified.searchPlaceholder") : t("settingsAgents.mcp.searchPlaceholder"), label: extra ? t("settingsAgents.plugins.unified.searchLabel") : t("settingsAgents.mcp.searchLabel"), onKeyDown: listKeyDown }}
         actions={<>
-          {totalServers > 0 && <Button variant="ghost" size="icon" onClick={openCreate} aria-label={t("settingsAgents.mcp.addLabel")} title={t("settingsAgents.mcp.addLabel")}><Plus /></Button>}
+          {totalServers > 0 && !extra && <Button variant="ghost" size="icon" onClick={openCreate} aria-label={t("settingsAgents.mcp.addLabel")} title={t("settingsAgents.mcp.addLabel")}><Plus /></Button>}
           <Button variant="ghost" size="icon" onClick={() => { void handleRefresh() }} aria-label={t("settingsAgents.mcp.refreshLabel")} title={t("settingsAgents.mcp.refreshLabel")}><RefreshCw className={cn("h-4 w-4", isRefreshingConfig && "animate-spin")} /></Button>
         </>}
         listRef={listRef}
         onKeyDown={listKeyDown}
       >
-        {!isSearching && (
-          <CollectionGroup title={t("settingsAgents.mcp.goraGroup")}>
-            {GORA_TURN_MCP_SERVERS.map((s) => (
-              <CollectionItem key={s.name} id={`gora:${s.name}`} interactive={false} title={s.name} subtitle={s.scope === "every-turn" ? t("settingsAgents.mcp.goraEveryTurn") : t("settingsAgents.mcp.goraProjectChats")} trailing={<McpStatusDot status="connected" />} />
-            ))}
-          </CollectionGroup>
-        )}
-        {builtinServers.length > 0 && !isSearching && (
-          <CollectionGroup title={t("settingsAgents.mcp.builtinGroup")}>
-            {builtinServers.map((s) => POLICY_GATED_BUILTINS.has(s.name) ? (
-              // Gated by Gora's MCP policy: selectable, with «Где работает» (everywhere / selected projects).
-              <CollectionItem key={s.name} id={`builtin:${s.name}`} selected={selectedServerKey === `builtin:${s.name}`} onSelect={selectItem} title={s.name} subtitle={t(builtinSubtitleKey(s.name))} trailing={<McpStatusDot status="connected" />} />
-            ) : (
-              <CollectionItem key={s.name} id={`builtin:${s.name}`} interactive={false} title={s.name} subtitle={t("settingsAgents.mcp.builtinSubtitle")} trailing={<McpStatusDot status="connected" />} />
-            ))}
-          </CollectionGroup>
-        )}
+        {/* Alone, this is the MCP list (Gora's own servers first); with the plugins in front, what the owner installed comes first. */}
+        {!extra && builtinGroups}
+        {extra?.renderGroups({ query: searchQuery, selectedKey: selectedServerKey, onSelect: selectItem })}
 
         {isLoadingConfig ? (
           <SettingsStatus tone="busy" className="px-2 py-1">{t("settingsAgents.shared.loading")}</SettingsStatus>
-        ) : totalServers === 0 ? (
+        ) : totalRows === 0 ? (
           <CollectionListEmpty>{t("settingsAgents.shared.listEmpty")}</CollectionListEmpty>
         ) : filteredListedServers.length === 0 && otherProjectsCount === 0 ? (
-          <CollectionEmpty title={t("settingsAgents.shared.nothingFound")} description={t("settingsAgents.mcp.tryOther")} />
+          extraKeys.length > 0 || (!isSearching && totalServers === 0) ? null : <CollectionEmpty title={t("settingsAgents.shared.nothingFound")} description={t("settingsAgents.mcp.tryOther")} />
         ) : <>{filteredSections.map((section) => (
-          <CollectionGroup key={section.provider} title={section.title}>
+          <CollectionGroup key={section.provider} title={extra ? t("settingsAgents.plugins.unified.groupOwn", { engine: section.title }) : section.title}>
             {section.servers.map((item) => {
               const server = item.server
               const isDisabled = isServerDisabled(server)
@@ -812,7 +869,8 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
                   onSelect={selectItem}
                   muted={isDisabled}
                   title={server.name}
-                  subtitle={`${mcpScopeLabel(item, t, projectNames)} · ${rowStatusText(item)}`}
+                  // With the plugins in the same list every row starts with its status; the scope is said only when it is not «everywhere».
+                  subtitle={extra ? [server.status === "connected" && !isDisabled && !isCodexHttpServer(item.provider, server) ? t("settingsAgents.shared.mcpStatus.connected") : "", rowStatusText(item), mcpScopeKind(item) === "global" ? "" : mcpScopeLabel(item, t, projectNames)].filter(Boolean).join(" · ") : `${mcpScopeLabel(item, t, projectNames)} · ${rowStatusText(item)}`}
                   trailing={<McpStatusDot status={server.status} disabled={isDisabled} />}
                 />
               )
@@ -845,11 +903,12 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
             ))}
           </CollectionGroup>
         )}</>}
+        {extra && builtinGroups}
       </CollectionList>
     }>
-      {showAddForm ? (
+      {extraDetail ? extraDetail : showAddForm ? (
         <CreateMcpServerForm
-          onCreated={() => { setShowAddForm(false); handleRefresh(true) }}
+          onCreated={() => { setShowAddForm(false); void handleRefresh(true) }}
           onCancel={async () => { if (await confirmDiscard()) setShowAddForm(false) }}
           hasProject={!!selectedProject?.path}
           defaultProvider={defaultAddProvider}
@@ -860,6 +919,7 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
         <BuiltinGatedDetail key={selectedServerKey} name={selectedServerKey.slice("builtin:".length)} projects={projectsQuery.data ?? []} />
       ) : selectedServer ? (
         <McpServerDetail
+          unified={!!extra}
           provider={selectedServer.provider}
           scopeLabel={mcpScopeLabel(selectedServer, t, projectNames)}
           otherProjectNote={selectedIsOtherProject ? t("settingsAgents.mcp.otherProjectNote", { name: projectDisplayName(selectedServer, projectNames) }) : undefined}
@@ -881,8 +941,17 @@ function AgentsMcpTabContent({ initialSelection: requestedSelection }: { embedde
             />
           ) : undefined}
         />
-      ) : isLoadingConfig ? (
+      ) : isLoadingConfig || extra?.loading ? (
         <CollectionDetail><SettingsStatus tone="busy">{t("settingsAgents.mcp.loadingConfig")}</SettingsStatus></CollectionDetail>
+      ) : extra ? (
+        <CollectionDetail>
+          <CollectionEmpty title={totalRows > 0 ? t("settingsAgents.plugins.unified.selectTitle") : t("settingsAgents.plugins.unified.emptyTitle")} description={totalRows > 0 ? t("settingsAgents.plugins.unified.selectDescription") : t("settingsAgents.plugins.unified.emptyDescription")}>
+            {totalRows === 0 && <>
+              <Button size="sm" onClick={extra.onOpenCatalog}>{t("settingsAgents.plugins.unified.openCatalog")}</Button>
+              <Button variant="outline" size="sm" className="gap-2" onClick={extra.onAdd}><Plus aria-hidden="true" className="h-4 w-4" />{t("settingsAgents.plugins.unified.addOwn")}</Button>
+            </>}
+          </CollectionEmpty>
+        </CollectionDetail>
       ) : (
         <CollectionDetail>
           <CollectionEmpty title={totalServers > 0 ? t("settingsAgents.mcp.selectTitle") : t("settingsAgents.mcp.noneTitle")} description={totalServers > 0 ? t("settingsAgents.mcp.selectDescription") : t("settingsAgents.mcp.noneDescription")}>

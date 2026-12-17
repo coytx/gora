@@ -356,7 +356,7 @@ export function StructureData({ items, selectedKey, onSelect, search, units, res
   }, [ready, lines, hovered, lineText, large, routed])
 
   return (
-    <div ref={frame} className="relative h-full min-h-[260px] min-w-0 overflow-hidden rounded-xl bg-foreground/[0.025]" data-testid="structure-data" data-large={large ? "true" : "false"}>
+    <div ref={frame} className="relative h-full min-h-[260px] min-w-0 overflow-hidden bg-foreground/[0.025]" data-testid="structure-data" data-large={large ? "true" : "false"}>
       <GraphCanvas nodes={nodes} edges={edges} nodeTypes={NODE_TYPES as never} signature={fitSignature} anchor={anchor} />
     </div>
   )

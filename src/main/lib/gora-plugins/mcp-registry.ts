@@ -33,6 +33,8 @@ export interface GoraMcpServer {
   hubName?: string
   /** How the hub signs in to a `hub` server (the credential itself lives in the vault, never here). */
   auth?: { kind: "none" | "oauth" | "bearer" }
+  /** Switched off by the owner (a catalog MCP entry has no plugin switch to follow, so its own is kept here). */
+  disabled?: boolean
 }
 
 interface RegistryFile { version: 1; servers: Record<string, GoraMcpServer> }
@@ -45,6 +47,8 @@ export interface McpRegistry {
   unregisterOwner(owner: string): Promise<string[]>
   /** Removes the owner's servers that are not in `keep` (an update that dropped them); other owners' servers are never touched. */
   pruneOwner(owner: string, keep: readonly string[]): Promise<string[]>
+  /** Switches every server of the owner off or on again; the names it changed. */
+  setOwnerDisabled(owner: string, disabled: boolean): Promise<string[]>
 }
 
 export function createMcpRegistry(path: string): McpRegistry {
@@ -77,7 +81,8 @@ export function createMcpRegistry(path: string): McpRegistry {
       for (const server of servers) {
         const current = file.servers[server.name]
         if (current && current.owner !== server.owner) { refused.push(server.name); continue }
-        file.servers[server.name] = server
+        // An update keeps the owner's switch.
+        file.servers[server.name] = current?.disabled && server.disabled === undefined ? { ...server, disabled: true } : server
         registered.push(server.name)
       }
       if (registered.length) await write(file)
@@ -89,6 +94,16 @@ export function createMcpRegistry(path: string): McpRegistry {
       for (const name of removed) delete file.servers[name]
       if (removed.length) await write(file)
       return removed
+    }),
+    setOwnerDisabled: (owner, disabled) => serial(async () => {
+      const file = await read()
+      const changed = Object.values(file.servers).filter((server) => server.owner === owner && Boolean(server.disabled) !== disabled)
+      for (const server of changed) {
+        if (disabled) server.disabled = true
+        else delete server.disabled
+      }
+      if (changed.length) await write(file)
+      return changed.map((server) => server.name)
     }),
     unregisterOwner: (owner) => serial(async () => {
       const file = await read()

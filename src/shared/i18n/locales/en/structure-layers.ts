@@ -10,6 +10,12 @@ export const structureLayers: Messages<typeof source> = {
     mode: { brand: "Brand", screens: "Screens", layout: "Layout", list: "List", links: "Links" },
     askPrompt: "Describe the interface of this project: find the client app and its screens in the code, then write the brand, screens and journeys into .gora/design with the design tool, and do not approve them yourself.",
     modeLabel: "Layer views",
+    rail: "Blueprint sections",
+    views: "Views",
+    more: "More",
+    showPanel: "Show panel",
+    hidePanel: "Hide panel",
+    note: { deviations: "deviations: {count}", todo: "not started yet", screens: "screens: {count}", links: "links: {count}" },
     stage: {
       label: "Interface stages",
       brand: "Brand",

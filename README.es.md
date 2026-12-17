@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.117 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -77,7 +77,7 @@ npm run dev
 <summary>Web, Android, Telegram</summary>
 
 - **Web:** `npm run build:web:app`, luego `GORA_WEB_SERVER=http://127.0.0.1:4820 npm run serve:web`. Por HTTPS se instala como aplicación ([docs/web-pwa.md](docs/web-pwa.md)).
-- **Android:** está previsto un APK ya compilado para el **2026-12-12**. Hasta entonces, compílalo desde [android/](android/README.md) (`npm ci`, `npm run build:apk`) y vincúlalo con el código QR de la app de escritorio.
+- **Android:** un APK ya compilado llegará después del rediseño del cliente móvil. Hasta entonces, compílalo desde [android/](android/README.md) (`npm ci`, `npm run build:apk`) y vincúlalo con el código QR de la app de escritorio.
 - **Telegram:** crea un bot con @BotFather, pega el token en los ajustes y vincula con un código de un solo uso. Roles y comandos: [docs/telegram-bot.md](docs/telegram-bot.md).
 </details>
 
@@ -116,10 +116,14 @@ Ejecuta un prompt según un horario o ante un evento, por ejemplo un nuevo commi
 ## También incluye
 
 - **Límites en un solo lugar.** La barra de límites muestra todas tus suscripciones juntas; cuando una se llena, la tarea pasa al siguiente motor.
-- **Lienzo de diseño.** Los agentes dibujan pantallas, importan desde Figma mediante un plugin y las comparan con un perfil de marca.
+- **Lienzo de diseño.** Los agentes dibujan pantallas en un lenguaje de escena compacto, con un kit de 29 componentes de app, 160 iconos y la fuente Geist; un lint de maquetación, capturas en claro y oscuro y una pasada de crítica revisan cada tablero antes de mostrarlo. El editor se ve y funciona como una herramienta de diseño, también en el móvil. Importación desde Figma mediante un plugin.
 - **Telegram.** Habla con los agentes y responde a sus preguntas con botones. Con Telegram Business el bot atiende a clientes y te envía tarjetas de leads ([docs](docs/telegram-bot.md)).
 - **Agente en tu Mac (solo macOS).** Archivos, terminal, apps y pantalla, cada uno un permiso aparte que tú concedes, cada acción registrada, Stop en cualquier momento.
-- **Plugins y MCP.** Paquetes de skills y servidores MCP; añade tus propios servidores, skills y comandos slash.
+- **Plugins y MCP en una sola página.** Paquetes de skills y servidores MCP con el estado real de los servidores; cada instalación dice qué ocurrió. Añade tus propios servidores, skills y comandos slash.
+- **Inicio de sesión con GitHub.** Conecta tu cuenta en Ajustes (código de dispositivo, sin pegar ningún token) y crea un proyecto directamente desde uno de tus repositorios.
+- **Proyectos privados.** Oculta un proyecto tras un PIN de 4 a 6 dígitos.
+- **Tu propia IP de salida.** Envía el tráfico saliente del servidor a través de tu propio VDS; Gora lo configura por SSH y muestra el estado en la barra de estado.
+- **Mantenimiento.** Una limpieza nocturna elimina los worktrees de tareas terminadas, los contenedores detenidos y los artefactos obsoletos.
 - **Espacio de trabajo.** Calendario, finanzas, personas, notas, tableros, memoria compartida entre agentes, una bóveda cifrada y un disco de archivos.
 - **Y más:** modo plan y subagentes, terminal integrada y visor de archivos, dictado por voz, una herramienta de línea de comandos `gora` para los agentes del servidor, Studio para imágenes, vídeo y sonido.
 - **12 idiomas de interfaz.** Ruso, inglés, alemán, francés, español, italiano, portugués, polaco, neerlandés, ucraniano, checo, sueco. El cliente web se instala como app; Android se vincula con código QR.
@@ -223,7 +227,7 @@ En parte. Las actualizaciones en sí se verifican: cada versión lleva un manifi
 
 | Cuándo | Qué |
 |---|---|
-| Antes del 2026-12-12 | APK de Android ya compilado en Releases |
+| Después | APK de Android ya compilado en Releases, tras el rediseño del cliente móvil |
 | Después | Compilaciones de macOS firmadas y notarizadas; instalador de Windows firmado |
 | Después | Imagen del servidor publicada en cada tag de release |
 | Después | Cola de fusión que prueba los cambios combinados antes de la fusión automática |

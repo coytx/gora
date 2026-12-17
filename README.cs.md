@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.117 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -77,7 +77,7 @@ npm run dev
 <summary>Web, Android, Telegram</summary>
 
 - **Web:** `npm run build:web:app`, poté `GORA_WEB_SERVER=http://127.0.0.1:4820 npm run serve:web`. Přes HTTPS se nainstaluje jako aplikace ([docs/web-pwa.md](docs/web-pwa.md)).
-- **Android:** hotové APK je plánováno na **2026-12-12**. Do té doby ho sestavte z [android/](android/README.md) (`npm ci`, `npm run build:apk`) a spárujte QR kódem zobrazeným v desktopové aplikaci.
+- **Android:** hotové APK přijde po redesignu mobilního klienta. Do té doby ho sestavte z [android/](android/README.md) (`npm ci`, `npm run build:apk`) a spárujte QR kódem zobrazeným v desktopové aplikaci.
 - **Telegram:** vytvořte bota u @BotFather, vložte token v nastavení a spárujte jednorázovým kódem. Role a příkazy: [docs/telegram-bot.md](docs/telegram-bot.md).
 </details>
 
@@ -116,10 +116,14 @@ Spouštějte prompt podle plánu nebo při události, například při novém co
 ## Co dál v balení
 
 - **Limity na jednom místě.** Lišta limitů ukazuje všechna vaše předplatná pohromadě; když je jedno plné, úkol přejde na další engine.
-- **Návrhové plátno.** Agenti kreslí obrazovky, importují z Figmy přes plugin a porovnávají je s profilem značky.
+- **Designové plátno.** Agenti kreslí obrazovky ve stručném jazyce scén se sadou 29 komponent aplikace, 160 ikon a písmem Geist; lint rozvržení, snímky ve světlém a tmavém režimu a kritické kolo zkontrolují každou desku, než se zobrazí. Editor vypadá a funguje jako designový nástroj, i na telefonu. Import z Figmy přes plugin.
 - **Telegram.** Mluvte s agenty a odpovídejte na jejich otázky tlačítky. S Telegram Business bot odpovídá zákazníkům a posílá vám karty leadů ([docs](docs/telegram-bot.md)).
 - **Agent na vašem Macu (jen macOS).** Soubory, terminál, aplikace a obrazovka, každé jako zvláštní oprávnění, které udělujete, každá akce zaznamenána, Stop kdykoli.
-- **Pluginy a MCP.** Balíčky skillů a MCP serverů; přidejte vlastní servery, skilly a slash příkazy.
+- **Pluginy a MCP na jedné stránce.** Balíčky skillů a MCP serverů se skutečným stavem serverů; každá instalace řekne, co se stalo. Přidejte vlastní servery, skilly a slash příkazy.
+- **Přihlášení přes GitHub.** Propojte účet v nastavení (kód zařízení, žádný token k vložení) a vytvořte projekt rovnou z jednoho ze svých repozitářů.
+- **Soukromé projekty.** Skryjte projekt za 4–6místný PIN.
+- **Vlastní výstupní IP.** Veďte odchozí provoz serveru přes vlastní VDS; Gora to nastaví přes SSH a stav ukáže ve stavovém řádku.
+- **Úklid.** Noční úklid odstraní dokončené worktrees úkolů, zastavené kontejnery a zastaralé artefakty.
 - **Pracovní prostor.** Kalendář, finance, lidé, poznámky, tabule, paměť sdílená agenty, šifrovaný trezor a souborový disk.
 - **A dále:** režim plánu a podagenti, integrovaný terminál a prohlížeč souborů, hlasové diktování, nástroj příkazové řádky `gora` pro agenty na serveru, Studio pro obrázky, video a zvuk.
 - **12 jazyků rozhraní.** Ruština, angličtina, němčina, francouzština, španělština, italština, portugalština, polština, nizozemština, ukrajinština, čeština, švédština. Webový klient se instaluje jako aplikace; Android se páruje QR kódem.
@@ -223,7 +227,7 @@ Na vašem vlastním serveru (Linux, Docker). Instalátor nastaví server Gora a 
 
 | Kdy | Co |
 |---|---|
-| Do 2026-12-12 | Hotové APK pro Android v Releases |
+| Dále | Hotové APK pro Android v Releases, po redesignu mobilního klienta |
 | Dále | Podepsaná a notarizovaná sestavení pro macOS; podepsaný instalátor pro Windows |
 | Dále | Obraz serveru zveřejněný u každého release tagu |
 | Dále | Fronta mergů, která před automatickým mergem otestuje společné změny |

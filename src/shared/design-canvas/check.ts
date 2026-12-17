@@ -15,6 +15,7 @@
  * a text box that grows with its text.
  */
 import { setFields } from "./edit"
+import { isPressable, lintBoard } from "./lint"
 import { CANVAS_ICON_NAMES } from "./canvas-icons"
 import type { Box } from "./geometry"
 import { modelBoxes } from "./geometry"
@@ -23,6 +24,7 @@ import { suggestToken, type CanvasTheme } from "./tokens"
 import { colorResolver, defaultVariables, type ColorResolver } from "./variables"
 
 export type Rule = "overflow" | "overlap" | "text-overflow" | "touch" | "contrast" | "unknown-token" | "unknown-component" | "link" | "font" | "icon" | "size"
+  | "xy-in-flow" | "fab-in-flow" | "pad-on-text" | "font-size" | "off-scale" | "tap-dead" | "edge" | "auto-overlap" | "button-width" | "inconsistent"
 export interface Fix { note: string; patch: Record<string, unknown> }
 export interface Issue { rule: Rule; severity: "error" | "warn" | "hint"; id: string; name: string; message: string; fix?: Fix }
 export interface TextMetric { sw: number; sh: number; cw: number; ch: number }
@@ -34,6 +36,8 @@ export interface CheckInput {
   /** Content size against box size of text nodes (relative ids as in `boxes`). */
   text?: Record<string, TextMetric>
   themes?: CanvasTheme[]
+  /** Families the page carries besides PT Sans and Geist (the project's downloaded fonts): they are drawn in themselves, so no stand-in warning. */
+  fonts?: readonly string[]
 }
 
 const TOL = 1.5
@@ -169,7 +173,7 @@ export function checkBoard(input: CheckInput): Issue[] {
     for (const i of n.interactions ?? []) for (const a of i.actions ?? []) if (a.type === "NODE" && typeof a.destinationId === "string" && !nodeIds.has(a.destinationId)) add({ rule: "link", severity: "error", id: n.id, name: nm(n), message: `the link goes to ${a.destinationId}, which does not exist` })
     if (n.type === "TEXT") {
       const f = n.style?.fontFamily
-      if (f && f !== "PT Sans") add({ rule: "font", severity: "hint", id: n.id, name: nm(n), message: `font ${f} is not embedded: the box is drawn with a stand-in, real sizes may differ` })
+      if (f && f !== "PT Sans" && f !== "Geist" && !input.fonts?.includes(f)) add({ rule: "font", severity: "hint", id: n.id, name: nm(n), message: `font ${f} is not embedded: the box is drawn with a stand-in, real sizes may differ` })
       // contrast, both themes; one issue, the worst
       const fs = n.style?.fontSize ?? 16
       const large = fs >= 24 || (fs >= 18.66 && (n.style?.fontWeight ?? 400) >= 700)
@@ -190,6 +194,10 @@ export function checkBoard(input: CheckInput): Issue[] {
       }
     }
   }
+  // the layout lint (lint.ts): the rules that read the stored fields run without a browser, the ones on boxes with it
+  const lint = lintBoard({ board, ...(boxes ? { boxes } : {}), ...(input.text ? { text: input.text } : {}) })
+  const lintOverflow = new Set(lint.filter((i) => i.rule === "overflow").map((i) => i.id))
+  issues.push(...lint)
   // layout rules need real boxes
   if (!boxes) {
     issues.push({ rule: "size", severity: "hint", id: root.id, name: nm(root), message: "no browser to lay the board out: overflow, overlap, text size and touch size were not checked" })
@@ -207,17 +215,17 @@ export function checkBoard(input: CheckInput): Issue[] {
       if (!inside(box, pb) && !(parent!.type === "GROUP")) {
         const rootLevel = parent!.id === root.id
         const dx = Math.max(0, pb.x - box.x, box.x + box.w - (pb.x + pb.w)), dy = Math.max(0, pb.y - box.y, box.y + box.h - (pb.y + pb.h))
-        if (dx > 0 || dy > 0) add({ rule: "overflow", severity: rootLevel ? "error" : "warn", id: n.id, name: nm(n), message: `${rootLevel ? "outside the screen" : `spills out of ${nm(parent!)}`} by ${dx > TOL ? `${Math.round(dx)}px sideways` : ""}${dx > TOL && dy > TOL ? " and " : ""}${dy > TOL ? `${Math.round(dy)}px ${box.y + box.h > pb.y + pb.h ? "below" : "above"}` : ""} (box ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.w)}x${Math.round(box.h)}, parent ${Math.round(pb.w)}x${Math.round(pb.h)})${rootLevel && box.y + box.h > pb.y + pb.h ? "; make the screen hug its content (h=hug) or shorten it" : ""}` })
+        if ((dx > 0 || dy > 0) && !lintOverflow.has(n.id)) add({ rule: "overflow", severity: rootLevel ? "error" : "warn", id: n.id, name: nm(n), message: `${rootLevel ? "outside the screen" : `spills out of ${nm(parent!)}`} by ${dx > TOL ? `${Math.round(dx)}px sideways` : ""}${dx > TOL && dy > TOL ? " and " : ""}${dy > TOL ? `${Math.round(dy)}px ${box.y + box.h > pb.y + pb.h ? "below" : "above"}` : ""} (box ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.w)}x${Math.round(box.h)}, parent ${Math.round(pb.w)}x${Math.round(pb.h)})${rootLevel && box.y + box.h > pb.y + pb.h ? "; make the screen hug its content (h=hug) or shorten it" : ""}` })
       }
     }
     // touch
-    const pressable = (n.gora?.role && PRESS_ROLES.has(n.gora.role)) || (n.interactions ?? []).some((i) => (i.actions ?? []).length > 0)
+    const pressable = (n.gora?.role && PRESS_ROLES.has(n.gora.role)) || isPressable(n)
     if (pressable && (box.w < TOUCH - 0.5 || box.h < TOUCH - 0.5)) {
       const patch: Record<string, unknown> = {}
       if (box.h < TOUCH - 0.5) patch.minHeight = TOUCH
       if (box.w < TOUCH - 0.5) patch.minWidth = TOUCH
       const fixable = n.type !== "TEXT"
-      add({ rule: "touch", severity: "warn", id: n.id, name: nm(n), message: `touch target ${Math.round(box.w)}x${Math.round(box.h)}: a finger needs ${TOUCH}x${TOUCH}`, ...(fixable ? { fix: { note: `min size ${TOUCH}`, patch } } : {}) })
+      add({ rule: "touch", severity: "error", id: n.id, name: nm(n), message: `touch target ${Math.round(box.w)}x${Math.round(box.h)}: a finger needs ${TOUCH}x${TOUCH}`, ...(fixable ? { fix: { note: `min size ${TOUCH}`, patch } } : {}) })
     }
     // text
     const m = input.text?.[n.id]
@@ -225,8 +233,8 @@ export function checkBoard(input: CheckInput): Issue[] {
       const grows = n.style?.textAutoResize === "HEIGHT" || n.style?.textAutoResize === "WIDTH_AND_HEIGHT"
       if (!grows && m.sh > m.ch + TOL) {
         const grow = n.style?.textAutoResize === "NONE" || n.style?.textAutoResize === undefined
-        add({ rule: "text-overflow", severity: "warn", id: n.id, name: nm(n), message: `the text needs ${Math.round(m.sh)}px of height, the box has ${Math.round(m.ch)}px: lines are cut`, ...(grow ? { fix: { note: "the box grows with the text", patch: { style: { ...(n.style ?? {}), textAutoResize: "HEIGHT" }, layoutSizingVertical: "HUG" } } } : {}) })
-      } else if (m.sw > m.cw + TOL) add({ rule: "text-overflow", severity: "warn", id: n.id, name: nm(n), message: `a word is wider than the box (${Math.round(m.sw)}px in ${Math.round(m.cw)}px): shorten it or widen the box` })
+        add({ rule: "text-overflow", severity: "error", id: n.id, name: nm(n), message: `the text needs ${Math.round(m.sh)}px of height, the box has ${Math.round(m.ch)}px: lines are cut`, ...(grow ? { fix: { note: "the box grows with the text", patch: { style: { ...(n.style ?? {}), textAutoResize: "HEIGHT" }, layoutSizingVertical: "HUG" } } } : {}) })
+      } else if (m.sw > m.cw + TOL) add({ rule: "text-overflow", severity: "error", id: n.id, name: nm(n), message: `a word is wider than the box (${Math.round(m.sw)}px in ${Math.round(m.cw)}px): shorten it or widen the box` })
     }
   }
   // overlap in free layouts

@@ -183,3 +183,37 @@ describe("render safety: nothing from a file reaches a page as markup, script or
     expect(translatePath("M0 0 </svg>", 1, 1)).toBeNull()
   })
 })
+
+describe("the renderer draws what the model says", () => {
+  const text = (extra: Partial<CanvasNode> = {}, style: Record<string, unknown> = {}) => mini([
+    { id: "c", type: "FRAME", name: "c", w: 200, h: 100, layoutMode: "VERTICAL" },
+    { id: "t", type: "TEXT", name: "t", p: "c", characters: "Привет", style: { fontSize: 14, textAutoResize: "HEIGHT", ...style }, layoutSizingHorizontal: "FILL", ...extra },
+  ])
+  it("draws the padding of a text", () => {
+    const t = find(renderBoard(text({ paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 4 }) as Board), "t")!
+    expect(t.style!.padding).toBe("4px 16px 4px 16px")
+    expect(find(renderBoard(text() as Board), "t")!.style!.padding).toBeUndefined()
+  })
+  it("line height by size when none is given: air for small text, less for big", () => {
+    const lh = (size: number, st: Record<string, unknown> = {}) => (find(renderBoard(text({}, { fontSize: size, ...st }) as Board), "t")!.children![0] as RNode).style!["line-height"]
+    expect(lh(12)).toBe("16px")
+    expect(lh(14)).toBe("20.5px")
+    expect(lh(16)).toBe("23px")
+    expect(lh(18)).toBe("23.5px")
+    expect(lh(24)).toBe("29px")
+    expect(lh(16, { lineHeightPx: 30 })).toBe("30px")
+  })
+  it("the font stack is Geist with PT Sans behind it, and older boards that name PT Sans are drawn the same way", () => {
+    const f = (family: string) => JSON.stringify(renderBoard(text({}, { fontFamily: family }) as Board)).match(/font-family":"[^"]+/g)
+    expect(f("PT Sans")!.every((x) => x === `font-family":"'Geist', 'PT Sans'`)).toBe(true)
+    expect(f("Geist")!.every((x) => x === `font-family":"'Geist', 'PT Sans'`)).toBe(true)
+  })
+  it("an icon's stroke thins with its size, and its own weight wins", () => {
+    const icon = (w: number, extra: Partial<CanvasNode> = {}) => mini([{ id: "i", type: "FRAME", name: "i", w, h: w, gora: { icon: "home" }, strokes: [{ type: "SOLID", color: "#000000" }], ...extra }])
+    const sw = (b: Board) => JSON.stringify(renderBoard(b)).match(/"stroke-width":"([\d.]+)"/)![1]
+    expect(sw(icon(16))).toBe("1.5")
+    expect(sw(icon(24))).toBe("1.75")
+    expect(sw(icon(40))).toBe("2")
+    expect(sw(icon(24, { strokeWeight: 2.5 }))).toBe("2.5")
+  })
+})

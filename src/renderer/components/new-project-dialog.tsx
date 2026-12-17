@@ -5,6 +5,7 @@
  *
  *   Пустой            projects.createNew {kind: empty}   folder + README + git with a first commit
  *   Из Git            projects.createNew {kind: git}     git clone on the server
+ *   Из GitHub         githubAuth.repos → createNew {git} the owner's repositories, private ones too (GitHub sign-in)
  *   С этого Mac       projects.importFromMac             pack, upload, unpack (server mode);
  *                                                       on the local target: pick and add the folder
  *   Папка на сервере  ServerDirectoryBrowser → projects.openFolder {path}
@@ -31,9 +32,11 @@ import { Label } from "./ui/label"
 import { Switch } from "./ui/switch"
 import { Lock } from "../icons/gora"
 import { SegmentedControl } from "./ui/segmented-control"
+import { GithubRepoPicker } from "./github-repo-picker"
+import { repoCloneUrl, type GithubRepo } from "../../shared/github-auth"
 import { prefetchServerDirectories, ServerDirectoryBrowser, useServerConnected } from "./server-project-directory-dialog"
 
-export type NewProjectTab = "empty" | "git" | "mac" | "server"
+export type NewProjectTab = "empty" | "git" | "github" | "mac" | "server"
 
 interface DialogRequest { open: boolean; tab: NewProjectTab; nonce: number }
 let request: DialogRequest = { open: false, tab: "empty", nonce: 0 }
@@ -233,6 +236,8 @@ export function NewProjectDialog() {
   const cloneGit = () => void run({ label: t("core.newProject.cloningRepo"), percent: null }, () =>
     // waitMs 0: answer at once and poll, so a long clone never holds a request open.
     createOnServer({ name: gitName.trim() || undefined, source: { kind: "git", url: gitUrl.trim() }, waitMs: 0, ...(isPrivate ? { visibility: "private" as const } : {}) }))
+  const cloneGithub = (repo: GithubRepo) => void run({ label: t("core.newProject.cloningRepo"), percent: null }, () =>
+    createOnServer({ source: { kind: "git", url: repoCloneUrl(repo.nameWithOwner) }, waitMs: 0, ...(isPrivate ? { visibility: "private" as const } : {}) }))
   const importMac = () => void run({ label: isServer ? t("core.newProject.pickFolderMac") : t("core.newProject.pickFolder"), percent: null }, async () => {
     const key = crypto.randomUUID()
     let polling = true
@@ -259,6 +264,7 @@ export function NewProjectDialog() {
   const tabs = [
     { value: "empty" as const, label: t("core.newProject.tabEmpty") },
     { value: "git" as const, label: t("core.newProject.tabGit") },
+    { value: "github" as const, label: t("githubAuth.repos.tab") },
     // A browser has no folder of «this computer» to pack: it adds a folder that is already on the server.
     ...(isWebBuild() ? [] : [{ value: "mac" as const, label: isServer ? t("core.newProject.tabFromMac") : t("core.newProject.tabFolderMac") }]),
     ...(isServer ? [{ value: "server" as const, label: t("core.newProject.tabServerFolder") }] : []),
@@ -318,6 +324,18 @@ export function NewProjectDialog() {
               <Button type="submit" disabled={!ready || !gitUrl.trim() || Boolean(busy)}>{busy ? t("core.newProject.cloningShort") : t("core.newProject.clone")}</Button>
             </div>
           </form>
+        )}
+
+        {tab === "github" && (
+          <div className="space-y-4">
+            <GithubRepoPicker active={current.open && tab === "github" && ready} disabled={Boolean(busy)} onClone={cloneGithub} />
+            <PrivateSwitch checked={isPrivate} onChange={setIsPrivate} disabled={Boolean(busy)} />
+            {busy && <Progress busy={busy} />}
+            {error && <p role="alert" className="text-body text-foreground">{error}</p>}
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" onClick={closeNewProjectDialog}>{busy ? t("core.newProject.hide") : t("common.cancel")}</Button>
+            </div>
+          </div>
         )}
 
         {tab === "mac" && (

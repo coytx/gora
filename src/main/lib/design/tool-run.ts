@@ -26,6 +26,7 @@ import {
   DESIGN_DATA_NOTICE, DESIGN_FORMAT_GUIDE, DESIGN_QUOTE_NOTICE, DESIGN_TASK_FIELDS, designActionsFor, designShapeFor, type DesignRole,
 } from "./tool-definitions"
 import { BRAND_HELP } from "./brand-format"
+import { syncBrandToCanvas } from "./canvas-brand-sync"
 import {
   DesignStoreError, deleteDesignFile, readDesignModel, withDesignLock, writeDesignFile, type LoadedDesign,
 } from "./store"
@@ -511,7 +512,10 @@ class Call {
     }
     if (!args.data) return { ok: true, written: out, note: WRITE_NOTE }
     const result = args.replace ? await this.replaceBrand(args.data) : await this.writeEntity("brand", "brand", args.data)
-    return out.length ? { ...result, manifestWritten: true } : result
+    // the brand into the canvas: its colours, steps and radii become the variables boards read ($accent, pad=m, r=l)
+    const canvas = result.ok === true ? await syncBrandToCanvas(this.info.root, (await readDesignModel(this.info.root)).brand as never) : null
+    const full = canvas?.synced ? { ...result, canvasVariables: canvas.variables } : result
+    return out.length ? { ...full, manifestWritten: true } : full
   }
 
   /**

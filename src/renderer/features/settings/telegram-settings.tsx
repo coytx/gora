@@ -5,7 +5,7 @@ import { IconAction } from "../../components/ui/icon-action"
 import { Input } from "../../components/ui/input"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "../../components/ui/select"
 import { Switch } from "../../components/ui/switch"
-import { BotChat, Trash2 } from "../../icons/gora"
+import { Telegram, Trash2 } from "../../icons/gora"
 import { currentIntlLocale, useT } from "../../lib/i18n"
 import { trpc } from "../../lib/trpc"
 import { TelegramBusinessSettings } from "./telegram-business-settings"
@@ -62,7 +62,7 @@ export function TelegramSettings() {
   }
 
   return <>
-    <SettingsSection id="bot" title={<span className="inline-flex items-center gap-2"><BotChat size={18} aria-hidden="true" />{t("telegram.bot.section")}</span>} description={t("telegram.bot.sectionHint")}>
+    <SettingsSection id="bot" title={<span className="inline-flex items-center gap-2"><Telegram size={18} aria-hidden="true" />{t("telegram.bot.section")}</span>} description={t("telegram.bot.sectionHint")}>
       <SettingsGroup>
         <SettingsRow label={t("telegram.token.label")} description={s?.fingerprint ? t("telegram.token.saved", { fingerprint: s.fingerprint }) : t("telegram.token.hint")} htmlFor="telegram-token" stacked>
           <div className="flex w-full items-center gap-2">

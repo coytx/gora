@@ -80,21 +80,24 @@ export const Clipboard = createGoraIcon('Clipboard', <><rect x="8" y="3" width="
 
 export const Table = createGoraIcon('Table', <><rect x="3.5" y="4.5" width="17" height="15" rx="3" /><path d="M3.5 9.5h17M3.5 14.5h17M10 9.5v10" /></>)
 
-// «Фоновые задачи»: a task card in front of the one queued behind it, with a progress arc on the front card.
-// The running variant turns the arc slowly (not with reduced motion); the cards stay still.
-const taskCards = <><path d="M7.5 3.5h10a3 3 0 0 1 3 3v10" /><rect x="3.5" y="7.5" width="13" height="13" rx="3" /></>
-const progressArc = <path d="M10 10.75a3.25 3.25 0 1 1-3.25 3.25" />
-export const BackgroundTasks = createGoraIcon('BackgroundTasks', <>{taskCards}{progressArc}</>)
+// «Доска задач»: a task card in front of the one queued behind it, with a progress arc on the front card.
+export const TaskBoard = createGoraIcon('TaskBoard', <><path d="M7.5 3.5h10a3 3 0 0 1 3 3v10" /><rect x="3.5" y="7.5" width="13" height="13" rx="3" /><path d="M10 10.75a3.25 3.25 0 1 1-3.25 3.25" /></>)
+
+// «Фоновые задачи»: work that takes its time by itself. An hourglass in a rounded square.
+// The running variant turns the hourglass slowly (not with reduced motion); the square stays still.
+const taskFrame = <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
+const hourglass = <path d="M8.75 7.5h6.5L8.75 16.5h6.5L8.75 7.5Z" />
+export const BackgroundTasks = createGoraIcon('BackgroundTasks', <>{taskFrame}{hourglass}</>)
 export const BackgroundTasksRunning = createGoraIcon(
   'BackgroundTasksRunning',
   <>
-    {taskCards}
+    {taskFrame}
     <g
       data-running-arc=""
       className="motion-safe:animate-spin"
-      style={{ transformBox: "view-box", transformOrigin: "10px 14px", animationDuration: "2.4s" }}
+      style={{ transformBox: "view-box", transformOrigin: "12px 12px", animationDuration: "3.2s" }}
     >
-      {progressArc}
+      {hourglass}
     </g>
   </>,
 )

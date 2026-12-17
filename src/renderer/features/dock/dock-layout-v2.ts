@@ -79,9 +79,10 @@ export const MAX_RAILS = 8
 
 /**
  * The generation of the arrangement. A layout saved before it (no `gen`, or an older one) is replaced by the default once
- * when it is read: the dock of generation 3 has one row of named tabs and closed tabs (`closed`), so an old tree means nothing.
+ * when it is read. Generation 3 brought one row of named tabs and closed tabs (`closed`). Generation 4 opens the dock with
+ * «Сессия» alone: every other tab starts under «+», so the layouts saved with seven open tabs go back to the default once.
  */
-export const LAYOUT_GEN = 3
+export const LAYOUT_GEN = 4
 
 export interface ProjectLayoutV2 {
   v: 2
@@ -107,10 +108,13 @@ export interface DockStoreV2 {
 
 /** The order of tabs in a strip (the catalog's order is the order of the keys, not of the strip). */
 export const TAB_ORDER: readonly TabId[] = ["details", "preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal", "structure", "artifact", "verify"]
-/** Tabs of the one default group, in order. `plan` is in it for the chats that have a plan. */
-export const DEFAULT_OPEN: readonly TabId[] = ["details", "preview", "changes", "files", "terminal", "tasks", "plan"]
-/** Tabs that start closed; «+» and every «open this tab» path bring them back. */
-export const DEFAULT_CLOSED: readonly TabId[] = ["results", "goal", "structure", "artifact", "verify"]
+/** The one tab a project's dock starts with: the session panel. */
+export const DEFAULT_OPEN: readonly TabId[] = ["details"]
+/**
+ * Tabs that start closed, in strip order; «+» and every «open this tab» path (a file link, the preview an agent
+ * started, a plan card, a hotkey) bring them back, and what the owner opened stays open for that project.
+ */
+export const DEFAULT_CLOSED: readonly TabId[] = ["preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal", "structure", "artifact", "verify"]
 /** Tabs introduced after layouts were already saved: a saved layout without them gets them closed. */
 const ADDED_CLOSED: readonly TabId[] = ["artifact", "verify"]
 /** Weights used where a group is added next to another (a fold coming back, a restored split). */

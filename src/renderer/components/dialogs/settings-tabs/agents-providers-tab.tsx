@@ -1,5 +1,6 @@
 import { useSetAtom } from "jotai"
 import { ClaudeCodeCard } from "../../../features/providers/claude-code-card"
+import { GithubCard } from "../../../features/providers/github-card"
 import { AcpAgentsCard } from "../../../features/providers/acp-agents-card"
 import { ProvidersPanel } from "../../../features/providers/providers-panel"
 import { agentsSettingsDialogActiveTabAtom } from "../../../lib/atoms"
@@ -16,6 +17,7 @@ export function AgentsProvidersTab({ embedded = false }: { embedded?: boolean } 
     </div>}
     <ProvidersPanel onManageAcpAgents={() => setActiveTab("acp-agents")} placeNote={!embedded} />
     <ClaudeCodeCard />
+    <GithubCard />
     <AcpAgentsCard />
   </div>
 }

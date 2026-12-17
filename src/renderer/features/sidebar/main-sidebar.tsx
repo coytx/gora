@@ -9,7 +9,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { ProjectIcon } from "../../components/ui/project-icon"
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { toast } from "sonner"
-import { Archive, BackgroundTasks, Check, ChevronLeft, ChevronsUpDown, Clock, ChevronRight, Lock, Pencil, Pin, Plus, ProjectsIcon, RotateCcw, Search, Settings2, Sun } from "../../icons/gora"
+import { Archive, Check, ChevronLeft, ChevronsUpDown, Clock, ChevronRight, Lock, MeIcon, Pencil, Pin, Plus, ProjectsIcon, RotateCcw, Search, Settings2, TaskBoard } from "../../icons/gora"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu"
 import { openNewProjectDialog } from "../../components/new-project-dialog"
 import { sidebarIconsAtom } from "../../lib/atoms"
@@ -391,7 +391,7 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
     active: allProjectsActive,
     onClick: go(showAllProjects),
   })
-  const boardRow = () => row({ id: "board", label: t("shell.mainSidebar.board"), icon: <BackgroundTasks size={16} />, active: inBoard, onClick: go(() => setDesktop("board")) })
+  const boardRow = () => row({ id: "board", label: t("shell.mainSidebar.board"), icon: <TaskBoard size={16} />, active: inBoard, onClick: go(() => setDesktop("board")) })
   // «Автоматизации» is the same place in Space and in Code: it keeps whichever mode was showing, like the board,
   // and the row always shows every automation (a project's own list opens from its quick settings)
   const automationsRow = () => row({ id: "automations", label: t("automations.nav"), icon: <Clock size={16} />, active: inAutomations, onClick: go(() => { setAutomationsProject(null); setDesktop("automations") }) })
@@ -514,7 +514,7 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
       </div>
       <div className="gora-sb-mini" role="group" aria-label={t("shell.mainSidebar.modeLabel")}>
         {modes.map((m) => {
-          const Icon = m === "code" ? ProjectsIcon : Sun
+          const Icon = m === "code" ? ProjectsIcon : MeIcon
           return (
             <Tooltip key={m}>
               <TooltipTrigger asChild>

@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.117 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -77,7 +77,7 @@ npm run dev
 <summary>Web, Android, Telegram</summary>
 
 - **Web:** `npm run build:web:app`, puis `GORA_WEB_SERVER=http://127.0.0.1:4820 npm run serve:web`. En HTTPS, elle s'installe comme une application ([docs/web-pwa.md](docs/web-pwa.md)).
-- **Android:** un APK précompilé est prévu pour le **2026-12-12**. D'ici là, compilez-le depuis [android/](android/README.md) (`npm ci`, `npm run build:apk`) et appairez-le avec le code QR affiché dans l'application de bureau.
+- **Android:** un APK précompilé arrivera après la refonte du client mobile. D'ici là, compilez-le depuis [android/](android/README.md) (`npm ci`, `npm run build:apk`) et appairez-le avec le code QR affiché dans l'application de bureau.
 - **Telegram:** créez un bot avec @BotFather, collez le jeton dans les réglages et appairez avec un code à usage unique. Rôles et commandes : [docs/telegram-bot.md](docs/telegram-bot.md).
 </details>
 
@@ -116,10 +116,14 @@ Lancez un prompt selon un horaire ou sur un événement, par exemple un nouveau 
 ## Aussi inclus
 
 - **Limites au même endroit.** La barre des limites montre tous vos abonnements ensemble ; quand l'un est plein, la tâche passe au moteur suivant.
-- **Canevas de design.** Les agents dessinent des écrans, importent depuis Figma via un plugin et les comparent à un profil de marque.
+- **Canevas de design.** Les agents dessinent des écrans dans un langage de scène compact, avec un kit de 29 composants d'application, 160 icônes et la police Geist ; un lint de mise en page, des captures en clair et en sombre et une passe de critique vérifient chaque board avant son affichage. L'éditeur ressemble à un outil de design et fonctionne comme tel, y compris sur téléphone. Import Figma via un plugin.
 - **Telegram.** Parlez aux agents et répondez à leurs questions avec des boutons. Avec Telegram Business, le bot répond aux clients et vous envoie des cartes de prospects ([docs](docs/telegram-bot.md)).
 - **Agent sur votre Mac (macOS uniquement).** Fichiers, terminal, applications et écran, chacun une autorisation distincte de votre part, chaque action journalisée, Stop à tout moment.
-- **Plugins et MCP.** Lots de skills et de serveurs MCP ; ajoutez vos propres serveurs, skills et commandes slash.
+- **Plugins et MCP sur une seule page.** Lots de skills et de serveurs MCP avec l'état réel des serveurs ; chaque installation indique ce qui s'est passé. Ajoutez vos propres serveurs, skills et commandes slash.
+- **Connexion avec GitHub.** Reliez votre compte dans les réglages (code d'appareil, aucun jeton à coller) et créez un projet directement depuis l'un de vos dépôts.
+- **Projets privés.** Masquez un projet derrière un code PIN de 4 à 6 chiffres.
+- **Votre propre IP de sortie.** Faites passer le trafic sortant du serveur par votre propre VDS ; Gora le configure en SSH et affiche l'état dans la barre d'état.
+- **Entretien.** Un nettoyage nocturne supprime les worktrees de tâches terminées, les conteneurs arrêtés et les artefacts périmés.
 - **Espace de travail.** Calendrier, finances, contacts, notes, tableaux, mémoire partagée entre agents, coffre chiffré et disque de fichiers.
 - **Et aussi :** mode plan et sous-agents, terminal intégré et visionneuse de fichiers, dictée vocale, un outil en ligne de commande `gora` pour les agents du serveur, Studio pour l'image, la vidéo et le son.
 - **12 langues d'interface.** Russe, anglais, allemand, français, espagnol, italien, portugais, polonais, néerlandais, ukrainien, tchèque, suédois. Le client web s'installe comme une application ; Android s'appaire par code QR.
@@ -223,7 +227,7 @@ En partie. Les mises à jour elles-mêmes sont vérifiées : chaque version port
 
 | Quand | Quoi |
 |---|---|
-| D'ici le 2026-12-12 | APK Android précompilé dans Releases |
+| Ensuite | APK Android précompilé dans Releases, après la refonte du client mobile |
 | Ensuite | Builds macOS signés et notarisés ; installateur Windows signé |
 | Ensuite | Image serveur publiée à chaque tag de release |
 | Ensuite | File de fusion qui teste les changements combinés avant la fusion automatique |

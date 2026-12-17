@@ -40,6 +40,8 @@ export type OneShotInput = {
    * A non-Claude answer that fails it is asked again on Claude.
    */
   validate?: (text: string) => void
+  /** Pictures for the model (base64): only the Claude path takes them, so a call with images names a Claude model. */
+  images?: Array<{ data: string; mediaType: string }>
 }
 
 type QueryFn = (input: { prompt: string; options: Record<string, unknown> }) => AsyncIterable<unknown> & { close?: () => void }
@@ -123,8 +125,13 @@ async function claudeOneShot(input: OneShotInput, configured: ResolvedOneShot | 
   const model = custom?.model || input.model || configured?.modelId || "sonnet"
   const reasoning = oneShotReasoning(configured, custom?.model, model)
   try {
+    const text = buildOneShotPrompt(input)
+    // with pictures the prompt is one user message of content blocks (the SDK's streaming input), not a string
+    const prompt: unknown = input.images?.length
+      ? (async function* () { yield { type: "user", message: { role: "user", content: [...input.images!.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mediaType, data: i.data } })), { type: "text", text }] }, parent_tool_use_id: null, session_id: "" } })()
+      : text
     session = (sdk.query as unknown as QueryFn)({
-      prompt: buildOneShotPrompt(input),
+      prompt: prompt as string,
       options: {
         systemPrompt: input.system.slice(0, 12_000),
         cwd: dir,

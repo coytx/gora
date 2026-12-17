@@ -45,13 +45,12 @@ export function brainTierPaths(tier: number): string[] {
 }
 
 /**
- * Ultracode: the same brain at 0.66 scale (lobes r2.15 and r2.48 around a fissure at x = 8.5) with the fissure and the
- * straight middle fold, and three streams leaving its right cusp. The middle stream continues the right fold, so the
- * streams visibly come from inside the brain; the outer two are S-curves with equal handles that level out into
- * parallel runs, symmetric about y = 12.
+ * Ultracode: the brain of the levels at its full size (the same outline, so it reads as the top of the same row), bare,
+ * with a bolt where the fissure and the folds would be. The bolt is three straight
+ * strokes, point-symmetric about the centre (12, 12): down to the left, a level jog to the right, down to the left.
  */
-export const ULTRACODE_BRAIN = ["M8.5 7.38A2.15 2.15 0 0 0 4.39 7.92A2.48 2.48 0 0 0 3.02 12A2.48 2.48 0 0 0 4.39 16.08A2.15 2.15 0 0 0 8.5 16.62A2.15 2.15 0 0 0 12.61 16.08A2.48 2.48 0 0 0 13.98 12A2.48 2.48 0 0 0 12.61 7.92A2.15 2.15 0 0 0 8.5 7.38Z", "M8.5 7.38V16.62", "M3.02 12H5.52", "M11.48 12H13.98"]
-export const ULTRACODE_STREAMS = ["M13.98 12H21.5", "M13.98 12C16.24 12 16.24 6.5 18.5 6.5H21.5", "M13.98 12C16.24 12 16.24 17.5 18.5 17.5H21.5"]
+export const ULTRACODE_BRAIN = [OUTLINE]
+export const ULTRACODE_BOLT = "M13.5 6.75L9.25 12H14.75L10.5 17.25"
 
 /** Reasoning level -> how folded the brain is. «ultra» is its own glyph, the rest map to tiers. */
 export function brainTierForLevel(level: string | null | undefined): number | "ultra" {

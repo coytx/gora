@@ -49,25 +49,27 @@ interface FileViewerBodyProps {
   projectPath: string
   /** Placed before the file name: the ‹ › history buttons and the «← Изменения» link */
   headerStart?: ReactNode
+  /** After the header's own actions (the tab's ✕) */
+  headerEnd?: ReactNode
 }
 
-export function FileViewerBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) {
+export function FileViewerBody({ filePath, projectPath, headerStart, headerEnd }: FileViewerBodyProps) {
   const t = useT()
   const viewerType = getFileViewerType(filePath)
   // A crashed viewer resets when the file changes
   return (
     <ViewerErrorBoundary key={filePath} viewerType={viewerType === "code" ? "file" : viewerType}>
       {viewerType === "image" ? (
-        <ImageBody filePath={filePath} projectPath={projectPath} headerStart={headerStart} />
+        <ImageBody filePath={filePath} projectPath={projectPath} headerStart={headerStart} headerEnd={headerEnd} />
       ) : viewerType === "unsupported" ? (
         <div className="flex h-full flex-col bg-background">
-          <ViewerHeader filePath={filePath} headerStart={headerStart} />
+          <ViewerHeader filePath={filePath} headerStart={headerStart} headerEnd={headerEnd} />
           <Notice icon={<FileWarning className="size-8 text-muted-foreground" />} title={t("core.fileViewer.cannotShow")} />
         </div>
       ) : viewerType === "markdown" ? (
-        <MarkdownBody filePath={filePath} projectPath={projectPath} headerStart={headerStart} />
+        <MarkdownBody filePath={filePath} projectPath={projectPath} headerStart={headerStart} headerEnd={headerEnd} />
       ) : (
-        <CodeBody filePath={filePath} projectPath={projectPath} headerStart={headerStart} />
+        <CodeBody filePath={filePath} projectPath={projectPath} headerStart={headerStart} headerEnd={headerEnd} />
       )}
     </ViewerErrorBoundary>
   )
@@ -103,12 +105,14 @@ const ICON_BUTTON =
 function ViewerHeader({
   filePath,
   headerStart,
+  headerEnd,
   content,
   markdown,
   options,
 }: {
   filePath: string
   headerStart?: ReactNode
+  headerEnd?: ReactNode
   content?: string | null
   markdown?: { showPreview: boolean; onToggle: () => void }
   options?: boolean
@@ -204,11 +208,12 @@ function ViewerHeader({
           </DropdownMenuContent>
         </DropdownMenu>
       )}
+      {headerEnd}
     </div>
   )
 }
 
-function ImageBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) {
+function ImageBody({ filePath, projectPath, headerStart, headerEnd }: FileViewerBodyProps) {
   const t = useT()
   const absolutePath = useMemo(
     () => (filePath.startsWith("/") ? filePath : `${projectPath}/${filePath}`),
@@ -218,7 +223,7 @@ function ImageBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) 
 
   return (
     <div className="flex h-full flex-col bg-background">
-      <ViewerHeader filePath={absolutePath} headerStart={headerStart} />
+      <ViewerHeader filePath={absolutePath} headerStart={headerStart} headerEnd={headerEnd} />
       <div className="flex min-h-0 flex-1 items-center justify-center bg-muted/20 p-4">
         {isLoading && <Loading label={t("core.fileViewer.loadingImage")} />}
         {error && <Notice icon={<AlertCircle className="size-8 text-muted-foreground" />} title={t("core.fileViewer.imageLoadFailed")} />}
@@ -241,7 +246,7 @@ function ImageBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) 
   )
 }
 
-function MarkdownBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) {
+function MarkdownBody({ filePath, projectPath, headerStart, headerEnd }: FileViewerBodyProps) {
   const t = useT()
   const { resolvedTheme } = useTheme()
   const monacoTheme = getMonacoTheme(resolvedTheme || "dark")
@@ -258,7 +263,7 @@ function MarkdownBody({ filePath, projectPath, headerStart }: FileViewerBodyProp
 
   return (
     <div className="flex h-full flex-col bg-background">
-      <ViewerHeader filePath={absolutePath} headerStart={headerStart} content={content} markdown={markdown} />
+      <ViewerHeader filePath={absolutePath} headerStart={headerStart} headerEnd={headerEnd} content={content} markdown={markdown} />
       {isLoading ? (
         <Loading label={t("core.fileViewer.loadingFile")} />
       ) : error ? (
@@ -407,7 +412,7 @@ function EditorContextMenu({
   )
 }
 
-function CodeBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) {
+function CodeBody({ filePath, projectPath, headerStart, headerEnd }: FileViewerBodyProps) {
   const t = useT()
   const language = getMonacoLanguage(filePath)
   const { resolvedTheme } = useTheme()
@@ -570,7 +575,7 @@ function CodeBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) {
   if (isLoading || error) {
     return (
       <div className="flex h-full flex-col bg-background">
-        <ViewerHeader filePath={filePath} headerStart={headerStart} options />
+        <ViewerHeader filePath={filePath} headerStart={headerStart} headerEnd={headerEnd} options />
         {isLoading ? (
           <Loading label={t("core.fileViewer.loadingFile")} />
         ) : (
@@ -747,7 +752,7 @@ function CodeBody({ filePath, projectPath, headerStart }: FileViewerBodyProps) {
           display: none !important;
         }
       `}</style>
-      <ViewerHeader filePath={filePath} headerStart={headerStart} content={content} options />
+      <ViewerHeader filePath={filePath} headerStart={headerStart} headerEnd={headerEnd} content={content} options />
       <div ref={containerRef} className="allow-text-selection min-h-0 flex-1" data-file-viewer-path={filePath}>
         <Editor
           height="100%"

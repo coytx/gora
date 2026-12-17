@@ -13,7 +13,7 @@ import { PanelLeft } from "../../icons/gora"
 import { TooltipProvider } from "../../components/ui/tooltip"
 import { DRAG_SHIELD_GRACE_MS, DRAG_SHIELD_MAX_MS, DockEngine, GORA_DOCK_THEME, canSplitGroup, dockPortalId, pickHidden, touchesTopRight } from "./dock-engine"
 import { dockviewToTree } from "./dock-engine-convert"
-import { DOCK_V2_STORAGE_KEY, type LayoutNode, defaultLayoutV2, group, split, treeTabs, withTree } from "./dock-layout-v2"
+import { DEFAULT_CLOSED, DOCK_V2_STORAGE_KEY, type LayoutNode, TAB_ORDER, defaultLayoutV2, group, split, treeTabs, withTree } from "./dock-layout-v2"
 import type { TabId } from "./dock-model"
 import { readProfileItem, writeProfileItem } from "../../lib/profile-storage"
 import { getDockPortalNode, releaseDockPortalNode } from "./dock-portal-host"
@@ -33,7 +33,7 @@ class NoopResizeObserver {
   disconnect() {}
 }
 
-// «Цель» starts closed (DEFAULT_CLOSED): it is under «+»; the other four are in the one default group
+// The default dock opens «Сессия» alone: the tests that need several open tabs seed a layout (seedTree / seedOneGroup) with these four open and «Цель» closed
 const TABS: TabId[] = ["preview", "changes", "files", "tasks", "goal"]
 const SCOPE = "chat-1"
 const PROJECT = "p1"
@@ -53,7 +53,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root?.unmount())
   root = null
-  for (const tab of TABS) releaseDockPortalNode(dockPortalId(SCOPE, tab))
+  for (const tab of [...TABS, "details" as TabId]) releaseDockPortalNode(dockPortalId(SCOPE, tab))
   document.body.innerHTML = ""
 })
 
@@ -91,18 +91,25 @@ const engineRoot = () => document.querySelector("[data-dock-engine]")!
 const pointerDown = (el: Element) => act(async () => void el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 })))
 const rightClick = (el: Element) => act(async () => void el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 4, clientY: 4 })))
 
-/** Two groups side by side, written before the engine mounts: [preview, files] | [changes, tasks] */
-function seedTwoGroups() {
-  const layout = {
-    ...defaultLayoutV2(),
-    tree: split("row", [{ n: group(["preview", "files"], "preview"), size: 1 }, { n: group(["changes", "tasks"], "changes"), size: 1 }]),
-    rev: 1,
-  }
+/** Store a layout of exactly this tree before the engine mounts: every other tab is closed (the default opens «Сессия» alone) */
+function seedTree(tree: LayoutNode) {
+  const layout = { ...defaultLayoutV2(), tree, closed: TAB_ORDER.filter((t) => !treeTabs(tree).includes(t)), rev: 1 }
   writeProfileItem(DOCK_V2_STORAGE_KEY, JSON.stringify({ v: 2, projects: { [PROJECT]: layout } }))
   resetDockV2ForTests()
 }
 
+/** One group of the four tabs the tests act on, the shape the dock had when it started with every tab open */
+function seedOneGroup() {
+  seedTree(group(["preview", "changes", "files", "tasks"], "preview"))
+}
+
+/** Two groups side by side, written before the engine mounts: [preview, files] | [changes, tasks] */
+function seedTwoGroups() {
+  seedTree(split("row", [{ n: group(["preview", "files"], "preview"), size: 1 }, { n: group(["changes", "tasks"], "changes"), size: 1 }]))
+}
+
 it("a drag that starts inside a tab body does not raise the shield; a tab drag does and only dragend ends it", async () => {
+  seedOneGroup()
   await mount()
   await dragStart(document.querySelector("[data-body=preview]")!)
   expect(engineRoot().hasAttribute("data-dock-dragging")).toBe(false)
@@ -162,12 +169,13 @@ it("an open menu or dialog marks the overlay host as occluded", async () => {
 
 const groupsOf = (a: DockviewApi) => a.groups.map((g) => g.panels.map((p) => p.id))
 
-it("shows the default arrangement of the tabs that apply and publishes what is on screen", async () => {
-  await mount()
+it("shows the default arrangement of the tabs that apply (the session tab alone) and publishes what is on screen", async () => {
+  await mount({ applicable: ["details", ...TABS], items: Object.fromEntries(["details", ...TABS].map((t) => [t, { id: t, label: t }])) })
   expect(api).toBeTruthy()
-  // One group, the tabs that start open in strip order; «Цель» is closed
-  expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks"]])
-  expect(store.get(dockV2ShownAtom)[PROJECT]).toEqual(["preview"])
+  // One group with «Сессия»; every other tab is closed (under «+»)
+  expect(groupsOf(api!)).toEqual([["details"]])
+  expect(store.get(dockV2ShownAtom)[PROJECT]).toEqual(["details"])
+  expect(readDockStoreV2().projects[PROJECT]?.closed ?? [...DEFAULT_CLOSED]).toEqual([...DEFAULT_CLOSED])
 })
 
 it("a tab body lives in its own stable node and never leaves it when its tab moves to another group", async () => {
@@ -214,6 +222,7 @@ it("remembers what the owner did: the moved tab is in the saved layout under its
 })
 
 it("an arrangement written from outside (another window, a reset) is shown without reloading the tab bodies", async () => {
+  seedOneGroup()
   await mount()
   const node = getDockPortalNode(dockPortalId(SCOPE, "preview"))
   const body = node.querySelector("[data-body=preview]")
@@ -250,6 +259,7 @@ it("a chat without a working copy parks its tabs and gets them back in the same 
 })
 
 it("«Открыть X» brings the tab forward in its group", async () => {
+  seedOneGroup()
   await mount()
   expect(api!.getPanel("preview")!.group.activePanel?.id).toBe("preview")
   await act(async () => void store.set(dockV2ActivateAtom, { projectKey: PROJECT, tab: "files", nonce: 1 }))
@@ -259,6 +269,7 @@ it("«Открыть X» brings the tab forward in its group", async () => {
 })
 
 it("«Открыть X» for a closed tab reopens it in its group and shows it", async () => {
+  seedOneGroup()
   await mount()
   expect(api!.getPanel("goal")).toBeUndefined()
   await act(async () => void store.set(dockV2ActivateAtom, { projectKey: PROJECT, tab: "goal", nonce: 1 }))
@@ -273,6 +284,7 @@ const WITH_ARTIFACT: TabId[] = [...TABS, "artifact"]
 const itemsWithArtifact = () => Object.fromEntries(WITH_ARTIFACT.map((t) => [t, { id: t, label: t }]))
 
 it("«Открыть» of the artifact tab before it applies waits for it and then brings it in and forward (the card writes the record a render later)", async () => {
+  seedOneGroup()
   const rerender = await mount({ items: itemsWithArtifact() })
   expect(api!.getPanel("artifact")).toBeUndefined()
   await act(async () => void store.set(dockV2ActivateAtom, { projectKey: PROJECT, tab: "artifact", nonce: 1 }))
@@ -295,6 +307,7 @@ it("«Открыть» of the artifact tab before it applies waits for it and th
 })
 
 it("«Открыть» of the artifact tab that already applies reopens it from the closed list at once", async () => {
+  seedOneGroup()
   await mount({ items: itemsWithArtifact(), applicable: WITH_ARTIFACT })
   expect(api!.getPanel("artifact")).toBeUndefined()
   await act(async () => void store.set(dockV2ActivateAtom, { projectKey: PROJECT, tab: "artifact", nonce: 1 }))
@@ -303,10 +316,12 @@ it("«Открыть» of the artifact tab that already applies reopens it from 
 })
 
 it("a hidden chat view keeps its content alive but never saves or publishes", async () => {
+  seedOneGroup()
   await mount({ active: false })
   await act(async () => api!.getPanel("files")!.api.moveTo({ group: api!.getPanel("files")!.group, position: "right" }))
   await act(async () => void (await sleep(300)))
-  expect(readDockStoreV2().projects[PROJECT]).toBeUndefined()
+  // the seeded layout is as it was written (rev 1): nothing was saved by the hidden view
+  expect(readDockStoreV2().projects[PROJECT]).toMatchObject({ rev: 1, tree: group(["preview", "changes", "files", "tasks"], "preview") })
   expect(store.get(dockV2ShownAtom)[PROJECT]).toBeUndefined()
 })
 
@@ -314,14 +329,14 @@ it("a damaged saved layout starts from the default and tells the owner", async (
   writeProfileItem(DOCK_V2_STORAGE_KEY, "{not json")
   resetDockV2ForTests()
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
-  await mount()
-  expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks"]])
+  await mount({ applicable: ["details", ...TABS], items: Object.fromEntries(["details", ...TABS].map((t) => [t, { id: t, label: t }])) })
+  expect(groupsOf(api!)).toEqual([["details"]])
   expect(toastMessage).toHaveBeenCalledWith("Раскладка повреждена и сброшена")
   warn.mockRestore()
 })
 
 it("a layout from a different generation of dockview data is not trusted: bad trees fall back to the default", async () => {
-  const bad = { ...defaultLayoutV2(), tree: { t: "g", tabs: ["files", "files", "ghost"] } as unknown as LayoutNode }
+  const bad = { ...defaultLayoutV2(), tree: { t: "g", tabs: ["files", "files", "ghost"] } as unknown as LayoutNode, closed: ["goal"] }
   writeProfileItem(DOCK_V2_STORAGE_KEY, JSON.stringify({ v: 2, projects: { [PROJECT]: bad } }))
   resetDockV2ForTests()
   await mount()
@@ -337,6 +352,7 @@ it("the engine wears no dockview theme of its own: no abyss class, the gora them
 })
 
 it("the shield ends when the dragged tab leaves the page (a dropped tab is re-rendered: its dragend never arrives)", async () => {
+  seedOneGroup()
   await mount()
   const tab = document.querySelector(".dv-tab")!
   await dragStart(tab)
@@ -347,6 +363,7 @@ it("the shield ends when the dragged tab leaves the page (a dropped tab is re-re
 })
 
 it("the shield ends at the first pointer, mouse or key event after the grace: a native drag sends none", async () => {
+  seedOneGroup()
   await mount()
   await dragStart(document.querySelector(".dv-tab")!)
   // Right after dragstart (Chromium's own pointer events): the shield stays
@@ -367,6 +384,7 @@ it("a drag that nothing reported the end of lets the content back within seconds
 })
 
 it("the dock's own controls come to the group once the boxes settle: measured on size changes, not only on the layout event", async () => {
+  seedOneGroup()
   const callbacks: Array<(entries: unknown[]) => void> = []
   class RecordingResizeObserver {
     constructor(cb: (entries: unknown[]) => void) {
@@ -415,6 +433,7 @@ it("a tab can only leave a group that keeps another, and never in a narrow windo
 })
 
 it("«Разделить вправо» in the «⋯» menu moves the active tab to a new group beside it", async () => {
+  seedOneGroup()
   await mount()
   const before = api!.groups.length
   const trigger = document.querySelector("[data-dock-menu]")!
@@ -433,6 +452,7 @@ it("«Разделить вправо» in the «⋯» menu moves the active tab
 })
 
 it("«Разделить вниз» puts the new group below", async () => {
+  seedOneGroup()
   await mount()
   await pointerDown(document.querySelector("[data-dock-menu]")!)
   await act(async () => void (document.querySelector("[data-dock-split-down]") as HTMLElement).click())
@@ -442,6 +462,7 @@ it("«Разделить вниз» puts the new group below", async () => {
 })
 
 it("a narrow window offers no split (it is one group): the items are there and disabled", async () => {
+  seedOneGroup()
   await mount({ narrow: true })
   await pointerDown(document.querySelector("[data-dock-menu]")!)
   for (const key of ["data-dock-split-right", "data-dock-split-down"]) {
@@ -455,6 +476,7 @@ it("a narrow window offers no split (it is one group): the items are there and d
 // ---------------------------------------------------------------------------------
 
 it("a tab is its icon; the active one is a pill with the label and the ×; a count, the blue dot, the full name as its accessible name", async () => {
+  seedOneGroup()
   const items = {
     ...Object.fromEntries(TABS.map((t) => [t, { id: t, label: t }])),
     tasks: { id: "tasks", label: "Задачи", title: "Фоновые задачи", count: 3, dot: true, icon: PanelLeft },
@@ -478,6 +500,7 @@ it("a tab is its icon; the active one is a pill with the label and the ×; a cou
 })
 
 it("the header of a group: the tab's own action, then «⋯», then ⤢ ✕ (the group in the corner)", async () => {
+  seedOneGroup()
   await mount({ tabActions: (tab) => <button data-own-action={tab} />, frameActions: <button data-frame-action="" /> })
   const own = document.querySelector("[data-own-action=preview]")!
   const menu = document.querySelector("[data-dock-menu]")!
@@ -487,6 +510,7 @@ it("the header of a group: the tab's own action, then «⋯», then ⤢ ✕ (the
 })
 
 it("× closes a tab: it leaves the group, is saved as closed and is listed under «+»; its state is kept", async () => {
+  seedOneGroup()
   await mount()
   const id = dockPortalId(SCOPE, "files")
   const node = getDockPortalNode(id)
@@ -503,6 +527,7 @@ it("× closes a tab: it leaves the group, is saved as closed and is listed under
 })
 
 it("closing the shown tab shows its right neighbour", async () => {
+  seedOneGroup()
   await mount()
   expect(api!.getPanel("preview")!.group.activePanel?.id).toBe("preview")
   await act(async () => void (document.querySelector('[data-dock-tab-close="preview"]') as HTMLElement).click())
@@ -511,6 +536,7 @@ it("closing the shown tab shows its right neighbour", async () => {
 })
 
 it("closing the last tab of the last group hides the dock instead of leaving an empty frame", async () => {
+  seedOneGroup()
   const onHideDock = vi.fn()
   await mount({ applicable: ["tasks"], onHideDock })
   await act(async () => void (document.querySelector('[data-dock-tab-close="tasks"]') as HTMLElement).click())
@@ -521,6 +547,7 @@ it("closing the last tab of the last group hides the dock instead of leaving an 
 })
 
 it("«+» sits in the group's left actions after the tabs, lists the closed tabs and opens one into the active group", async () => {
+  seedOneGroup()
   await mount()
   const add = document.querySelector("[data-dock-add-tab]") as HTMLElement
   expect(add.getAttribute("aria-label")).toBe("Добавить вкладку")
@@ -548,6 +575,7 @@ it("a closed tab opened from «+» of the second group joins that group", async 
 })
 
 it("there is no «+» while no applicable tab is closed", async () => {
+  seedOneGroup()
   const rerender = await mount()
   expect(document.querySelector("[data-dock-add-tab]")).not.toBeNull()
   // The only closed tab does not apply to this chat: it is not offered
@@ -556,6 +584,7 @@ it("there is no «+» while no applicable tab is closed", async () => {
 })
 
 it("the «⋯» menu: split right and down, close tab, fold (only with more than one group), chat side, reset", async () => {
+  seedOneGroup()
   await mount()
   await pointerDown(document.querySelector("[data-dock-menu]")!)
   for (const key of ["data-dock-split-right", "data-dock-split-down", "data-dock-close-tab", "data-dock-chat-side", "data-dock-reset"]) {
@@ -590,6 +619,7 @@ it("the «⋯» menu offers fold once there are two groups, and folding takes th
 })
 
 it("«Закрыть вкладку» in the «⋯» menu closes the active tab of its group", async () => {
+  seedOneGroup()
   await mount()
   await pointerDown(document.querySelector("[data-dock-menu]")!)
   await act(async () => void (document.querySelector("[data-dock-close-tab]") as HTMLElement).click())
@@ -600,16 +630,18 @@ it("«Закрыть вкладку» in the «⋯» menu closes the active tab 
 
 it("«Сбросить раскладку» in the «⋯» menu brings back the default one group and the closed tabs", async () => {
   seedTwoGroups()
-  await mount()
+  await mount({ applicable: ["details", ...TABS], items: Object.fromEntries(["details", ...TABS].map((t) => [t, { id: t, label: t }])) })
   expect(groupsOf(api!)).toHaveLength(2)
   await pointerDown(document.querySelector("[data-dock-menu]")!)
   await act(async () => void (document.querySelector("[data-dock-reset]") as HTMLElement).click())
   await act(async () => void (await sleep(40)))
-  expect(groupsOf(api!)).toEqual([["preview", "changes", "files", "tasks"]])
-  expect(readDockStoreV2().projects[PROJECT].closed).toEqual(["results", "goal", "structure", "artifact", "verify"])
+  // The default is one group with «Сессия» alone; every other tab is closed again
+  expect(groupsOf(api!)).toEqual([["details"]])
+  expect(readDockStoreV2().projects[PROJECT].closed).toEqual([...DEFAULT_CLOSED])
 })
 
 it("the side of the chat is in the «⋯» menu too", async () => {
+  seedOneGroup()
   await mount()
   await pointerDown(document.querySelector("[data-dock-menu]")!)
   await act(async () => void (document.querySelector("[data-dock-chat-side]") as HTMLElement).click())
@@ -617,6 +649,7 @@ it("the side of the chat is in the «⋯» menu too", async () => {
 })
 
 it("right click on a tab: split right and down, close tab and (with more than one group) fold", async () => {
+  seedOneGroup()
   await mount()
   await rightClick(document.querySelector('[data-dock-tab="files"]')!)
   for (const key of ["data-dock-split-right", "data-dock-split-down", "data-dock-close-tab"]) {

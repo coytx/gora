@@ -40,16 +40,15 @@ describe("canvas tool: draw", () => {
     const loaded = await readCanvas(root)
     const ids = loaded.doc.boards.map((b) => b.header.id).sort()
     expect(ids).toContain("login")
-    expect(ids).toContain("kit:Input")
-    expect(ids).toContain("kit:Button")
+    expect(ids).not.toContain("kit:Button") // the kit's elements are frames now: nothing is written to the kit page
     expect(loaded.gaps).toEqual([])
     const login = loaded.doc.boards.find((b) => b.header.id === "login")!
     expect(login.header).toMatchObject({ dev: "m390", page: "screens", screen: "screen:web/login" })
     expect(login.nodes[0]).toMatchObject({ clipsContent: true, fills: [{ type: "SOLID", color: "$bg" }] })
-    expect(loaded.doc.index.pages.map((p) => p.id).sort()).toEqual(["kit", "screens"])
-    const btn = login.nodes.find((n) => n.type === "INSTANCE" && n.componentId === "kit:Button")!
-    expect(btn).toMatchObject({ layoutSizingHorizontal: "FILL", gora: { role: "button", go: "screen:web/catalog" } })
-    expect(btn.overrides).toEqual({ "kit:Button.label": { characters: "Войти" } })
+    expect(loaded.doc.index.pages.map((p) => p.id).sort()).toEqual(["screens"])
+    const btn = login.nodes.find((n) => n.name === "Button")!
+    expect(btn).toMatchObject({ layoutSizingHorizontal: "FILL", gora: { role: "button", go: "screen:web/catalog", kit: expect.stringContaining("comp Button") } })
+    expect(login.nodes.find((n) => n.p === btn.id && n.type === "TEXT")).toMatchObject({ characters: "Войти" })
     const file = readdirSync(join(root, ".gora/design/canvas/pages/screens")).find((f) => f.includes("login"))!
     expect(parseBoard(readFileSync(join(root, ".gora/design/canvas/pages/screens", file), "utf8")).errors).toEqual([])
   })
@@ -88,7 +87,7 @@ describe("canvas tool: draw", () => {
     const r = await call(root, { action: "draw", scene: `frame #catalog Каталог 390x844 col screen=screen:web/catalog\n  text "Хлеб"` })
     expect(r.ok, JSON.stringify(r)).toBe(true)
     const loaded = await readCanvas(root)
-    const btn = loaded.doc.boards.find((b) => b.header.id === "login")!.nodes.find((n) => n.componentId === "kit:Button")!
+    const btn = loaded.doc.boards.find((b) => b.header.id === "login")!.nodes.find((n) => n.name === "Button")!
     expect(btn.interactions).toEqual([{ trigger: { type: "ON_CLICK" }, actions: [{ type: "NODE", destinationId: "catalog", navigation: "NAVIGATE" }] }])
   })
 })
@@ -97,7 +96,7 @@ describe("canvas tool: edits", () => {
   it("set (by id, selector, instance props), move, delete, dup, align, fit, var, bind, link, and get in three formats", async () => {
     const root = tempRoot()
     await call(root, { action: "draw", scene: `frame #s Экран 390x844 screen=screen:web/s\n  text #a "Один" 10,20\n  text #b "Два" 10,60\n  rect #r1 100x40 200,20 fill=$surface\n  comp Button #btn label="Ok" 0,0` })
-    let r = await call(root, { action: "set", items: [{ id: "a", fill: "$accent", text: "Первый" }, { sel: "type:TEXT in:s", font: "PT Sans/700/20" }] })
+    let r = await call(root, { action: "set", items: [{ id: "a", fill: "$accent", text: "Первый" }, { id: "b", font: "PT Sans/700/20" }] })
     expect(r.ok, JSON.stringify(r)).toBe(true)
     expect(r.changed.join("\n")).toContain("~ a")
     r = await call(root, { action: "set", id: "btn", props: "label=\"Заказать\" kind=secondary w=hug" })
@@ -105,8 +104,8 @@ describe("canvas tool: edits", () => {
     let loaded = await readCanvas(root)
     const s = () => loaded.doc.boards.find((b) => b.header.id === "s")!
     const btn = s().nodes.find((n) => n.id === "btn")!
-    expect(btn).toMatchObject({ componentId: "kit:Button-secondary", layoutSizingHorizontal: "HUG" })
-    expect(btn.overrides).toEqual({ "kit:Button-secondary.label": { characters: "Заказать" } })
+    expect(btn).toMatchObject({ layoutSizingHorizontal: "HUG", strokes: [{ type: "SOLID", color: "$border" }], gora: { kit: expect.stringContaining("kind=secondary") } })
+    expect(s().nodes.find((n) => n.p === "btn" && n.type === "TEXT")).toMatchObject({ characters: "Заказать" })
     expect(s().nodes.find((n) => n.id === "a")).toMatchObject({ characters: "Первый", fills: [{ type: "SOLID", color: "$accent" }] })
     r = await call(root, { action: "set", id: "a", props: "fil=#fff r=abc" })
     expect(r.ok).toBe(false)
@@ -209,11 +208,11 @@ describe("canvas tool: kit, tokens, check without a browser", () => {
   it("the kit components are written once, as boards of the kit page", async () => {
     const root = tempRoot()
     await call(root, { action: "draw", scene: LOGIN })
-    const r = await call(root, { action: "draw", scene: `frame #two Два 390x844 col screen=screen:web/two\n  comp Button label="Ещё"\n  comp ListRow title="Багет" sub="от 90" meta="90 ₽"\n  comp Card\n    text "В карточке"\n  comp AppBar title="Заказы" back actions=search\n  comp TabBar items=home:Главная,receipt:Заказы,user:Профиль active=1` })
+    const r = await call(root, { action: "draw", scene: `frame #two Два 390x844 col screen=screen:web/two\n  comp Icon icon=home\n  comp Button label="Ещё"\n  comp ListRow title="Багет" sub="от 90" meta="90 ₽"\n  comp Card\n    text "В карточке"\n  comp AppBar title="Заказы" back actions=search\n  comp TabBar items=home:Главная,receipt:Заказы,user:Профиль active=1` })
     expect(r.ok, JSON.stringify(r)).toBe(true)
     const loaded = await readCanvas(root)
     const kit = loaded.doc.boards.filter((b) => b.header.page === "kit").map((b) => b.header.id).sort()
-    expect(kit).toEqual(["kit:Button", "kit:Input", "kit:ListRow"])
+    expect(kit).toEqual(["kit:Icon"])
     const two = loaded.doc.boards.find((b) => b.header.id === "two")!
     expect(two.nodes.filter((n) => /^Tab-/.test(n.name))).toHaveLength(3)
     expect(two.nodes.find((n) => n.name === "Card")).toMatchObject({ type: "FRAME", layoutMode: "VERTICAL" })
@@ -267,7 +266,7 @@ describe("canvas tool: both transports", () => {
     expect(Object.keys(lite.canvas!.inputSchema.shape)).toEqual(Object.keys(canvasToolShapeLite))
   })
   it("the description is short: about 500 tokens, the lite one about 250", () => {
-    expect(CANVAS_TOOL_DESCRIPTION.length).toBeLessThan(2900)
+    expect(CANVAS_TOOL_DESCRIPTION.length).toBeLessThan(3050)
     expect(CANVAS_TOOL_DESCRIPTION_LITE.length).toBeLessThan(1200)
   })
 })

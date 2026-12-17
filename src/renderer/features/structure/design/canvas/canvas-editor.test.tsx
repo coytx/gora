@@ -57,7 +57,7 @@ describe("the editor view", () => {
     root = createRoot(host)
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
   })
-  afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals() })
+  afterEach(() => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); window.localStorage.removeItem("gora.canvasPanels") })
 
   const base = (over: Partial<CanvasEditorViewProps> = {}): CanvasEditorViewProps => ({
     doc: fx.doc, media: { "media/fixture-wide.png": fixtureMedia("media/fixture-wide.png")! }, fontCss: "", readOnly: false, dirty: new Set(), v1: new Set(),
@@ -67,6 +67,14 @@ describe("the editor view", () => {
   const q = (sel: string) => host.querySelector(sel) as HTMLElement | null
   const all = (sel: string) => Array.from(host.querySelectorAll(sel)) as HTMLElement[]
   const click = (el: Element) => act(() => { el.dispatchEvent(new MouseEvent("click", { bubbles: true })) })
+  // the tree opens short (the screen's own children): a deeper layer is reached by unfolding everything
+  const layer = (id: string): HTMLElement => {
+    const find = () => all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === id)
+    if (!find()) click(q("[data-testid=canvas-layers-unfold]")!)
+    return find()!
+  }
+  // the rare actions are rows of the «⋯» menu, by their words
+  const more = (id: string) => { click(q("[data-testid=canvas-more]")!); click(q(`[data-testid=${id}]`)!) }
   const pickBoard = (name: string) => click(all("[data-testid=canvas-board-chip]").find((e) => e.textContent === name)!)
   const setValue = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => act(() => {
     const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
@@ -80,14 +88,89 @@ describe("the editor view", () => {
     expect(all("[data-testid=canvas-board-chip]").map((e) => e.textContent)).toEqual(["F1 Basic", "F2 Auto-layout", "F3 Text", "F4 Fills", "F5 Vector and component"])
     expect(q("[data-id='2:18']")).not.toBeNull()
     expect(q("[data-id='I5:20;5:13']")).not.toBeNull()
-    expect(q("[data-testid=canvas-panel]")!.textContent).toContain("Выберите элемент")
+    // nothing picked: the panel is the screen's own (name, size, its checks)
+    expect(q("[data-testid=canvas-board-panel]")!.textContent).toContain("F1 Basic")
+    expect(q("[data-testid=canvas-board-qa-none]")).not.toBeNull()
+  })
+
+  it("the left panel is one list: the pages, then the screens of the page, the picked screen unfolded into its layers", () => {
+    show(base())
+    // no tabs and no menu: the pages and the screens are both on screen
+    expect(q("[data-testid=canvas-tab-screens]")).toBeNull()
+    expect(all("[data-testid=canvas-page]").length).toBeGreaterThan(0)
+    expect(all("[data-testid=canvas-page]").filter((e) => e.getAttribute("aria-selected") === "true")).toHaveLength(1)
+    // the layers stand under the row of their screen, inside the same list
+    const rows = all("[data-testid=canvas-board-row]")
+    expect(rows).toHaveLength(5)
+    expect(rows[0]!.dataset.active).toBe("1")
+    expect(rows[0]!.querySelector("[data-testid=canvas-layer-tree]")).not.toBeNull()
+    expect(rows[1]!.querySelector("[data-testid=canvas-layer-tree]")).toBeNull()
+    // the chevron of the picked screen folds its layers away; another screen's chevron opens that screen
+    click(rows[0]!.querySelector("[data-testid=canvas-board-fold]")!)
+    expect(q("[data-testid=canvas-layer-tree]")).toBeNull()
+    click(all("[data-testid=canvas-board-row]")[1]!.querySelector("[data-testid=canvas-board-fold]")!)
+    expect(all("[data-testid=canvas-board-row]")[1]!.querySelector("[data-testid=canvas-layer-tree]")).not.toBeNull()
+  })
+
+  it("the inspector has two tabs: the properties, and the checks of the screen", () => {
+    show(base())
+    expect(q("[data-testid=canvas-tab-props]")!.getAttribute("aria-selected")).toBe("true")
+    expect(q("[data-testid=canvas-tab-props]")!.textContent).toBe("Свойства")
+    expect(q("[data-testid=canvas-tab-checks]")!.textContent).toContain("Проверки")
+    click(q("[data-testid=canvas-tab-checks]")!)
+    expect(q("[data-testid=canvas-board-checks]")!.textContent).toContain("F1 Basic")
+    expect(q("[data-testid=canvas-board-panel]")).toBeNull()
+    // picking an element brings the properties back
+    click(layer("1:2"))
+    expect(q("[data-testid=canvas-tab-props]")!.getAttribute("aria-selected")).toBe("true")
+  })
+
+  it("the layers open short and a kit element is one named row", () => {
+    const kitDoc = { ...fx.doc, boards: fx.doc.boards.map((b) => (b.header.id === "2:1" ? { ...b, nodes: b.nodes.map((n) => (n.id === "2:3" ? { ...n, gora: { ...(n.gora ?? {}), kit: 'comp ListRow "Склад" icon=folder' } } : n)) } : b)) }
+    show(base({ doc: kitDoc }))
+    pickBoard("F2 Auto-layout")
+    const rows = () => all("[data-testid=canvas-layer]")
+    const depthOf = new Map(kitDoc.boards.find((b) => b.header.id === "2:1")!.nodes.map((n) => [n.id, n.p] as const))
+    // only the screen and its own children at first
+    expect(rows().every((r) => r.dataset.layerId === "2:1" || depthOf.get(r.dataset.layerId!) === "2:1")).toBe(true)
+    const kit = layer("2:3").querySelector("[data-testid=canvas-layer-name]") as HTMLElement
+    expect(kit.dataset.kit).toBe("1")
+    expect(kit.textContent).toBe("ListRowСклад")
+  })
+
+  it("one strip of words over the canvas: the zoom and the rare actions are menus with text rows, the only bare glyphs are undo, redo and «⋯», each with a tooltip", () => {
+    show(base({ onApprove: vi.fn(), onBack: vi.fn(), menuActions: [{ id: "figma", label: "Импорт из Figma", onSelect: vi.fn() }] }))
+    const bar = q("[data-testid=canvas-toolbar]")!
+    expect(q("[data-testid=canvas-approve]")!.textContent).toBe("Утверждён") // the first screen of the fixture is approved; the button is always words
+    pickBoard("F2 Auto-layout")
+    expect(q("[data-testid=canvas-approve]")!.textContent).toBe("Утвердить")
+    expect(q("[data-testid=canvas-progress]")!.getAttribute("title")).toMatch(/^Утверждено \d из 5$/)
+    const bare = Array.from(bar.querySelectorAll("button")).filter((b) => (b.textContent ?? "").trim() === "")
+    expect(bare.map((b) => b.dataset.testid)).toEqual(["canvas-undo", "canvas-redo", "canvas-more"])
+    expect(bare.every((b) => !!b.getAttribute("title"))).toBe(true)
+    click(q("[data-testid=canvas-more]")!)
+    expect(Array.from(q("[data-testid=canvas-more-menu]")!.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Экраны и слои", "Свойства", "Карта экранов", "Связи экранов", "Тёмная тема макета", "Импорт из Figma"])
+    click(q("[data-testid=canvas-zoom-menu]")!)
+    expect(Array.from(q("[data-testid=canvas-zoom-menu-menu]")!.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Вписать всё", "Экран целиком", "100%", "Приблизить", "Отдалить"])
+  })
+
+  it("both side panels fold away and come back", () => {
+    show(base())
+    more("canvas-toggle-left")
+    expect(q("[data-testid=canvas-layers]")).toBeNull()
+    more("canvas-toggle-right")
+    expect(q("[data-testid=canvas-panel]")).toBeNull()
+    more("canvas-toggle-left")
+    more("canvas-toggle-right")
+    expect(q("[data-testid=canvas-layers]")).not.toBeNull()
+    expect(q("[data-testid=canvas-panel]")).not.toBeNull()
   })
 
   it("picking a layer fills the panel; a number field commits a change of that node", () => {
     const onEdit = vi.fn()
     show(base({ onEdit }))
     click(q("[data-layer-id='1:1']")!)
-    click(all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === "1:2")!)
+    click(layer("1:2"))
     expect(q("[data-testid=canvas-panel]")!.textContent).toContain("radius 12")
     const x = q("[data-testid='canvas-field-X']") as HTMLInputElement
     expect(x.value).toBe("20")
@@ -103,7 +186,7 @@ describe("the editor view", () => {
     const onEdit = vi.fn()
     show(base({ onEdit }))
     pickBoard("F5 Vector and component")
-    click(all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === "I5:20;5:13")!)
+    click(layer("I5:20;5:13"))
     expect(q("[data-testid=canvas-panel]")!.textContent).toContain("переопределения")
     setValue(q("[data-testid='canvas-field-text']") as HTMLTextAreaElement, "Купить")
     const board = (onEdit.mock.calls.at(-1) as [string, Board])[1]
@@ -114,20 +197,20 @@ describe("the editor view", () => {
   it("a child of an auto-layout cannot be moved by number: x and y are disabled and say why", () => {
     show(base())
     pickBoard("F2 Auto-layout")
-    click(all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === "2:3")!)
+    click(layer("2:3"))
     expect((q("[data-testid='canvas-field-X']") as HTMLInputElement).disabled).toBe(true)
     expect(q("[data-testid=canvas-panel]")!.textContent).toContain("авто-раскладка")
-    click(all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === "2:18")!)
+    click(layer("2:18"))
     expect((q("[data-testid='canvas-field-X']") as HTMLInputElement).disabled).toBe(false) // an absolute child can be moved
   })
 
   it("read only: nothing can be edited and saving is off", () => {
     const onEdit = vi.fn()
     show(base({ readOnly: true, onEdit, dirty: new Set(["1:1"]) }))
-    click(all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === "1:2")!)
+    click(layer("1:2"))
     expect((q("[data-testid='canvas-field-X']") as HTMLInputElement).disabled).toBe(true)
     expect(q("[data-testid=canvas-panel]")!.textContent).toContain("Правит только владелец")
-    expect((q("[data-testid=canvas-save]") as HTMLButtonElement).disabled).toBe(true)
+    expect(q("[data-testid=canvas-save]")).toBeNull() // nothing to offer to somebody who cannot save
     expect(onEdit).not.toHaveBeenCalled()
   })
 
@@ -138,7 +221,7 @@ describe("the editor view", () => {
     expect(h.onSave).toHaveBeenCalled()
     click(q("button[aria-label='Отменить']")!)
     click(q("button[aria-label='Вернуть']")!)
-    click(q("[data-testid=canvas-theme]")!)
+    more("canvas-theme")
     expect(h.onUndo).toHaveBeenCalled(); expect(h.onRedo).toHaveBeenCalled(); expect(h.onTheme).toHaveBeenCalledWith("dark")
   })
 
@@ -149,13 +232,12 @@ describe("the editor view", () => {
     expect(q("[data-board-wrap='5:1'] [data-board]")!.style.background).toContain("rgb(255, 255, 255)")
   })
 
-  it("the pages of the document are a switch when there is more than one; a hidden node stays in the layers", () => {
+  it("the pages of the document are a list over the screens; a hidden node stays in the layers", () => {
     const page2 = { ...fx.doc, boards: fx.doc.boards.map((b) => (b.header.id === "1:1" ? { ...b, nodes: b.nodes.map((n) => (n.id === "1:2" ? { ...n, visible: false } : n)) } : b)) }
     show(base({ doc: page2 }))
-    click(q("[data-testid=canvas-pages]")!)
-    expect(Array.from(document.body.querySelectorAll("[role=option]")).map((e) => e.textContent)).toEqual(["Экраны", "Компоненты"])
+    expect(all("[data-testid=canvas-page]").map((e) => e.firstElementChild!.textContent)).toEqual(["Экраны", "Компоненты"])
     expect(q("[data-id='1:2']")!.style.display).toBe("none")
-    click(Array.from(document.body.querySelectorAll("[role=option]"))[1]!)
+    click(all("[data-testid=canvas-page]")[1]!)
     expect(all("[data-board-wrap]").map((e) => e.dataset.boardWrap)).toEqual(["5:10"])
   })
 })

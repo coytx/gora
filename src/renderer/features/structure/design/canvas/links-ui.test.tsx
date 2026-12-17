@@ -43,7 +43,12 @@ describe("canvas editor: links and data", () => {
     if (!opt) throw new Error(`no option ${value}`)
     click(opt)
   }
-  const selectLayer = (id: string) => click(all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === id)!)
+  // the tree opens short: a deeper layer is reached by unfolding everything
+  const selectLayer = (id: string) => {
+    const find = () => all("[data-testid=canvas-layer]").find((e) => e.dataset.layerId === id)
+    if (!find()) click(q("[data-testid=canvas-layers-unfold]")!)
+    click(find()!)
+  }
 
   it("draws an arrow and a label for every transition that has a target board, and none for back or a link", () => {
     show()
@@ -61,11 +66,11 @@ describe("canvas editor: links and data", () => {
   it("is off by default and toggles from the toolbar; the properties panel comes back", () => {
     show({ initialLinks: false })
     expect(q("[data-testid=links-overlay]")).toBeNull()
-    click(q("[data-testid=canvas-links-toggle]")!)
+    click(q("[data-testid=canvas-more]")!); click(q("[data-testid=canvas-links-toggle]")!)
     expect(q("[data-testid=links-overlay]")).not.toBeNull()
     selectLayer("1:2")
     expect(q("[data-testid=links-panel]")).not.toBeNull()
-    click(q("[data-testid=canvas-links-toggle]")!)
+    click(q("[data-testid=canvas-more]")!); click(q("[data-testid=canvas-links-toggle]")!)
     expect(q("[data-testid=links-panel]")).toBeNull()
   })
 

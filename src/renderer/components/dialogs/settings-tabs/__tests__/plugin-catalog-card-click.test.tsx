@@ -15,7 +15,7 @@ const pick = (id: string) => catalog.entries.find((entry) => entry.id === id)!
 const mutate = vi.hoisted(() => ({ install: vi.fn() }))
 const data: Record<string, unknown> = {
   "plugins.catalog": { generatedAt: catalog.generatedAt, marketplaceCommit: null, items: ["claude:hookify", "memory", "claude:commit-commands"].map((id) => ({ entry: pick(id) })) },
-  "plugins.catalogStatus": { "claude:commit-commands": { state: "installed" } },
+  "plugins.overview": { status: { "claude:commit-commands": { state: "installed" } }, installed: [] },
 }
 vi.mock("../../../../lib/trpc", () => {
   const node = (path: string[]): unknown => new Proxy({}, {
@@ -77,8 +77,10 @@ describe("opening the detail from a card", () => {
     expect(Array.from(detail.querySelectorAll("button")).some((button) => button.textContent?.includes("Установить"))).toBe(true)
     await click(host.querySelector(".plugin-detail-back")!)
     await click(card("claude:commit-commands").querySelector(".plugin-card-description")!)
-    const installed = Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.includes("Настройки установленного"))!
+    // «Установлен» is the way into its row of «Установленные».
+    const installed = host.querySelector('[data-plugin-detail] [data-plugin-action="installed"]')!
+    expect(installed.textContent).toContain("Установлен")
     await click(installed)
-    expect(opened).toEqual(["claude-plugins-official:commit-commands"])
+    expect(opened).toEqual(["plugin:claude-plugins-official:commit-commands"])
   })
 })

@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.117 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -77,7 +77,7 @@ npm run dev
 <summary>Web, Android, Telegram</summary>
 
 - **Web:** `npm run build:web:app`, then `GORA_WEB_SERVER=http://127.0.0.1:4820 npm run serve:web`. Over HTTPS it installs as an app ([docs/web-pwa.md](docs/web-pwa.md)).
-- **Android:** a prebuilt APK is planned for **2026-12-12**. Until then build it from [android/](android/README.md) (`npm ci`, `npm run build:apk`) and pair by the QR code shown in the desktop app.
+- **Android:** a prebuilt APK comes after the mobile client redesign. Until then build it from [android/](android/README.md) (`npm ci`, `npm run build:apk`) and pair by the QR code shown in the desktop app.
 - **Telegram:** create a bot with @BotFather, paste the token in the settings and pair with a one-time code. Roles and commands: [docs/telegram-bot.md](docs/telegram-bot.md).
 </details>
 
@@ -116,10 +116,14 @@ Run a prompt on a schedule or on an event, for example a new commit on the main 
 ## Also in the box
 
 - **Limits in one place.** The limits bar shows all your subscriptions together; when one is full, the task moves to the next engine.
-- **Design canvas.** Agents draw screens, import from Figma through a plugin and check them against a brand profile.
+- **Design canvas.** Agents draw screens in a compact scene language with a kit of 29 app components, 160 icons and the Geist font; a layout lint, screenshots in light and dark and a critic pass check every board before it is shown. The editor looks and works like a design tool, also on a phone. Figma import through a plugin.
 - **Telegram.** Talk to agents and answer their questions with buttons. With Telegram Business the bot answers customers and sends you lead cards ([docs](docs/telegram-bot.md)).
 - **Agent on your Mac (macOS only).** Files, terminal, apps and screen, each a separate grant you give, every action logged, Stop at any time.
-- **Plugins and MCP.** Bundles of skills and MCP servers; add your own servers, skills and slash commands.
+- **Plugins and MCP on one page.** Bundles of skills and MCP servers with real server status; every install says what happened. Add your own servers, skills and slash commands.
+- **Sign in with GitHub.** Connect your account in Settings (device code, no token to paste) and create a project straight from one of your repositories.
+- **Private projects.** Hide a project behind a 4–6 digit PIN.
+- **Your own exit IP.** Send the server's outbound traffic through your own VDS; Gora sets it up over SSH and shows the status in the status bar.
+- **Housekeeping.** A nightly cleanup removes finished task worktrees, stopped containers and stale artifacts.
 - **Workspace.** Calendar, finance, people, notes, boards, memory shared by agents, an encrypted vault and a file disk.
 - **And more:** plan mode and sub-agents, integrated terminal and file viewer, voice dictation, a `gora` command line tool for agents on the server, Studio for images, video and sound.
 - **12 interface languages.** Russian, English, German, French, Spanish, Italian, Portuguese, Polish, Dutch, Ukrainian, Czech, Swedish. The web client installs as an app; Android pairs by QR code.
@@ -223,7 +227,7 @@ Partly. Updates themselves are verified: every release carries a manifest signed
 
 | When | What |
 |---|---|
-| By 2026-12-12 | Prebuilt Android APK in Releases |
+| Next | Prebuilt Android APK in Releases, after the mobile client redesign |
 | Next | Signed and notarised macOS builds; signed Windows installer |
 | Next | Server image published on every release tag |
 | Next | Merge queue that tests the combined changes before auto-merge |

@@ -42,7 +42,7 @@ GIT=(git -c safe.directory="$REPO_ROOT")          # the checkout belongs to gora
 GRACE="${GORA_GRACE:-150}"
 KEEP="${GORA_KEEP:-1}"
 WEDGED="${GORA_WEDGED:-}"
-HEALTH_TRIES=30
+HEALTH_TRIES=90
 DRAIN_URL="http://127.0.0.1:4820/trpc"
 DRAIN_TOKEN=""
 DRAIN_TOKEN_NAME=""
@@ -271,6 +271,9 @@ fi
 
 cd "$REPO_ROOT"
 SHA=$("${GIT[@]}" rev-parse --short "$COMMIT")
+[ "$("${GIT[@]}" rev-parse HEAD)" = "$("${GIT[@]}" rev-parse "$COMMIT^{commit}")" ] \
+  || die "the checkout at $REPO_ROOT is not at $COMMIT: the bundle is built from the working tree, check out $COMMIT first"
+[ -z "$("${GIT[@]}" status --porcelain --untracked-files=no)" ] || die "the checkout at $REPO_ROOT has uncommitted changes"
 VERSION=$("$DEV" node -p "require('./package.json').version")
 TAG="${VERSION}-${SHA}"
 CTX="$BUILD_ROOT/$TAG"
@@ -298,6 +301,6 @@ fi
 
 install_backup
 drain_gate
-backup_data
+if [ "${GORA_SKIP_BACKUP:-0}" = 1 ]; then log "data backup skipped (GORA_SKIP_BACKUP=1)"; else backup_data; fi
 switch_tag "$TAG" deploy
 log "done: gora-server:$TAG"

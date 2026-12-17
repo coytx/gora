@@ -4,7 +4,7 @@ import type { DesignRole } from "../../../shared/design"
 
 export const CANVAS_TOOL_NAME = "canvas"
 
-export const CANVAS_ACTIONS = ["draw", "set", "move", "delete", "dup", "align", "distribute", "fit", "component", "inst", "style", "var", "link", "bind", "get", "tokens", "check", "shot", "claim", "release", "batch"] as const
+export const CANVAS_ACTIONS = ["draw", "set", "move", "delete", "dup", "align", "distribute", "fit", "component", "inst", "style", "var", "link", "bind", "get", "tokens", "check", "shot", "critic", "claim", "release", "batch"] as const
 export type CanvasAction = (typeof CANVAS_ACTIONS)[number]
 /** The small set for weak models: `key=value` pairs, a map instead of a picture, one-call repair. */
 export const CANVAS_LITE_ACTIONS = ["draw", "set", "delete", "link", "get", "check", "shot"] as const
@@ -24,21 +24,21 @@ export function canvasActionsFor(role: DesignRole, lite = false): readonly Canva
 export const CANVAS_TOOL_DESCRIPTION =
   "Draw and edit interface screens on the project's canvas (Схема, Экраны): boards of nodes in the Figma model. You write a compact scene, you get ids, what changed and what is wrong. " + // i18n-ignore
   "Scene: one line per node, indent = child: <type> [#id] [name] [\"text\"] [x,y] [WxH] [key=value]. Types: frame row col grid rect ellipse line text img group comp. " +
-  "Keys: w=fill|hug|N h= gap= pad=16|v,h|t,r,b,l jc=start|center|end|between ai= wrap grow fill=#hex|$token|lin(90,#a,#b) stroke=#c/2/in r= op= shadow=0,4,12,#0003 font=PT Sans/700/20 c= ta= lines= icon=home go=screen:app/slug|back|url:.. anim=push-left bind=\"POST /api/x\" role= hide; any Figma field also works (layoutMode=HORIZONTAL), raw={json} as the way out. " +
-  "Colours are tokens $bg $fg $muted $surface $border $accent $accentFg $danger (light and dark follow). A col child fills its width, a text wraps. " +
+  "Keys: w=fill|hug|N h= gap= pad=m|16|v,h|t,r,b,l jc=start|center|end|between ai= wrap grow fill=#hex|$token|lin(90,#a,#b) stroke=#c/2/in r=l|12 op= shadow=soft|float|0,4,12,#0003 t=title|h|body|label|sub|cap (or font=Geist/600/20) c= ta= lines= icon=home go=screen:app/slug|back|url:.. anim=push-left bind=\"POST /api/x\" role= hide; any Figma field also works (layoutMode=HORIZONTAL), raw={json} as the way out. " +
+  "Size words: pad/gap xs s m l xl 2xl (4 8 12 16 24 32), r s m l xl full. Colours are tokens $bg $fg $muted $surface $surface2 $border $accent $accentSoft $accentFg $danger $success $warning $overlay (light and dark follow; $danger/0.12 is a tint). A col child fills its width, a text wraps; x,y inside row/col makes the node absolute. " +
   // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
-  "Place kit components, do not build buttons from rects: comp Button label=\"..\" kind=secondary|ghost|danger; Input label value|placeholder error; Chip label on; ListRow title sub meta; Badge; Divider; Avatar; Icon icon=home c=; frames Card; Section title; AppBar title back actions=search,plus; TabBar items=home:Главная,user:Профиль active=0 (children go under a frame line). " +
+  "Place kit components, do not build buttons or rows from rects: one line is a finished element, states are keys (disabled selected loading focus). comp Screen \"Чаты\" tabs=home:Главная,message:Чаты active=1 fab=plus (your lines go into its body); comp Button \"Войти\" wide kind=secondary icon=plus; ListRow \"Склад\" sub= icon=folder chev switch; Input label error; Chip; Badge; Avatar; SectionHeader; AppBar; TabBar; Sheet; Dialog; Bubble; Composer; EmptyState; Banner; Skeleton ...: get {format:kit} lists all with their keys and the icons. " +
   // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
   "Actions: draw {scene, board?, into?}: a top frame line like `frame #login Вход 390x844 col pad=16 screen=screen:web/login` opens a new board (phone 390, web 1200); " +
   "set {items:[{id|sel, key=..}]} sel: #id .name type:TEXT role:button in:id; move {items:[{id,x,y,into,order}]}; delete; dup; align {ids,to:left|right|top|bottom|hcenter|vcenter}; distribute; fit {board,w,h}; component {id,name}; inst {component,into,props}; var {items:[{name,light,dark}]}; style; link {from,to,anim}; bind {ids,props:\"bind=..\"}; " +
-  "get {board?, id?, format:scene|raw|map}; check {board?, fix:\"safe\"} (overflow, overlap, text size, touch 44, contrast, tokens, links); shot {board, marks:true} writes a PNG and returns its path: look at it; claim/release {ids}; batch {ops:[...]}. " +
-  "dry:true writes nothing and shows the diff. A call is atomic: one bad line fails all, and every error comes back at once. Draw, shot, check, fix."
+  "get {board?, id?, format:scene|raw|map|kit|skill}; check {board?, fix:\"safe\"} is the layout lint and records the result (errors: x,y in a flow, pad on text, content on the screen edge, overflow, overlap, text under 12px, touch under 44, clipped text, a bar that moves between boards; off-scale values warn); shot {board?} takes light and dark at scale 2 (no board: a contact sheet), the picture comes back: LOOK at it; critic {board?, brief?} asks an independent reviewer with eyes; set {board, status:review} is refused until check has no errors and shot was taken in both themes after your last edit; claim/release {ids}; batch {ops:[...]}. " +
+  "dry:true writes nothing and shows the diff. A call is atomic: one bad line fails all, and every error comes back at once. Draw, shot, check, fix. First read the skill: get {format:skill} (it also comes with your first answer)."
 
 // i18n-ignore: instructions for the model
 export const CANVAS_TOOL_DESCRIPTION_LITE =
   "Draw interface screens on the project's canvas. draw {scene}: one line per node, indent = child: <type> [#id] [\"text\"] [WxH] [key=value]; a top line `frame #login Вход 390x844 col pad=16` is a new screen. " + // i18n-ignore
-  "Types: frame row col rect ellipse text img comp. Keys: w=fill|hug|N gap= pad= fill=#hex|$token r= font=PT Sans/700/20 c= go=screen:app/slug icon=home role=. Kit: comp Button label=\"..\"; Input label placeholder; ListRow title sub; Chip label; Card; AppBar title back; TabBar items=home:Главная,user:Профиль. " +
-  "set {id, props:\"fill=$surface w=fill\"}; delete {id}; link {from, to}; get {board, format:map} lists nodes with their boxes; check {fix:\"safe\"} finds and repairs problems; shot {board} writes a PNG, returns its path."
+  "Types: frame row col rect ellipse text img comp. Keys: w=fill|hug|N gap= pad= fill=#hex|$token r= t=title|body|sub c= go=screen:app/slug icon=home role=. Kit: comp Screen \"Title\" tabs=home:Home,user:Me; Button \"..\" wide; ListRow \"..\" sub icon chev; Input label placeholder; Card; AppBar; TabBar (get {format:kit} lists all). " +
+  "set {id, props:\"fill=$surface w=fill\"}; delete {id}; link {from, to}; get {board, format:map} lists nodes with their boxes (format:kit lists the kit); check {fix:\"safe\"} finds and repairs problems; shot {board} takes light and dark pictures, returns their paths; set {board, status:review} needs a clean check and a shot first. Before the first board: get {format:skill}."
 
 const rec = z.record(z.string(), z.unknown())
 
@@ -67,9 +67,17 @@ export const canvasToolShape: z.ZodRawShape = {
   dry: z.boolean().optional(),
   /** The `rev` of the board you last saw: the call is refused if the board changed since. */
   base: z.string().max(40).optional(),
-  format: z.enum(["scene", "raw", "map"]).optional(),
+  format: z.enum(["scene", "raw", "map", "kit", "skill"]).optional(),
   fix: z.literal("safe").optional(),
   marks: z.boolean().optional(),
+  /** shot: all the boards in one picture (the default when no board is named). */
+  sheet: z.boolean().optional(),
+  /** shot: the pixel ratio, 1..3 (default 2). */
+  scale: z.number().min(1).max(3).optional(),
+  /** critic: what the screens are for, a few words. */
+  brief: z.string().max(3000).optional(),
+  /** set {board, status}: `review` is refused without a clean check and a picture in both themes. */
+  status: z.enum(["draft", "review", "approved"]).optional(),
   theme: z.enum(["light", "dark"]).optional(),
   w: z.number().optional(),
   h: z.number().optional(),
@@ -82,7 +90,7 @@ export const canvasToolShape: z.ZodRawShape = {
   order: z.string().max(40).optional(),
 }
 
-const LITE_FIELDS = ["action", "board", "into", "scene", "id", "ids", "sel", "props", "to", "from", "format", "fix", "marks", "theme", "dry"] as const
+const LITE_FIELDS = ["action", "board", "into", "scene", "id", "ids", "sel", "props", "to", "from", "format", "fix", "marks", "theme", "dry", "sheet", "status"] as const
 export const canvasToolShapeLite: z.ZodRawShape = {
   ...Object.fromEntries(LITE_FIELDS.map((k) => [k, canvasToolShape[k]!])),
   action: z.enum(CANVAS_LITE_ACTIONS),

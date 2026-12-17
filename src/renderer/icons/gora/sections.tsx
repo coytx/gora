@@ -75,4 +75,6 @@ export const ExperimentIcon = createGoraIcon('ExperimentIcon', <><path d="M9 3h6
 export const SkillsIcon = createGoraIcon('SkillsIcon', <><path d="m12 3 3 6 6 1-4 5 1 7-6-3-6 3 1-7-4-5 6-1 3-6Z"/><path d="m9 13 2 2 4-4"/></>)
 export const CustomAgentIcon = createGoraIcon('CustomAgentIcon', <><path d="M6 5h10v13H6V5Zm5-3v3M9 9h4m-4 5h3m6-2 4 4-5 5-4-4 5-5Z"/></>)
 export const PluginIcon = createGoraIcon('PluginIcon', <><path d="M4 4h6c-2 5 6 5 4 0h6v6c-5-2-5 6 0 4v6h-6c2-5-6-5-4 0H4v-6c5 2 5-6 0-4V4Z"/></>)
+// «Me» of the Me / Work switch: a person in a ring, the same weight as the folder of Work beside it
+export const MeIcon = createGoraIcon('MeIcon', <><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="9.8" r="2.8"/><path d="M6.6 18.5c.9-2.7 2.9-4 5.4-4s4.5 1.3 5.4 4"/></>)
 export const ProjectsIcon = createGoraIcon('ProjectsIcon', <><path d="M6 7h4l2-3h6a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-7a3 3 0 0 1 3-3Zm2 5-2 2 2 2m8-4 2 2-2 2m-3-5-2 6"/></>)

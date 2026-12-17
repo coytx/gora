@@ -1,5 +1,5 @@
 import type { ComponentType } from "react"
-import { BackgroundTasks, Clock } from "../../../../../icons/gora"
+import { TaskBoard, Clock } from "../../../../../icons/gora"
 import type { DashboardSection } from "../../../../agents/atoms"
 import { RAIL_SECTION_META } from "../../../../modules/rail-sections"
 import type { PhoneView } from "../../phone-model"
@@ -17,7 +17,7 @@ const ORDER = ["files", "calendar", "agents", "board", "automations", "people", 
 const NOT_A_TILE = new Set(["chat", "diary", "today"])
 
 const VIEW_TILES: Record<string, ServiceTile> = {
-  board: { id: "board", kind: "view", view: "board", labelKey: "shell.mainSidebar.board", icon: BackgroundTasks },
+  board: { id: "board", kind: "view", view: "board", labelKey: "shell.mainSidebar.board", icon: TaskBoard },
   automations: { id: "automations", kind: "view", view: "automations", labelKey: "automations.nav", icon: Clock },
 }
 

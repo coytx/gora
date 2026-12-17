@@ -146,7 +146,8 @@ const toMode = async (mode: string) => {
     await click(q("structure-branch-manage"))
     return
   }
-  await click(document.querySelector(`[data-testid="structure-toolbar"] [data-value="${mode}"]`))
+  // the views are tabs of the strip, or rows of the panel beside the content where the tab is wide enough for it
+  await click(document.querySelector(`[data-testid="structure-view-tabs"] [data-value="${mode}"], [data-testid="structure-view-list"] [data-value="${mode}"]`))
 }
 const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
@@ -308,7 +309,7 @@ describe("StructureTab: header and detail layout", () => {
       expect(wrap.className).toMatch(/\bflex\b/)
       expect(wrap.className).toMatch(/\bflex-col\b/)
       expect(wrap.className).toMatch(/\bmin-h-/)
-      expect(wrap.className).toMatch(width < 760 ? /max-h-\[50%\]/ : /w-\[360px\]/)
+      expect(wrap.className).toMatch(width < 760 ? /max-h-\[50%\]/ : /w-\[320px\]/)
       const aside = q("structure-detail")!
       expect(aside.parentElement).toBe(wrap)
       expect(aside.className).toMatch(/\bflex-1\b/)
@@ -430,9 +431,11 @@ describe("StructureTab: the header", () => {
     expect(counts()).toBe("1 часть · 2 таблицы · 0 процессов · 2 действия")
     expect(q("structure-view-tabs")!.textContent).toBe("Карта1202")
     expect(q("structure-read-at")!.textContent).toMatch(/^Код прочитан /)
-    // one header row (counts, switch, actions, search), body, footer: in that order, and no «⋯» menu of everything
-    const order = Array.from(q("structure-tab")!.children).map((c) => (c as HTMLElement).dataset.testid ?? "")
+    // the rail of sections, then the content: one strip (views, actions, search), body, footer, in that order, and no «⋯» menu of everything
+    expect(Array.from(q("structure-tab")!.children).map((c) => (c as HTMLElement).dataset.testid ?? "")).toEqual(["structure-rail", "structure-main"])
+    const order = Array.from(q("structure-main")!.children).map((c) => (c as HTMLElement).dataset.testid ?? "")
     expect(order[0]).toBe("structure-header")
+    expect(order[order.length - 1]).toBe("structure-footer")
     expect(q("structure-header")!.querySelector('[data-testid="structure-toolbar"]')).not.toBeNull()
     expect(q("structure-tab")!.querySelectorAll('[data-testid="structure-toolbar"]')).toHaveLength(1)
     expect(q("structure-menu-button")).toBeNull()

@@ -8,6 +8,21 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.118] - 2026-12-17
+
+### Added
+- Design canvas: a kit of 29 app components with states (`comp Screen`, `ListRow`, `QuestionCard`, …), 160 icons drawn from the app's own set, the Geist font, size words (`pad=m r=xl shadow=soft t=sub`) and colour tokens tied to the project's brand.
+- Canvas checks before a board is shown: a layout lint (positions in flow, padding on text, screen edges, overlap, small text, touch targets, scale), screenshots at 2× in light and dark, a contact sheet, a critic pass and a review gate; a «Layouts on the canvas» skill for agents.
+- The «Structure» editor is one design-tool shell in every section: one header row, a tabbed screens/layers panel, readable layers, a layout that works on a phone.
+- Sign in with GitHub: device-code login in Settings, `gh` in the server image, «From GitHub» in the new-project dialog.
+
+### Changed
+- Plugins and MCP servers are one settings page with one installed list behind both the catalog and «Installed», real server status, and a result panel after every install.
+- The right dock opens with the session tab alone; the other tabs are under «+».
+- The Files tab gets a filter, sort order, breadcrumbs, readable rows and one shared row menu.
+- New icons for Telegram, Screens, Background tasks, Me and Ultracode; one radius, height and spacing scale for the rail and the floating bars over the canvas.
+- Server deploys: a 300 s health start period, a refusal when the checkout is not at the commit being deployed, and `GORA_SKIP_BACKUP=1` to skip the data backup.
+
 ## [0.0.117] - 2026-12-16
 
 ### Added

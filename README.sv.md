@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.117 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -77,7 +77,7 @@ npm run dev
 <summary>Webb, Android, Telegram</summary>
 
 - **Web:** `npm run build:web:app`, sedan `GORA_WEB_SERVER=http://127.0.0.1:4820 npm run serve:web`. Över HTTPS installeras den som en app ([docs/web-pwa.md](docs/web-pwa.md)).
-- **Android:** en färdig APK är planerad till **2026-12-12**. Tills dess, bygg den från [android/](android/README.md) (`npm ci`, `npm run build:apk`) och parkoppla med QR-koden som visas i skrivbordsappen.
+- **Android:** en färdig APK kommer efter redesignen av mobilklienten. Tills dess, bygg den från [android/](android/README.md) (`npm ci`, `npm run build:apk`) och parkoppla med QR-koden som visas i skrivbordsappen.
 - **Telegram:** skapa en bot hos @BotFather, klistra in token i inställningarna och parkoppla med en engångskod. Roller och kommandon: [docs/telegram-bot.md](docs/telegram-bot.md).
 </details>
 
@@ -116,10 +116,14 @@ Kör en prompt enligt schema eller vid en händelse, till exempel en ny commit p
 ## Dessutom i paketet
 
 - **Gränser på ett ställe.** Gränsfältet visar alla dina abonnemang tillsammans; när ett är fullt går uppgiften vidare till nästa motor.
-- **Designyta.** Agenter ritar skärmar, importerar från Figma via ett tillägg och kontrollerar dem mot en varumärkesprofil.
+- **Designyta.** Agenter ritar skärmar i ett kompakt scenspråk med ett kit av 29 appkomponenter, 160 ikoner och typsnittet Geist; en layoutlint, skärmbilder i ljust och mörkt läge och en kritikrunda kontrollerar varje tavla innan den visas. Redigeraren ser ut och fungerar som ett designverktyg, även på mobilen. Figma-import via ett tillägg.
 - **Telegram.** Prata med agenter och svara på deras frågor med knappar. Med Telegram Business svarar boten kunder och skickar dig leadkort ([docs](docs/telegram-bot.md)).
 - **Agent på din Mac (bara macOS).** Filer, terminal, appar och skärm, var och en ett separat tillstånd som du ger, varje åtgärd loggas, Stopp när som helst.
-- **Tillägg och MCP.** Paket med skills och MCP-servrar; lägg till egna servrar, skills och slash-kommandon.
+- **Tillägg och MCP på en sida.** Paket med skills och MCP-servrar med verklig serverstatus; varje installation berättar vad som hände. Lägg till egna servrar, skills och slash-kommandon.
+- **Logga in med GitHub.** Anslut ditt konto i inställningarna (enhetskod, ingen token att klistra in) och skapa ett projekt direkt från ett av dina repositorier.
+- **Privata projekt.** Dölj ett projekt bakom en PIN på 4–6 siffror.
+- **Din egen utgående IP.** Skicka serverns utgående trafik via din egen VDS; Gora ställer in det över SSH och visar status i statusfältet.
+- **Städning.** En nattlig rensning tar bort färdiga uppgifts-worktrees, stoppade containrar och föråldrade artefakter.
 - **Arbetsyta.** Kalender, ekonomi, personer, anteckningar, tavlor, minne delat mellan agenter, ett krypterat valv och en fildisk.
 - **Och mer:** planläge och underagenter, inbyggd terminal och filvisare, röstdiktering, ett kommandoradsverktyg `gora` för agenter på servern, Studio för bilder, video och ljud.
 - **12 gränssnittsspråk.** Ryska, engelska, tyska, franska, spanska, italienska, portugisiska, polska, nederländska, ukrainska, tjeckiska, svenska. Webbklienten installeras som en app; Android parkopplas med QR-kod.
@@ -171,7 +175,7 @@ Gora pratar bara med tjänster som du konfigurerar: agentleverantörer och model
 
 | När | Vad |
 |---|---|
-| Senast 2026-12-12 | Färdig Android-APK i Releases |
+| Härnäst | Färdig Android-APK i Releases, efter redesignen av mobilklienten |
 | Härnäst | Signerade och notariserade macOS-byggen; signerat Windows-installationsprogram |
 | Härnäst | Serverbild publiceras vid varje release-tagg |
 

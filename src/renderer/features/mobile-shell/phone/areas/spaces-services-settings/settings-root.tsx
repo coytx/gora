@@ -2,7 +2,7 @@ import { useMemo, useState, type ComponentType } from "react"
 import { useAtomValue } from "jotai"
 import {
   AppearanceIcon, Bug, ChevronLeft, ChevronRight, Cpu, DevicePhone, HardDrive, Info, Key, LayoutGrid, Laptop, Link2, Microphone, Plug, PreferencesIcon,
-  ProjectsIcon, Search, Server, Settings2, Smartphone, SkillsIcon, TelegramPlane, Users, X,
+  ProjectsIcon, Search, Server, Settings2, Smartphone, SkillsIcon, Telegram, Users, X,
 } from "../../../../../icons/gora"
 import { useT } from "../../../../../lib/i18n"
 import { devToolsUnlockedAtom } from "../../../../../lib/atoms"
@@ -17,7 +17,7 @@ const ICONS: Record<string, Icon> = {
   "general:general": Settings2, "general:modules": LayoutGrid, "general:appearance": AppearanceIcon,
   "ai:providers": Plug, "ai:models": Cpu, "ai:local-models": HardDrive, "ai:phone-emulator": Smartphone, "ai:behavior": PreferencesIcon, "ai:mac": Laptop, "ai:voice": Microphone,
   "tools:extensions": SkillsIcon, "tools:secrets": Key, "tools:integrations": Link2, "tools:projects": ProjectsIcon,
-  "server:connection": Server, "server:team": Users, "server:devices": DevicePhone, "server:telegram": TelegramPlane,
+  "server:connection": Server, "server:team": Users, "server:devices": DevicePhone, "server:telegram": Telegram,
   "about:version": Info, "about:diagnostics": Bug,
 }
 

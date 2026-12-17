@@ -58,10 +58,12 @@ describe("settings destinations", () => {
   it("pages made of tabs open the tab that owns the anchor; list-and-detail tabs are full-height panes", () => {
     const extensions = SETTINGS_SECTIONS.find(x => x.id === "tools:extensions")!
     const connection = SETTINGS_SECTIONS.find(x => x.id === "server:connection")!
-    expect(SETTINGS_TABS["tools:extensions"]!.map(x => x.label)).toEqual(["Навыки", "Агенты", "MCP-серверы", "Инструменты агентов", "Плагины"])
+    expect(SETTINGS_TABS["tools:extensions"]!.map(x => x.label)).toEqual(["Навыки", "Агенты", "Плагины", "Инструменты агентов"])
     expect(SETTINGS_TABS["server:connection"]!.map(x => x.label)).toEqual(["Подключение", "Диски и файлы", "Мои серверы"])
     expect(settingsTabForRoute("tools:extensions")).toBe("skills")
-    expect(settingsTabForRoute("tools:extensions", "mcp")).toBe("mcp")
+    // MCP servers live in «Плагины»: an old link to the MCP tab opens that tab.
+    expect(settingsTabForRoute("tools:extensions", "mcp")).toBe("plugins")
+    expect(isCollectionPane(extensions, "mcp")).toBe(true)
     expect(settingsTabForRoute("tools:extensions", "stale")).toBe("skills")
     expect(settingsTabForRoute("server:connection", "finder")).toBe("files")
     expect(settingsTabForRoute("server:connection", "servers")).toBe("servers")

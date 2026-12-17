@@ -299,6 +299,36 @@
 .plugin-detail-name { font-size:18px; font-weight:600; }
 .plugin-detail-back { align-self:flex-start; }
 .plugin-detail-actions { margin-left:0; }
+/* The unified «Плагины» page: install feedback, the result panel, «Добавить свой». */
+.plugin-card-foot { margin-top:auto; }
+.plugin-card .plugin-installed-button { color:hsl(var(--foreground)); }
+.plugin-card .plugin-installed-button svg,.plugin-detail .plugin-installed-button svg { color:hsl(var(--positive)); }
+.plugin-installed-button:disabled { opacity:1; }
+.plugin-card-error { display:flex; align-items:flex-start; gap:6px; margin:0; font-size:12px; line-height:16px; color:hsl(var(--negative)); overflow-wrap:anywhere; }
+.plugin-card-error svg { flex:none; margin-top:1px; }
+.plugin-busy-button:disabled { opacity:1; color:hsl(var(--muted-foreground)); }
+/* What an install ended with stays in sight while the cards scroll under it. */
+.plugin-results { position:sticky; top:0; z-index:2; display:flex; flex-direction:column; gap:8px; }
+.plugin-results .plugin-result { background:color-mix(in srgb,hsl(var(--foreground)) 7%,hsl(var(--background))); box-shadow:0 0 0 6px hsl(var(--background)); }
+.plugin-result { display:flex; align-items:flex-start; gap:12px; padding:12px 12px 12px 14px; border-radius:16px; background:var(--set-fill-1); }
+.plugin-result-mark { display:inline-flex; align-items:center; justify-content:center; flex:none; width:24px; height:24px; margin-top:1px; border-radius:999px; background:hsl(var(--positive)/.14); color:hsl(var(--positive)); }
+.plugin-result-mark[data-tone=error] { background:hsl(var(--negative)/.14); color:hsl(var(--negative)); }
+.plugin-result-copy { display:flex; flex-direction:column; gap:2px; flex:1; min-width:0; }
+.plugin-result-title { margin:0; font-size:13px; line-height:20px; font-weight:600; color:hsl(var(--foreground)); }
+.plugin-result-line { margin:0; font-size:13px; line-height:18px; color:hsl(var(--foreground)); overflow-wrap:anywhere; }
+.plugin-result-quiet { font-size:12px; color:hsl(var(--muted-foreground)); }
+.plugin-result-warn { font-size:12px; color:hsl(var(--warning)); }
+.plugin-result-actions { display:inline-flex; align-items:center; gap:4px; flex:none; }
+.plugin-add { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:32px 40px; align-items:start; max-width:1120px; padding-bottom:24px; }
+.plugin-add-block { display:flex; flex-direction:column; gap:16px; min-width:0; }
+.plugin-add-head h2 { margin:0; font-size:15px; line-height:20px; font-weight:600; letter-spacing:-.01em; color:hsl(var(--foreground)); }
+.plugin-add-head p { margin:4px 0 0; font-size:13px; line-height:20px; color:hsl(var(--muted-foreground)); }
+.gora-settings .plugin-add .settings-collection-scroll { height:auto; overflow:visible; scrollbar-gutter:auto; }
+.gora-settings .plugin-add .settings-collection-detail-body { max-width:none; padding:0; gap:16px; }
+.plugin-add .ext-view { gap:16px; padding-bottom:0; }
+.plugin-add .ext-section .plugin-catalog-grid { grid-template-columns:minmax(0,1fr); }
+@media (max-width:900px) { .plugin-add { grid-template-columns:minmax(0,1fr); } }
+@media (max-width:640px) { .plugin-result { display:grid; grid-template-columns:auto minmax(0,1fr); } .plugin-result-actions { grid-column:2; justify-self:start; } .plugin-results .plugin-result { box-shadow:none; } }
 
 /* ── Models page: one row grid. Label left, controls right in fixed, truncating columns. ── */
 .settings-info { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; width:18px; height:18px; border-radius:999px; color:hsl(var(--muted-foreground)); }

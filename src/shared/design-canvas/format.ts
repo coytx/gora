@@ -45,6 +45,11 @@ const HeaderSchema = z.object({
   dev: z.string().max(16).optional(),
   section: z.string().max(120).optional(),
   status: z.enum(["draft", "review", "approved"]).optional(),
+  qa: z.object({
+    check: z.object({ rev: z.string().max(40), errors: z.number().int().min(0), warns: z.number().int().min(0), measured: z.boolean(), at: z.number() }).optional(),
+    shots: z.object({ light: z.object({ rev: z.string().max(40), scale: z.number(), at: z.number() }).optional(), dark: z.object({ rev: z.string().max(40), scale: z.number(), at: z.number() }).optional() }).optional(),
+    critic: z.object({ rev: z.string().max(40), blockers: z.number().int().min(0), majors: z.number().int().min(0), at: z.number(), summary: z.string().max(4000) }).optional(),
+  }).optional().catch(undefined),
 }).passthrough()
 
 const byteLength = (s: string): number => new TextEncoder().encode(s).length
@@ -133,6 +138,7 @@ export function headerLine(h: BoardHeader): string {
   if (h.dev !== undefined) out.dev = h.dev
   if (h.section !== undefined) out.section = h.section
   if (h.status !== undefined) out.status = h.status
+  if (h.qa !== undefined && Object.keys(h.qa).length) out.qa = h.qa
   return JSON.stringify(out)
 }
 
@@ -156,7 +162,7 @@ export function parseBoard(text: string): ParsedBoard {
     return fail()
   }
   const h = head.data
-  const header: BoardHeader = { id: h.id, name: h.name, page: h.page, x: h.x, y: h.y, ...(h.screen !== undefined ? { screen: h.screen } : {}), ...(h.dev !== undefined ? { dev: h.dev } : {}), ...(h.section !== undefined ? { section: h.section } : {}), ...(h.status !== undefined ? { status: h.status } : {}) }
+  const header: BoardHeader = { id: h.id, name: h.name, page: h.page, x: h.x, y: h.y, ...(h.screen !== undefined ? { screen: h.screen } : {}), ...(h.dev !== undefined ? { dev: h.dev } : {}), ...(h.section !== undefined ? { section: h.section } : {}), ...(h.status !== undefined ? { status: h.status } : {}), ...(h.qa !== undefined ? { qa: h.qa } : {}) }
   if (lines.length - 1 > CANVAS_LIMITS.nodes) errors.push({ line: CANVAS_LIMITS.nodes + 2, message: `more than ${CANVAS_LIMITS.nodes} nodes in one board` })
   const nodes: CanvasNode[] = []
   const seen = new Set<string>()

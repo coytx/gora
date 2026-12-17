@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.117 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -77,7 +77,7 @@ npm run dev
 <summary>Web, Android, Telegram</summary>
 
 - **Web:** `npm run build:web:app`, daarna `GORA_WEB_SERVER=http://127.0.0.1:4820 npm run serve:web`. Via HTTPS installeert hij als app ([docs/web-pwa.md](docs/web-pwa.md)).
-- **Android:** een kant-en-klare APK staat gepland voor **2026-12-12**. Bouw hem tot die tijd zelf uit [android/](android/README.md) (`npm ci`, `npm run build:apk`) en koppel met de QR-code uit de desktop-app.
+- **Android:** een kant-en-klare APK komt na de herontwerp van de mobiele client. Bouw hem tot die tijd zelf uit [android/](android/README.md) (`npm ci`, `npm run build:apk`) en koppel met de QR-code uit de desktop-app.
 - **Telegram:** maak een bot aan bij @BotFather, plak de token in de instellingen en koppel met een eenmalige code. Rollen en commando's: [docs/telegram-bot.md](docs/telegram-bot.md).
 </details>
 
@@ -116,10 +116,14 @@ Voer een prompt uit op een schema of bij een gebeurtenis, bijvoorbeeld een nieuw
 ## Ook in de doos
 
 - **Limieten op één plek.** De limietbalk toont al je abonnementen samen; is er één vol, dan gaat de taak naar de volgende engine.
-- **Ontwerpcanvas.** Agenten tekenen schermen, importeren uit Figma via een plug-in en toetsen ze aan een merkprofiel.
+- **Ontwerpcanvas.** Agenten tekenen schermen in een compacte scènetaal met een kit van 29 app-componenten, 160 iconen en het lettertype Geist; een layoutlint, screenshots in licht en donker en een criticus-ronde controleren elk bord voordat het getoond wordt. De editor ziet er uit en werkt als een ontwerptool, ook op een telefoon. Figma-import via een plug-in.
 - **Telegram.** Praat met agenten en beantwoord hun vragen met knoppen. Met Telegram Business beantwoordt de bot klanten en stuurt hij je leadkaarten ([docs](docs/telegram-bot.md)).
 - **Agent op je Mac (alleen macOS).** Bestanden, terminal, apps en scherm, elk een aparte toestemming die jij geeft, elke actie gelogd, Stop op elk moment.
-- **Plug-ins en MCP.** Bundels van skills en MCP-servers; voeg je eigen servers, skills en slash-commando's toe.
+- **Plug-ins en MCP op één pagina.** Bundels van skills en MCP-servers met echte serverstatus; elke installatie meldt wat er gebeurd is. Voeg je eigen servers, skills en slash-commando's toe.
+- **Inloggen met GitHub.** Koppel je account in de instellingen (apparaatcode, geen token om te plakken) en maak een project direct vanuit een van je repositories.
+- **Privéprojecten.** Verberg een project achter een pincode van 4–6 cijfers.
+- **Je eigen uitgaande IP.** Stuur het uitgaande verkeer van de server via je eigen VDS; Gora richt dat in via SSH en toont de status in de statusbalk.
+- **Opruimen.** Een nachtelijke opruimronde verwijdert afgeronde taak-worktrees, gestopte containers en verouderde artefacten.
 - **Werkruimte.** Agenda, financiën, mensen, notities, borden, geheugen gedeeld door agenten, een versleutelde kluis en een bestandsschijf.
 - **En meer:** planmodus en subagenten, ingebouwde terminal en bestandsviewer, spraakdictatie, een `gora`-opdrachtregeltool voor agenten op de server, Studio voor beeld, video en geluid.
 - **12 interfacetalen.** Russisch, Engels, Duits, Frans, Spaans, Italiaans, Portugees, Pools, Nederlands, Oekraïens, Tsjechisch, Zweeds. De webclient installeert als app; Android koppelt met een QR-code.
@@ -223,7 +227,7 @@ Gedeeltelijk. De updates zelf worden geverifieerd: elke release bevat een met Ed
 
 | Wanneer | Wat |
 |---|---|
-| Voor 2026-12-12 | Kant-en-klare Android-APK in Releases |
+| Daarna | Kant-en-klare Android-APK in Releases, na het herontwerp van de mobiele client |
 | Daarna | Ondertekende en genotariseerde macOS-builds; ondertekende Windows-installer |
 | Daarna | Serverimage gepubliceerd bij elke release-tag |
 | Daarna | Merge-wachtrij die de gecombineerde wijzigingen test vóór de automatische merge |

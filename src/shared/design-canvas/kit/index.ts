@@ -14,6 +14,7 @@
  */
 import { CANVAS_ICON_NAMES } from "../canvas-icons"
 import { expandScene, type CompHook, type ExpandCtx } from "../compact"
+import { MACROS, MACRO_NAMES, makeArgs } from "./macros"
 import type { Board, CanvasDocument, CanvasNode, FieldName, PageInfo } from "../model"
 
 // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
@@ -111,46 +112,9 @@ const ENTRIES: KitEntry[] = [
 ]
 
 export const KIT_COMPONENT_NAMES: readonly string[] = [...new Set(ENTRIES.map((e) => e.name))]
-export const KIT_MACRO_NAMES: readonly string[] = ["Card", "Section", "AppBar", "TabBar"]
+export const KIT_MACRO_NAMES: readonly string[] = MACRO_NAMES
 const byId = new Map(ENTRIES.map((e) => [e.id, e] as const))
 export const isKitId = (id: string | undefined): boolean => !!id && byId.has(id)
-
-// ---- macros: frames with children ----
-const q = (s: string): string => JSON.stringify(s)
-/** An icon button: a 44 px hit area with the glyph in the middle. Two lines (the second is a child of the first). */
-function iconButton(icon: string, extra: string, indent: string): string[] {
-  return [`${indent}row 44x44 jc=center ai=center role=button ${extra}`.trimEnd(), `${indent}  frame 24x24 icon=${icon} stroke=$fg`]
-}
-const MACROS: Record<string, (kv: Map<string, string>, flags: Set<string>) => { scene: string; drop: string[] }> = {
-  card: () => ({ scene: "frame n=Card col gap=12 pad=16 w=fill r=16 fill=$bg stroke=$border/1/in", drop: [] }),
-  section: (kv) => ({
-    scene: ["frame n=Section col gap=12 w=fill", ...(kv.has("title") ? [`  text n=Title ${q(kv.get("title")!)} font="PT Sans"/700/20`] : [])].join("\n"),
-    drop: ["title"],
-  }),
-  appbar: (kv, flags) => {
-    const actions = (kv.get("actions") ?? "").split(",").map((s) => s.trim()).filter(Boolean)
-    const lines = [`frame n=AppBar row ai=center gap=12 w=fill h=56`]
-    if (flags.has("back")) lines.push(...iconButton("arrow-left", "go=back n=Back", "  "))
-    // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
-    lines.push(`  text n=Title ${q(kv.get("title") ?? "Заголовок")} font="PT Sans"/700/20 w=fill`)
-    for (const a of actions) lines.push(...iconButton(a, `n=${a}`, "  "))
-    return { scene: lines.join("\n"), drop: ["title", "actions", "back"] }
-  },
-  tabbar: (kv) => {
-    // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
-    const items = (kv.get("items") ?? "home:Главная,search:Поиск,user:Профиль").split(",").map((s) => s.trim()).filter(Boolean)
-    const active = Number(kv.get("active") ?? "0")
-    const lines = [`frame n=TabBar row w=fill pad=8,8,28,8 jc=between fill=$bg stroke=$border/1/in sides=1,0,0,0`]
-    items.forEach((it, i) => {
-      const [icon, ...label] = it.split(":")
-      const on = i === active
-      lines.push(`  col n=Tab-${icon} ai=center gap=2 w=fill h=hug minh=48 jc=center role=tab`)
-      lines.push(`    frame 24x24 icon=${icon} stroke=${on ? "$accent" : "$muted"}`)
-      lines.push(`    text ${q(label.join(":") || icon!)} font="PT Sans"/${on ? 700 : 400}/11 c=${on ? "$accent" : "$muted"}`)
-    })
-    return { scene: lines.join("\n"), drop: ["items", "active"] }
-  },
-}
 
 // ---- the hook for `comp <Name> ...` ----
 export interface CompLookup {
@@ -159,11 +123,14 @@ export interface CompLookup {
 }
 
 export function makeCompHook(lookup: CompLookup): CompHook {
-  return (name, kvs, flags) => {
+  return (name, kvs, flags, parent) => {
     const lname = name.toLowerCase()
-    const kv = new Map(kvs.map(([k, v]) => [k.toLowerCase(), v] as const))
     const macro = MACROS[lname]
-    if (macro) { const m = macro(kv, flags); return { kind: "macro", scene: m.scene, drop: m.drop } }
+    if (macro) {
+      const out = macro.build(makeArgs(kvs, flags, parent ?? null))
+      return "error" in out ? { kind: "error", message: `${name}: ${out.error}`, ...(out.hint ? { hint: out.hint } : {}) } : { kind: "macro", scene: out.scene, drop: [...macro.reads] }
+    }
+    const kv = new Map(kvs.map(([k, v]) => [k.toLowerCase(), v] as const))
     const kit = ENTRIES.filter((e) => e.name.toLowerCase() === lname)
     if (kit.length) {
       // the variant: `kind=` value, or a flag
@@ -179,6 +146,7 @@ export function makeCompHook(lookup: CompLookup): CompHook {
       for (const [k, v] of kvs) {
         const kl = k.toLowerCase()
         if (kl === "kind") continue
+        if (kl === "_") continue // the positional text: an Icon has none
         // aliases: a button's `text`/`title` is its label
         const alias = entry.name === "Button" && (kl === "text" || kl === "title") ? "label" : kl
         const prop = entry.props[alias]
@@ -269,8 +237,13 @@ export function ensureKit(doc: CanvasDocument, ids: readonly string[]): string[]
   return added
 }
 
-export const KIT_HELP = [
-  "Button label kind=secondary|ghost|danger", "Input label value|placeholder error", "Chip label on", "ListRow title sub meta", "Badge label", "Divider", "Avatar label", "Icon icon=<name> c size",
-  // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
-  "Card, Section title, AppBar title back actions=icon,icon, TabBar items=icon:Подпись,... active=0 (frames: put children under them)",
-].join("; ")
+/** The one-line list of the kit for the tool's error hints; the full catalog is `canvas get format:kit` (kit/catalog.ts). */
+export const KIT_HELP = `${MACRO_NAMES.join(" ")} Icon (comp <Name> "text" key=value ...; get format:kit lists the keys and states)`
+
+/** The keys of the call of a kit macro (for `set`: `label=..` on an element of the kit changes its call, not a field), or null when `name` is no macro. */
+export function kitPropKeys(name: string): readonly string[] | null {
+  const m = MACROS[name.toLowerCase()]
+  return m ? [...m.reads, "text", "label", "title"] : null
+}
+export { kitCatalog, KIT_USAGE } from "./catalog"
+export { addKitShowcase, kitShowcaseBoards, KIT_SHOWCASE } from "./showcase"

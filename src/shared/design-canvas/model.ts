@@ -148,6 +148,8 @@ export const GoraSchema = z.object({
   note: z.string().max(2000).optional(),
   /** A Gora icon name (canvas-icons.ts): the node draws that glyph with its stroke colour. */
   icon: ShortStr.optional(),
+  /** The kit call that made this node (`comp ListRow "Склад" icon=folder`): a read prints that line while the subtree is still what it expands to. */
+  kit: z.string().max(2000).optional(),
 }).passthrough()
 export type GoraLayer = z.infer<typeof GoraSchema>
 
@@ -263,6 +265,13 @@ export interface BoardHeader {
   section?: string
   /** Where the screen stands: draft, on review, approved (shown in its caption on the canvas). */
   status?: "draft" | "review" | "approved"
+  /** The recorded checks of the board (qa.ts): a layout check, a picture in each theme, the critic's verdict, each for one content `rev`. */
+  qa?: BoardQa
+}
+export interface BoardQa {
+  check?: { rev: string; errors: number; warns: number; measured: boolean; at: number }
+  shots?: Partial<Record<"light" | "dark", { rev: string; scale: number; at: number }>>
+  critic?: { rev: string; blockers: number; majors: number; at: number; summary: string }
 }
 export interface Board { header: BoardHeader; nodes: CanvasNode[] }
 

@@ -13,6 +13,7 @@ import { useIsOwner } from "../build/use-owner"
 import { boardText, useBoardHistory } from "./board-history"
 import { useDesignLinks } from "../links/use-design-links"
 import { CanvasEditorView } from "./canvas-editor-view"
+import { useStructureChrome } from "../../structure-chrome"
 
 export { boardText, useBoardHistory }
 
@@ -34,6 +35,7 @@ interface ServerMeta { index: CanvasDocument["index"]; variables: CanvasDocument
 export function CanvasEditor({ projectId, chatId, onBack }: { projectId: string; chatId?: string; onBack?: () => void }) {
   const t = useT()
   const owner = useIsOwner()
+  const chrome = useStructureChrome()
   const revQ = trpc.design.canvasRev.useQuery({ projectId }, { retry: false, refetchInterval: POLL_MS, refetchIntervalInBackground: false })
   const fontQ = trpc.design.canvasFontCss.useQuery(undefined, { staleTime: Infinity, retry: false, refetchOnWindowFocus: false })
   // the families the import downloaded into the project (Google Fonts): drawn in themselves, here and in the server PNG
@@ -232,6 +234,11 @@ export function CanvasEditor({ projectId, chatId, onBack }: { projectId: string;
     }
   }
 
+  // the editor fills the section with its own strips and panels: while it is shown the tab draws no header strip and lends its rare actions
+  const editorShown = !!doc && !!fontQ.data && doc.boards.length > 0
+  const claimHeader = chrome?.claim
+  useEffect(() => (editorShown && claimHeader ? claimHeader() : undefined), [editorShown, claimHeader])
+
   if (!doc || !fontQ.data) {
     return (
       <div className="flex h-full items-center justify-center p-6" data-testid="canvas-loading">
@@ -254,7 +261,7 @@ export function CanvasEditor({ projectId, chatId, onBack }: { projectId: string;
           ) : null}
         </div>
       ) : (
-        <CanvasEditorView doc={doc} media={media} fontCss={fontQ.data.css + (projFonts.data?.css ?? "")} fonts={projFonts.data?.families} readOnly={!owner} dirty={dirty} v1={v1} onEdit={onEdit} onUndo={hist.undo} onRedo={hist.redo} canUndo={hist.canUndo} canRedo={hist.canRedo} onSave={() => void save()} saving={saving} theme={theme} onTheme={setTheme} links={linksProp} onBack={onBack} onAsk={ask} onApprove={owner ? (id, on) => void approve(id, on) : undefined} onAddBoard={owner ? onAddBoard : undefined} agent={agent ? { text: agent.text, onUndo: () => { hist.undo(); setAgent(null) } } : null} />
+        <CanvasEditorView menuActions={chrome?.actions} menuPopovers={chrome?.popovers} doc={doc} media={media} fontCss={fontQ.data.css + (projFonts.data?.css ?? "")} fonts={projFonts.data?.families} readOnly={!owner} dirty={dirty} v1={v1} onEdit={onEdit} onUndo={hist.undo} onRedo={hist.redo} canUndo={hist.canUndo} canRedo={hist.canRedo} onSave={() => void save()} saving={saving} theme={theme} onTheme={setTheme} links={linksProp} onBack={onBack} onAsk={ask} onApprove={owner ? (id, on) => void approve(id, on) : undefined} onAddBoard={owner ? onAddBoard : undefined} agent={agent ? { text: agent.text, onUndo: () => { hist.undo(); setAgent(null) } } : null} />
       )}
       {onBack && doc.boards.length === 0 ? (
         <button type="button" onClick={onBack} className="absolute left-2 top-2 z-20 flex h-7 items-center gap-1 rounded-md bg-background/95 px-2 text-meta text-muted-foreground shadow-sm ring-1 ring-border hover:text-foreground" data-testid="canvas-back">

@@ -73,3 +73,13 @@ describe("layout rules (with measured boxes)", () => {
     expect(issues.map((i) => i.rule)).toEqual(["size"])
   })
 })
+
+describe("the stand-in hint for fonts", () => {
+  const hints = (b: Board, fonts?: string[]) => checkBoard({ board: b, doc: { boards: [b], variables: { collections: [] } }, ...(fonts ? { fonts } : {}) }).filter((i) => i.rule === "font")
+  it("PT Sans and Geist are embedded; another family is a hint unless the project carries it", () => {
+    const t = (id: string, family: string) => text(id, "#000000", { style: { fontFamily: family, fontSize: 16 } })
+    const b = board(t("a", "PT Sans"), t("g", "Geist"), t("i", "Inter"))
+    expect(hints(b).map((i) => i.id)).toEqual(["i"])
+    expect(hints(b, ["Inter"])).toEqual([])
+  })
+})

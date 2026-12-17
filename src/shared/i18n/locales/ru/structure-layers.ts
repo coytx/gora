@@ -8,6 +8,12 @@ export const structureLayers = {
     mode: { brand: "Бренд", screens: "Экраны", layout: "Вёрстка", list: "Список", links: "Связи" },
     askPrompt: "Опиши интерфейс этого проекта: найди в коде клиентское приложение и его экраны, запиши бренд, экраны и сценарии в .gora/design через инструмент design и не утверждай их сам.",
     modeLabel: "Виды слоя",
+    rail: "Разделы схемы",
+    views: "Виды",
+    more: "Ещё",
+    showPanel: "Показать панель",
+    hidePanel: "Скрыть панель",
+    note: { deviations: "есть расхождения: {count}", todo: "ещё не начат", screens: "экранов: {count}", links: "связей: {count}" },
     stage: {
       label: "Этапы интерфейса",
       brand: "Бренд",

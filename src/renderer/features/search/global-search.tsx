@@ -1,7 +1,7 @@
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { AlertCircle, BackgroundTasks, MessageSquare, NotebookPen, ProjectsIcon, Search, Settings2 } from "../../icons/gora"
+import { AlertCircle, TaskBoard, MessageSquare, NotebookPen, ProjectsIcon, Search, Settings2 } from "../../icons/gora"
 import { ProjectIcon } from "../../components/ui/project-icon"
 import { devToolsUnlockedAtom } from "../../lib/atoms"
 import { trpc } from "../../lib/trpc"
@@ -33,7 +33,7 @@ export function GlobalSearch() {
 
 type Entry = { type: "result"; result: SearchResult } | { type: "more"; group: SearchGroupId }
 
-const SECTION_ICONS: Record<string, typeof Search> = { board: BackgroundTasks, projects: ProjectsIcon, settings: Settings2 }
+const SECTION_ICONS: Record<string, typeof Search> = { board: TaskBoard, projects: ProjectsIcon, settings: Settings2 }
 
 /** The sources of the search: what the app already loads, read only while the search is open. */
 function useSearchSources(): { sources: SearchSources; projects: ReturnType<typeof useWorkProjectsData>["projects"] } {

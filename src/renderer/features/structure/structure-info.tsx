@@ -14,14 +14,17 @@ import { PartsRows, type PartsActions } from "./structure-groups"
  * amber dot (no number) shows on the icon while the scanner has gaps; the counts are in the tooltip. A narrow header
  * moves the parts menu in here. Nothing to show: no icon.
  */
-export function StructureInfo({ legend, frames, warnings, gaps, onOpenGaps, parts, layers }: { parts?: PartsActions & { count: number | null }; layers?: boolean; legend: "map" | "data" | null; frames: boolean; warnings: readonly string[]; gaps: number; onOpenGaps: () => void }) {
+export function StructureInfo({ legend, frames, warnings, gaps, onOpenGaps, parts, layers, anchored }: { /** No button of its own: opened from outside (a menu row), the panel hangs from where this is rendered. */ anchored?: { open: boolean; onOpenChange: (open: boolean) => void }; parts?: PartsActions & { count: number | null }; layers?: boolean; legend: "map" | "data" | null; frames: boolean; warnings: readonly string[]; gaps: number; onOpenGaps: () => void }) {
   const t = useT()
-  const [open, setOpen] = useState(false)
+  const [ownOpen, setOwnOpen] = useState(false)
+  const open = anchored ? anchored.open : ownOpen
+  const setOpen = anchored ? anchored.onOpenChange : setOwnOpen
   if (!legend && warnings.length === 0 && gaps === 0 && !parts && !layers) return null
   const tip = [t("structure.info.label"), warnings.length > 0 ? t("structure.info.tipNotes", { count: warnings.length }) : null, gaps > 0 ? t("structure.info.tipGaps", { count: gaps }) : null].filter((p): p is string => p !== null).join(" · ")
   const heading = "px-0.5 text-meta font-medium text-muted-foreground"
   return (
     <Popover open={open} onOpenChange={setOpen}>
+      {anchored ? <PopoverTrigger asChild><span className="pointer-events-none absolute right-0 top-full h-0 w-0" aria-hidden="true" /></PopoverTrigger> : (
       <Tip label={tip}>
         <PopoverTrigger asChild>
           <button type="button" className="relative flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground data-[state=open]:bg-foreground/[0.06] data-[state=open]:text-foreground" aria-label={tip} data-testid="structure-info" data-gaps={gaps}>
@@ -30,6 +33,7 @@ export function StructureInfo({ legend, frames, warnings, gaps, onOpenGaps, part
           </button>
         </PopoverTrigger>
       </Tip>
+      )}
       <PopoverContent align="end" side="bottom" className="flex w-80 max-w-[calc(100vw-24px)] flex-col gap-3 p-3 duration-200 data-[side=bottom]:slide-in-from-right-8 data-[side=bottom]:![--tw-enter-translate-y:0px] data-[state=open]:zoom-in-100 data-[state=closed]:zoom-out-100 data-[state=closed]:slide-out-to-right-8" data-testid="structure-info-panel">
         {parts ? (
           <section className="flex flex-col gap-0.5" data-testid="structure-info-parts">

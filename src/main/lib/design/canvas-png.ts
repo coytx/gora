@@ -4,7 +4,7 @@
  * `measureBoard` takes the real boxes of every node from that page (what the browser laid out), for the fidelity checks.
  */
 import { captureDetailed, findBrowser, type BrowserInstall } from "../chat-files/screenshot-tool"
-import { presentationFontCss } from "../presentations/fonts"
+import { canvasFontCss } from "../presentations/fonts"
 import type { Board } from "../../../shared/design-canvas/model"
 import { boardDocumentHtml, type RenderOptions } from "../../../shared/design-canvas/render"
 
@@ -16,7 +16,7 @@ const MEASURE = `(() => { const root = document.querySelector('[data-board]'); c
 export async function measureBoard(board: Board, options: RenderOptions & { extraFontCss?: string } = {}, browser: BrowserInstall | null = findBrowser()): Promise<MeasuredBoard> {
   if (!browser) throw new Error("no headless browser is installed on this machine")
   const { extraFontCss, ...renderOptions } = options
-  const html = boardDocumentHtml(board, { ...renderOptions, fontCss: presentationFontCss() + (extraFontCss ?? "") })
+  const html = boardDocumentHtml(board, { ...renderOptions, fontCss: canvasFontCss() + (extraFontCss ?? "") })
   const blocked: string[] = []
   const root = board.nodes[0]!
   const { png, evaluated } = await captureDetailed({

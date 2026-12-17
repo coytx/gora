@@ -1,7 +1,7 @@
 import { z } from "zod"
 import { TRPCError } from "@trpc/server"
 import { router, publicProcedure } from "../index"
-import { getPluginCatalogService } from "../../plugin-catalog"
+import { getPluginCatalogService, type CatalogView } from "../../plugin-catalog"
 import { CatalogError } from "../../plugin-catalog/installer"
 import { readPluginHooksDetailed } from "../../gora-plugins/hooks/config"
 import { getMcpRegistry } from "../../gora-plugins/singletons"
@@ -19,6 +19,15 @@ import {
 } from "../../plugins"
 import { getEnabledPlugins } from "./claude-settings"
 import { pluginsExtProcedures } from "./plugins-ext"
+import type { InstalledPlugin } from "../../../../shared/plugin-installed"
+import { buildInstalled } from "../../plugin-catalog/installed"
+import { readInstalledClaudePlugins } from "../../plugin-catalog/installer"
+import { getPluginState } from "../../gora-plugins/singletons"
+import { listInstalledExt } from "../../gora-plugins/ext/store"
+import { getServerHealth } from "../../gora-plugins/health"
+import { resolveGoraServers } from "../../gora-plugins/active"
+import { CATALOG_OWNER_PREFIX } from "../../gora-plugins/owner"
+import { claudeHomePath } from "../../claude-home"
 
 interface PluginComponent {
   name: string
@@ -208,67 +217,133 @@ async function assertDeclared(source: string, name: string): Promise<void> {
   if (!servers.some((server) => server.owner === source && server.variables?.includes(name))) throw new TRPCError({ code: "BAD_REQUEST", message: tm("srvMisc.pluginVariables.unknown") })
 }
 
+/** Every plugin folder (the marketplaces on disk and what the CLI installed) with its parts and switch. */
+async function readPluginFolders(): Promise<PluginWithComponents[]> {
+  const [installedPlugins, enabledPlugins, mcpConfigs] = await Promise.all([
+    discoverInstalledPlugins(),
+    getEnabledPlugins(),
+    discoverPluginMcpServers(),
+  ])
+
+  // Build a map of plugin source -> MCP server names
+  const pluginMcpMap = new Map<string, string[]>()
+  for (const config of mcpConfigs) {
+    pluginMcpMap.set(config.pluginSource, Object.keys(config.mcpServers))
+  }
+
+  // Scan components for each plugin in parallel
+  const registry = await getMcpRegistry().list().catch(() => [])
+  const pluginsWithComponents = await Promise.all(
+    installedPlugins.map(async (plugin) => {
+      const paths = getPluginComponentPaths(plugin)
+
+      const [commands, skills, agents] = await Promise.all([
+        scanPluginCommands(paths.commands),
+        scanPluginSkills(paths.skills),
+        scanPluginAgents(paths.agents),
+      ])
+
+      return {
+        name: plugin.name,
+        version: plugin.version,
+        description: plugin.description,
+        path: plugin.path,
+        source: plugin.source,
+        marketplace: plugin.marketplace,
+        category: plugin.category,
+        homepage: plugin.homepage,
+        tags: plugin.tags,
+        variables: (() => {
+          const needed = [...new Set(registry.filter((server) => server.owner === plugin.source).flatMap((server) => server.variables ?? []))].sort()
+          let set: string[] = []
+          try { set = needed.length ? getVariableStore().names(plugin.source) : [] } catch { /* the vault is not available: nothing is set */ }
+          return needed.map((name) => ({ name, set: set.includes(name) }))
+        })(),
+        isDisabled: !enabledPlugins.includes(plugin.source),
+        components: {
+          commands,
+          skills,
+          agents,
+          mcpServers: pluginMcpMap.get(plugin.source) || [],
+          ...(await (async () => { const hooked = await readPluginHooksDetailed(plugin.path, plugin.source).catch(() => ({ defs: [], skipped: 0 })); return { hooks: hooked.defs.length, hooksSkipped: hooked.skipped } })()),
+        },
+      }
+    })
+  )
+
+  return pluginsWithComponents
+}
+
+type CatalogStatus = Record<string, { state: string; contents?: NonNullable<CatalogView["items"][number]["contents"]>; missingVariables?: string[]; error?: { code: string; detail: string } }>
+
+function statusOf(view: CatalogView): CatalogStatus {
+  const status: CatalogStatus = {}
+  for (const item of view.items) status[item.entry.id] = { state: item.state, ...(item.contents ? { contents: item.contents } : {}), ...(item.missingVariables ? { missingVariables: item.missingVariables } : {}), ...(item.error ? { error: item.error } : {}) }
+  return status
+}
+
+async function installedOf(view: CatalogView): Promise<InstalledPlugin[]> {
+  const [plugins, managed, cli, registry, ext] = await Promise.all([
+    readPluginFolders(),
+    getPluginState().list().catch(() => ({} as Record<string, unknown>)),
+    readInstalledClaudePlugins(claudeHomePath("plugins")).catch(() => new Map<string, unknown>()),
+    getMcpRegistry().list().catch(() => []),
+    listInstalledExt().catch(() => []),
+  ])
+  const owned = new Set(Object.keys(managed))
+  for (const id of cli.keys()) { const at = id.lastIndexOf("@"); if (at > 0) owned.add(`${id.slice(at + 1)}:${id.slice(0, at)}`) }
+  return buildInstalled({
+    items: view.items, plugins, owned, registry,
+    ext: ext.map((item) => ({ id: item.id, name: item.info.meta.name, description: item.info.meta.description, enabled: item.state.enabled, skills: item.info.skills, servers: item.info.servers.map((server) => ({ name: server.name, host: server.host })) })),
+  })
+}
+
 export const pluginsRouter = router({
   // «Плагины» from a URL or an archive, and the sign-in of their servers (plugins-ext.ts).
   ...pluginsExtProcedures,
   /**
    * List all installed plugins with their components and disabled status
    */
-  list: publicProcedure.query(async (): Promise<PluginWithComponents[]> => {
-    const [installedPlugins, enabledPlugins, mcpConfigs] = await Promise.all([
-      discoverInstalledPlugins(),
-      getEnabledPlugins(),
-      discoverPluginMcpServers(),
-    ])
+  list: publicProcedure.query(() => readPluginFolders()),
 
-    // Build a map of plugin source -> MCP server names
-    const pluginMcpMap = new Map<string, string[]>()
-    for (const config of mcpConfigs) {
-      pluginMcpMap.set(config.pluginSource, Object.keys(config.mcpServers))
-    }
+  /**
+   * What is installed, as one list (shared/plugin-installed.ts): the catalog's installed entries of every kind, the plugin
+   * folders that are really installed or on, and plugins from a link or an archive. Built from the same catalog view
+   * `catalogStatus` answers from, so the two never disagree.
+   */
+  installed: publicProcedure.query(async (): Promise<InstalledPlugin[]> => installedOf(await getPluginCatalogService().list())),
 
-    // Scan components for each plugin in parallel
-    const registry = await getMcpRegistry().list().catch(() => [])
-    const pluginsWithComponents = await Promise.all(
-      installedPlugins.map(async (plugin) => {
-        const paths = getPluginComponentPaths(plugin)
-
-        const [commands, skills, agents] = await Promise.all([
-          scanPluginCommands(paths.commands),
-          scanPluginSkills(paths.skills),
-          scanPluginAgents(paths.agents),
-        ])
-
-        return {
-          name: plugin.name,
-          version: plugin.version,
-          description: plugin.description,
-          path: plugin.path,
-          source: plugin.source,
-          marketplace: plugin.marketplace,
-          category: plugin.category,
-          homepage: plugin.homepage,
-          tags: plugin.tags,
-          variables: (() => {
-            const needed = [...new Set(registry.filter((server) => server.owner === plugin.source).flatMap((server) => server.variables ?? []))].sort()
-            let set: string[] = []
-            try { set = needed.length ? getVariableStore().names(plugin.source) : [] } catch { /* the vault is not available: nothing is set */ }
-            return needed.map((name) => ({ name, set: set.includes(name) }))
-          })(),
-          isDisabled: !enabledPlugins.includes(plugin.source),
-          components: {
-            commands,
-            skills,
-            agents,
-            mcpServers: pluginMcpMap.get(plugin.source) || [],
-            ...(await (async () => { const hooked = await readPluginHooksDetailed(plugin.path, plugin.source).catch(() => ({ defs: [], skipped: 0 })); return { hooks: hooked.defs.length, hooksSkipped: hooked.skipped } })()),
-          },
-        }
-      })
-    )
-
-    return pluginsWithComponents
+  /**
+   * The catalog's install states and the installed list in one answer, from one pass: what the «Плагины» page reads, so
+   * «Установлен» on a catalog card and the row in «Установленные» cannot come from different moments.
+   */
+  overview: publicProcedure.query(async () => {
+    const view = await getPluginCatalogService().list()
+    return { status: statusOf(view), installed: await installedOf(view) }
   }),
+
+  /**
+   * Whether the MCP servers that plugins and catalog entries brought answer (gora-plugins/health.ts): by server name,
+   * «checking» until the first answer. Servers of a plugin from a link or an archive are not here: Gora's hub holds their
+   * sign-in and `extList` reports it. Owner only: a check starts the server.
+   */
+  installedHealth: ownerProcedure
+    .input(z.object({ recheck: z.array(z.string().min(1).max(200)).max(50).optional() }).strict().optional())
+    .query(async ({ input }) => {
+      const servers = (await getMcpRegistry().list().catch(() => [])).filter((server) => server.access !== "hub")
+      const health = getServerHealth()
+      if (input?.recheck?.length) health.forget(input.recheck)
+      return health.read(await resolveGoraServers(servers))
+    }),
+
+  /** The switch of a catalog MCP entry (a plugin's own switch is `claudeSettings.setPluginEnabled`, an ext plugin's `extSetEnabled`). Owner only. */
+  setCatalogEntryEnabled: ownerProcedure
+    .input(z.object({ id: z.string().min(1).max(100), enabled: z.boolean() }).strict())
+    .mutation(async ({ input }) => {
+      const changed = await getMcpRegistry().setOwnerDisabled(`${CATALOG_OWNER_PREFIX}${input.id}`, !input.enabled)
+      getServerHealth().forget(changed)
+      return { ok: true, changed: changed.length }
+    }),
 
   /**
    * The plugin catalog (src/shared/plugin-catalog.ts): every entry with the
@@ -285,12 +360,7 @@ export const pluginsRouter = router({
   }),
 
   /** Install state of every catalog entry (absent, installed, outdated, conflict, installing, removing, error) with what it brings. */
-  catalogStatus: publicProcedure.query(async () => {
-    const view = await getPluginCatalogService().list()
-    const status: Record<string, { state: string; contents?: NonNullable<typeof view.items[number]["contents"]>; missingVariables?: string[]; error?: { code: string; detail: string } }> = {}
-    for (const item of view.items) status[item.entry.id] = { state: item.state, ...(item.contents ? { contents: item.contents } : {}), ...(item.missingVariables ? { missingVariables: item.missingVariables } : {}), ...(item.error ? { error: item.error } : {}) }
-    return status
-  }),
+  catalogStatus: publicProcedure.query(async () => statusOf(await getPluginCatalogService().list())),
 
   /** One-click install of a catalog entry for every engine it supports. Starts in the background; owner only. */
   catalogInstall: ownerProcedure

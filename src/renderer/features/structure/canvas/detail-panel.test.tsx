@@ -21,9 +21,9 @@ async function render(node: React.ReactNode) {
 }
 
 describe("DetailPanelFrame", () => {
-  it("is 360 px wide at the side and at most half the height when stacked", async () => {
+  it("is 320 px wide at the side and at most half the height when stacked", async () => {
     await render(<DetailPanelFrame stacked={false}>x</DetailPanelFrame>)
-    expect(q("structure-detail-wrap")!.className).toContain("w-[360px]")
+    expect(q("structure-detail-wrap")!.className).toContain("w-[320px]")
     await act(async () => root!.render(<DetailPanelFrame stacked>x</DetailPanelFrame>))
     expect(q("structure-detail-wrap")!.className).toContain("max-h-[50%]")
   })

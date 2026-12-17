@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.117 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -77,7 +77,7 @@ npm run dev
 <summary>Web, Android, Telegram</summary>
 
 - **Web:** `npm run build:web:app`, następnie `GORA_WEB_SERVER=http://127.0.0.1:4820 npm run serve:web`. Przez HTTPS instaluje się jak aplikacja ([docs/web-pwa.md](docs/web-pwa.md)).
-- **Android:** gotowy APK jest planowany na **2026-12-12**. Do tego czasu zbuduj go z [android/](android/README.md) (`npm ci`, `npm run build:apk`) i sparuj kodem QR pokazanym w aplikacji desktopowej.
+- **Android:** gotowy APK pojawi się po redesignie klienta mobilnego. Do tego czasu zbuduj go z [android/](android/README.md) (`npm ci`, `npm run build:apk`) i sparuj kodem QR pokazanym w aplikacji desktopowej.
 - **Telegram:** utwórz bota u @BotFather, wklej token w ustawieniach i sparuj jednorazowym kodem. Role i polecenia: [docs/telegram-bot.md](docs/telegram-bot.md).
 </details>
 
@@ -116,10 +116,14 @@ Uruchamiaj prompt według harmonogramu lub po zdarzeniu, na przykład po nowym c
 ## Co jeszcze w pakiecie
 
 - **Limity w jednym miejscu.** Pasek limitów pokazuje wszystkie Twoje subskrypcje razem; gdy jedna się wyczerpie, zadanie przechodzi na kolejny silnik.
-- **Kanwa projektowa.** Agenci rysują ekrany, importują z Figmy przez wtyczkę i porównują je z profilem marki.
+- **Kanwa projektowa.** Agenci rysują ekrany w zwartym języku scen, z zestawem 29 komponentów aplikacji, 160 ikon i fontem Geist; lint układu, zrzuty w jasnym i ciemnym motywie oraz przebieg krytyka sprawdzają każdą planszę, zanim zostanie pokazana. Edytor wygląda i działa jak narzędzie do projektowania, także na telefonie. Import z Figma przez wtyczkę.
 - **Telegram.** Rozmawiaj z agentami i odpowiadaj na ich pytania przyciskami. Z Telegram Business bot odpowiada klientom i wysyła Ci karty leadów ([docs](docs/telegram-bot.md)).
 - **Agent na Twoim Macu (tylko macOS).** Pliki, terminal, aplikacje i ekran, każde jako osobne uprawnienie, które nadajesz, każda akcja zapisana w dzienniku, Stop w dowolnej chwili.
-- **Wtyczki i MCP.** Pakiety skilli i serwerów MCP; dodawaj własne serwery, skille i polecenia slash.
+- **Wtyczki i MCP na jednej stronie.** Pakiety skilli i serwerów MCP z prawdziwym statusem serwerów; każda instalacja mówi, co się stało. Dodawaj własne serwery, skille i polecenia slash.
+- **Logowanie przez GitHub.** Połącz konto w ustawieniach (kod urządzenia, bez wklejania tokena) i utwórz projekt prosto z jednego ze swoich repozytoriów.
+- **Prywatne projekty.** Ukryj projekt za 4–6-cyfrowym PIN-em.
+- **Własny wyjściowy IP.** Kieruj ruch wychodzący serwera przez własny VDS; Gora konfiguruje to przez SSH i pokazuje status na pasku stanu.
+- **Porządki.** Nocne czyszczenie usuwa zakończone worktree zadań, zatrzymane kontenery i nieaktualne artefakty.
 - **Przestrzeń robocza.** Kalendarz, finanse, ludzie, notatki, tablice, pamięć współdzielona przez agentów, szyfrowany sejf i dysk plików.
 - **Oraz:** tryb planowania i subagenci, wbudowany terminal i przeglądarka plików, dyktowanie głosowe, narzędzie wiersza poleceń `gora` dla agentów na serwerze, Studio do obrazów, wideo i dźwięku.
 - **12 języków interfejsu.** Rosyjski, angielski, niemiecki, francuski, hiszpański, włoski, portugalski, polski, niderlandzki, ukraiński, czeski, szwedzki. Klient webowy instaluje się jak aplikacja; Android paruje się kodem QR.
@@ -223,7 +227,7 @@ Częściowo. Same aktualizacje są weryfikowane: każde wydanie ma manifest podp
 
 | Kiedy | Co |
 |---|---|
-| Do 2026-12-12 | Gotowy APK na Androida w Releases |
+| Dalej | Gotowy APK na Androida w Releases, po redesignie klienta mobilnego |
 | Dalej | Podpisane i notaryzowane wersje na macOS; podpisany instalator Windows |
 | Dalej | Obraz serwera publikowany przy każdym tagu wydania |
 | Dalej | Kolejka merge testująca łączne zmiany przed automatycznym mergem |

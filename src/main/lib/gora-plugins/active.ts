@@ -22,7 +22,8 @@ const log = createLogger("gora-plugin-mcp")
 async function enabledGoraMcpServers(): Promise<GoraMcpServer[]> {
   try {
     const [servers, enabled] = await Promise.all([getMcpRegistry().list(), getEnabledPlugins()])
-    const on = servers.filter((server) => server.owner.startsWith(CATALOG_OWNER_PREFIX) || enabled.includes(server.owner))
+    // A catalog MCP entry has its own switch (the registry keeps it); a plugin's servers follow the plugin's.
+    const on = servers.filter((server) => (server.owner.startsWith(CATALOG_OWNER_PREFIX) ? !server.disabled : enabled.includes(server.owner)))
     // A plugin's variables are filled from that plugin's own stored values and nothing else; a server with a variable
     // that has no value stays off (the owner sees which one is missing in the plugin's settings).
     const out: GoraMcpServer[] = []
@@ -72,6 +73,33 @@ export async function activeGoraMcpServers(options: { projectPath?: string | nul
     log.error(`MCP policy unreadable, leaving plugin servers out: ${error instanceof Error ? error.message : String(error)}`)
     return []
   }
+}
+
+export type ResolvedGoraServer = { server: GoraMcpServer } | { name: string; off: "disabled" | "needs-setup" | "needs-auth" }
+
+/**
+ * One registry server as a run outside any project would start it (its plugin's variables filled, the shared or the
+ * «everywhere» credential applied), or why it would not start. «Плагины → Установленные» checks exactly this server.
+ */
+export async function resolveGoraServers(servers: readonly GoraMcpServer[]): Promise<ResolvedGoraServer[]> {
+  const enabled = await getEnabledPlugins().catch(() => [] as string[])
+  const state = await loadMcpPolicyState().catch(() => null)
+  return servers.map((server): ResolvedGoraServer => {
+    const catalog = server.owner.startsWith(CATALOG_OWNER_PREFIX)
+    if (catalog ? server.disabled : !enabled.includes(server.owner)) return { name: server.name, off: "disabled" }
+    let ready = server
+    if (!catalog && server.variables?.length) {
+      let values: Record<string, string> = {}
+      try { values = getVariableStore().values(server.owner) } catch { /* the vault is closed: nothing is set */ }
+      const expanded = expandServer(server, values)
+      if (expanded.missing.length) return { name: server.name, off: "needs-setup" }
+      ready = expanded.server
+    }
+    if (!state) return { server: ready }
+    const decision = decideMcpServer({ ref: { engine: "claude", origin: `plugin:${server.owner}`, name: server.name }, config: toClaudeServer(ready), projectPath: null, policies: state.policies, credentials: state.credentials })
+    if (!decision.include) return decision.reason === "no-credential" ? { name: server.name, off: "needs-auth" } : { server: ready }
+    return { server: decision.credential ? fromDecidedConfig(ready, decision.config) : ready }
+  })
 }
 
 /** Plugin servers for an ACP session of this project (policy applied); a name the base list already has is the base's. */

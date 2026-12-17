@@ -32,9 +32,10 @@ vi.mock("../../details-sidebar/sections/files-tab", () => ({
   ),
 }))
 vi.mock("../../file-viewer/components/file-viewer-body", () => ({
-  FileViewerBody: ({ filePath, headerStart }: { filePath: string; headerStart: React.ReactNode }) => (
+  FileViewerBody: ({ filePath, headerStart, headerEnd }: { filePath: string; headerStart: React.ReactNode; headerEnd?: React.ReactNode }) => (
     <div data-testid="viewer" data-path={filePath}>
       {headerStart}
+      {headerEnd}
     </div>
   ),
 }))
@@ -213,5 +214,54 @@ describe("«← Изменения»", () => {
     expect(linkBack()).toBeDefined()
     await open("src/c.ts")
     expect(linkBack()).toBeUndefined()
+  })
+})
+
+describe("the tree's own row: filter, view, breadcrumbs", () => {
+  const crumbs = () => Array.from(document.querySelectorAll("[data-files-crumbs] button")).map((b) => b.textContent)
+
+  it("has the filter field and the view menu, and no title of its own (the dock's strip is the header)", async () => {
+    await render()
+    expect(document.querySelector<HTMLInputElement>("[data-files-filter]")?.placeholder).toBe("Найти файл")
+    expect(document.querySelector("[data-files-view]")?.textContent).toBe("Имя")
+    expect(document.querySelector("h1, h2, h3")).toBeNull()
+  })
+
+  it("the breadcrumbs start at the project folder and follow the open file", async () => {
+    await render()
+    expect(crumbs()).toEqual(["gora"])
+    await open("src/a.ts")
+    expect(crumbs()).toEqual(["gora", "src", "a.ts"])
+  })
+
+  it("while a name is typed the row says where the matches come from; Esc clears the field", async () => {
+    await render()
+    const input = document.querySelector<HTMLInputElement>("[data-files-filter]")!
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!
+    await act(async () => {
+      setValue.call(input, "cart")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    expect(document.querySelector("[data-files-crumbs]")?.textContent).toBe("Найдено в «gora»")
+    await act(async () => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
+    expect(input.value).toBe("")
+    expect(crumbs()).toEqual(["gora"])
+  })
+
+  it("✕ in the viewer's header closes the file: the tree has the tab to itself again", async () => {
+    const store = await render()
+    await open("src/a.ts")
+    expect(viewerPath()).toBe(`${W}/src/a.ts`)
+    await act(async () => btn("Закрыть файл").click())
+    expect(viewerPath()).toBeUndefined()
+    expect(record(store)?.openFile).toBeNull()
+  })
+
+  it("the view the owner chose is kept for the profile", async () => {
+    const { filesViewAtom } = await import("./files-tab")
+    const store = createStore()
+    store.set(filesViewAtom, { by: "type", desc: true, foldersFirst: false, showMuted: false })
+    await render({}, store)
+    expect(document.querySelector("[data-files-view]")?.textContent).toBe("Тип")
   })
 })

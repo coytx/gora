@@ -63,12 +63,12 @@ describe("treeToDockview and dockviewToTree", () => {
     })
   }
 
-  it("the default layout (one group of the open tabs) loads, every panel uses the one content component", () => {
+  it("the default layout (one group with the session tab) loads, every panel uses the one content component", () => {
     const api = instance()
     const tree = defaultTree()!
     const json = treeToDockview(tree, 800, 600)
     expect(Object.values(json.panels).every((p) => p.contentComponent === DOCK_PANEL_COMPONENT)).toBe(true)
-    expect(Object.keys(json.panels)).toEqual(["details", "preview", "changes", "files", "terminal", "tasks", "plan"])
+    expect(Object.keys(json.panels)).toEqual(["details"])
     expect(dockviewGroupIds(json)).toEqual(["g1"])
     api.fromJSON(json)
     expect(api.groups.length).toBe(1)

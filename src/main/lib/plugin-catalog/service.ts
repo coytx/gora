@@ -54,7 +54,7 @@ export interface PluginCatalogService {
   idle(): Promise<void>
 }
 
-export function createPluginCatalogService(options: { ports: CatalogPorts; catalog?: () => PluginCatalog; cachePath?: string }): PluginCatalogService {
+export function createPluginCatalogService(options: { ports: CatalogPorts; catalog?: () => PluginCatalog; cachePath?: string; /** Something was installed or removed (or failed half way): caches of what is installed are stale. */ onChanged?: () => void }): PluginCatalogService {
   const { ports } = options
   const cachePath = options.cachePath ?? join(homedir(), ".gora", "plugin-catalog.json")
   const busy = new Map<string, "installing" | "removing">()
@@ -127,8 +127,10 @@ export function createPluginCatalogService(options: { ports: CatalogPorts; catal
       })
       .finally(() => {
         busy.delete(id)
-        // The plugin lists of the other tabs are cached for a few seconds.
+        // The plugin lists of the other tabs are cached for a few seconds, and so is the list of plugins that are on:
+        // without this a plugin installed a moment ago was read as off.
         clearPluginCache()
+        options.onChanged?.()
         running.delete(task)
       })
     running.add(task)

@@ -48,7 +48,7 @@ const ALL_SETTINGS_SECTIONS: SettingsSection[] = [
   page("ai", "mac", ["setup", "permissions", "mode", "activity"], { macOnly: true }),
   page("ai", "voice", ["voice-recognition", "voice-synthesis", "voice-dictionary", "voice-keys"]),
 
-  page("tools", "extensions", ["skills", "agents", "mcp", "agent-tools", "agent-spend", "plugins"], { collectionTabs: ["skills", "agents", "mcp", "plugins"] }),
+  page("tools", "extensions", ["skills", "agents", "plugins", "mcp", "agent-tools", "agent-spend"], { collectionTabs: ["skills", "agents", "plugins"] }),
   page("tools", "secrets"),
   page("tools", "integrations", ["figma"]),
   page("tools", "projects", ["project", "git", "worktree", "servers", "secrets", "structure"]),
@@ -67,8 +67,9 @@ export const SETTINGS_SECTIONS: SettingsSection[] = ALL_SETTINGS_SECTIONS.filter
 /** Pages made of tabs. A tab is picked by the route anchor; deep anchors inside a tab name that tab too. */
 export type SettingsTabDef = { id: string; label: string; anchors: string[] }
 const tab = (pageKey: string, id: string, anchors: string[] = []): SettingsTabDef => ({ id, anchors: [id, ...anchors], get label() { return text(`tabs.${pageKey}.${camel(id)}`) } })
+/** «Плагины» holds the MCP servers too (a bare server is a plugin with one server): the `mcp` anchor of older links opens that tab. */
 export const SETTINGS_TABS: Record<string, SettingsTabDef[]> = {
-  "tools:extensions": [tab("extensions", "skills"), tab("extensions", "agents"), tab("extensions", "mcp"), tab("extensions", "agent-tools", ["agent-spend"]), tab("extensions", "plugins")],
+  "tools:extensions": [tab("extensions", "skills"), tab("extensions", "agents"), tab("extensions", "plugins", ["mcp"]), tab("extensions", "agent-tools", ["agent-spend"])],
   "server:connection": [tab("connection", "connection"), tab("connection", "files", ["finder", "vault"]), tab("connection", "servers")],
 }
 /** The tab a route shows: the one that owns the anchor, otherwise the first. */

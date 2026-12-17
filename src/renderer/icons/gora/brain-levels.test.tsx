@@ -4,7 +4,7 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it } from "vitest"
 import { REASONING_LEVELS } from "../../../shared/model-config"
-import { BRAIN_FOLDS, BRAIN_TIERS, brainTierForLevel, brainTierPaths, ULTRACODE_BRAIN, ULTRACODE_STREAMS } from "./brain-geometry"
+import { BRAIN_FOLDS, BRAIN_TIERS, brainTierForLevel, brainTierPaths, ULTRACODE_BOLT, ULTRACODE_BRAIN } from "./brain-geometry"
 import { BrainLevels, Ultracode, brainLevelIcon } from "./brain-levels"
 
 const drawing = (icon: unknown) => renderToStaticMarkup(createElement(icon as never)).replace(/^<svg[^>]*>/, "")
@@ -93,26 +93,21 @@ describe("brain level icons", () => {
     expect(brainLevelIcon("something-new")).toBe(BrainLevels[3])
   })
 
-  it("draws Ultracode as a folded brain with three streams leaving its right cusp", () => {
+  it("draws Ultracode as the brain of the levels with a bolt in it", () => {
     const html = drawing(Ultracode)
-    expect(ULTRACODE_STREAMS).toHaveLength(3)
-    for (const d of [...ULTRACODE_BRAIN, ...ULTRACODE_STREAMS]) expect(html).toContain(d)
+    // the same outline as every level, at its full size, and nothing of the folds
+    expect(ULTRACODE_BRAIN).toEqual([brainTierPaths(1)[0]])
+    for (const d of [...ULTRACODE_BRAIN, ULTRACODE_BOLT]) expect(html).toContain(d)
+    expect(html.match(/<path/g)).toHaveLength(2)
     expect(html).not.toContain("<circle")
-    // all three streams start in the brain's right cusp, where its right fold ends: the middle stream continues that fold
-    const root = ULTRACODE_STREAMS[0].match(/^M([\d.]+) 12/)![1]
-    for (const d of ULTRACODE_STREAMS) expect(d.startsWith(`M${root} 12`)).toBe(true)
-    expect(ULTRACODE_BRAIN[0]).toContain(`${root} 12A`)
-    expect(ULTRACODE_BRAIN.at(-1)!.endsWith(`H${root}`)).toBe(true)
-    expect(ULTRACODE_STREAMS[0]).toMatch(/^M[\d.]+ 12H[\d.]+$/)
-    // the fan is symmetric about the middle stream, ends in three parallel runs on one vertical and stays inside the live area
-    const [, up, down] = ULTRACODE_STREAMS.map(numbers)
-    expect(up.length).toBe(9) // M x y, C with three points, then the level run H x
-    for (let i = 0; i < 8; i += 2) { expect(up[i]).toBe(down[i]); expect(up[i + 1] + down[i + 1]).toBe(24) }
-    expect(up[5]).toBe(up[7]) // the curve arrives level
-    expect(up[2] - up[0]).toBeCloseTo(up[6] - up[4], 1) // equal handles
-    expect(up[8]).toBe(down[8])
-    expect(up[8]).toBe(numbers(ULTRACODE_STREAMS[0])[2])
-    for (const d of [...ULTRACODE_BRAIN, ...ULTRACODE_STREAMS]) for (const v of numbers(d.replace(/A[\d.]+ [\d.]+ 0 [01] [01]/g, "A"))) { expect(v).toBeGreaterThanOrEqual(2); expect(v).toBeLessThanOrEqual(22) }
+    // the bolt: three straight strokes, point-symmetric about the centre, with a level jog through it
+    expect(ULTRACODE_BOLT).toMatch(/^M[\d.]+ [\d.]+L[\d.]+ 12H[\d.]+L[\d.]+ [\d.]+$/)
+    const [x0, y0, x1, , x2, x3, y3] = numbers(ULTRACODE_BOLT)
+    expect(x0 + x3).toBe(24); expect(y0 + y3).toBe(24); expect(x1 + x2).toBe(24)
+    expect(x1).toBeLessThan(x3); expect(x2).toBeGreaterThan(x0)
+    // it stays clear of the outline: inside the notches and the side cusps
+    expect(y0).toBeGreaterThanOrEqual(6.5); expect(x1).toBeGreaterThanOrEqual(8.5)
+    for (const level of ["minimal", "low", "medium", "high", "xhigh", "max"]) expect(drawing(brainLevelIcon(level))).not.toBe(html)
     expect(brainLevelIcon("ultra")).toBe(Ultracode)
   })
 

@@ -10,7 +10,7 @@ import { renderBoardPng } from "../../design/canvas-png"
 import { importFigmaFile, type FigmaFileLike } from "../../../../shared/design-canvas/figma-import"
 import { canvasRevision, mediaOfBoards, mediaOfRefs, readCanvas, writeCanvasBoard, writeCanvasDocument } from "../../design/canvas-store"
 import { DesignStoreError } from "../../design/store"
-import { presentationFontCss } from "../../presentations/fonts"
+import { canvasFontCss } from "../../presentations/fonts"
 import { projectFonts } from "../../design/figma-fonts"
 import { publicProcedure, router } from "../index"
 import { ownerProcedure, projectId, projectOf, storeError } from "./design-shared"
@@ -131,5 +131,5 @@ export const designCanvasRouter = router({
     }),
 
   /** The `@font-face` text of the embedded font: the editor loads it so it measures text exactly like the server PNG. */
-  canvasFontCss: publicProcedure.query(() => ({ css: presentationFontCss() })),
+  canvasFontCss: publicProcedure.query(() => ({ css: canvasFontCss() })),
 })

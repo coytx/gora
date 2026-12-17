@@ -64,15 +64,15 @@ describe("fonts of an imported file", () => {
     expect(fake.requests.some((q) => q.path.startsWith("/font/"))).toBe(false)
   })
 
-  it("the renderer draws a downloaded family in itself with PT Sans behind it, and any other family in PT Sans only", () => {
+  it("the renderer draws a downloaded family in itself with Geist and PT Sans behind it, and any other family in Geist", () => {
     const board: Board = { header: { id: "b", name: "b", page: "p", x: 0, y: 0 }, nodes: [
       { id: "b", type: "FRAME", name: "b", w: 200, h: 100 },
       { id: "t1", type: "TEXT", name: "t", p: "b", x: 0, y: 0, w: 100, h: 20, characters: "Hi", style: { fontFamily: "Inter", fontWeight: 400, fontSize: 14, textAutoResize: "HEIGHT" } },
       { id: "t2", type: "TEXT", name: "t", p: "b", x: 0, y: 30, w: 100, h: 20, characters: "Hi", style: { fontFamily: "Other", fontWeight: 400, fontSize: 14 } },
     ] }
     const fonts = (opts: object) => JSON.stringify(renderBoard(board, opts)).match(/font-family":"[^"]+/g) ?? []
-    expect(fonts({ fonts: ["Inter"] })).toContain(`font-family":"'Inter', 'PT Sans'`)
-    expect(fonts({}).every((f) => f === `font-family":"'PT Sans'`)).toBe(true)
+    expect(fonts({ fonts: ["Inter"] })).toContain(`font-family":"'Inter', 'Geist', 'PT Sans'`)
+    expect(fonts({}).every((f) => f === `font-family":"'Geist', 'PT Sans'`)).toBe(true)
     expect(fonts({ fonts: ["Inter"] }).filter((f) => f.includes("Other"))).toEqual([])
   })
 })

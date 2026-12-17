@@ -13,7 +13,6 @@ import { AgentsBetaTab } from "../../components/dialogs/settings-tabs/agents-bet
 import { AgentsCustomAgentsTab } from "../../components/dialogs/settings-tabs/agents-custom-agents-tab"
 import { AgentsDebugTab } from "../../components/dialogs/settings-tabs/agents-debug-tab"
 import { AgentsKeyboardTab } from "../../components/dialogs/settings-tabs/agents-keyboard-tab"
-import { AgentsMcpTab } from "../../components/dialogs/settings-tabs/agents-mcp-tab"
 import { AgentsPreferencesTab } from "../../components/dialogs/settings-tabs/agents-preferences-tab"
 import { AgentsProfileTab } from "../../components/dialogs/settings-tabs/agents-profile-tab"
 import { AgentsProjectsTab } from "../../components/dialogs/settings-tabs/agents-project-worktree-tab"
@@ -218,9 +217,8 @@ export function SettingsPaneBody({ route: savedRoute, tab, selectedProjectId, ac
       case "ai:voice": return <AgentsVoiceTab embedded />
       case "tools:extensions":
         return tab === "agents" ? <AgentsCustomAgentsTab embedded initialSelection={initialSelection} />
-          : tab === "mcp" ? <AgentsMcpTab embedded initialSelection={initialSelection} />
           : tab === "agent-tools" ? <AgentToolsetsTab />
-          : tab === "plugins" ? <AgentsPluginsTab embedded initialSelection={initialSelection} />
+          : tab === "plugins" ? <AgentsPluginsTab embedded initialSelection={initialSelection} anchor={savedRoute.anchor} />
           : <AgentsSkillsTab embedded initialSelection={initialSelection} />
       case "tools:secrets": return <SecretsPane embedded />
       case "tools:integrations": return <FigmaSettings />

@@ -332,7 +332,7 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
   // In a narrow panel the buttons of the strip keep their icons only
   const narrow = !!size && size.w < 400
   return (
-    <div ref={frame} className="relative h-full min-h-[260px] min-w-0 overflow-hidden rounded-xl border border-hairline bg-background" data-testid={testId} data-busy={busy ? "true" : "false"}>
+    <div ref={frame} className="relative h-full min-h-[260px] min-w-0 overflow-hidden bg-background" data-testid={testId} data-busy={busy ? "true" : "false"}>
       <GraphCanvas nodes={nodes} edges={edges} nodeTypes={NODE_TYPES as never} signature={fitKey} anchor={anchor} onBackground={() => { setPinned(null); setHovered(null) }} depth={{ on: true, focus: pinned ? "pinned" : null }}>
         {children?.({ narrow })}
       </GraphCanvas>

@@ -10,23 +10,29 @@
  * its author), and only in a working copy of its own; shared tokens, styles and components are the orchestrator's.
  */
 import { createHash } from "node:crypto"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { z } from "zod"
 import { DESIGN_LIMITS } from "../../../shared/design"
 import { applySafeFixes, checkBoard, type Issue } from "../../../shared/design-canvas/check"
-import { compactNode, compactTree, expandPatch, expandScene, parentOf, parseSceneTree, subtreeOf, tokenizeLine, type CompactCtx, type ExpandCtx, type SceneParent } from "../../../shared/design-canvas/compact"
+import { lintPage, type PageIssue } from "../../../shared/design-canvas/lint"
+import { qaRev, recordCheck, recordCritic, recordShot, reviewGate } from "../../../shared/design-canvas/qa"
+import { compactNode, compactTree, expandPatch, expandScene, parentOf, parseSceneTree, reKit, splitKitEdits, subtreeOf, tokenizeLine, type CompactCtx, type ExpandCtx, type SceneParent } from "../../../shared/design-canvas/compact"
 import { CANVAS_DIR, CANVAS_LIMITS, nodeLine, parseField, serializeBoard, serializeIndex, serializeRecord, serializeVariables, slugOf } from "../../../shared/design-canvas/format"
+import { projectFonts } from "./figma-fonts"
+import { CANVAS_SKILL } from "../../../shared/design-canvas/skill"
 import { setFields } from "../../../shared/design-canvas/edit"
-import { ensureKit, isKitId, KIT_HELP, kitIdsUsed, makeCompHook, makeCompPrint, type CompLookup } from "../../../shared/design-canvas/kit"
+import { scalesOf } from "../../../shared/design-canvas/brand-bridge"
+import { ensureKit, isKitId, KIT_HELP, kitCatalog, kitIdsUsed, kitPropKeys, makeCompHook, makeCompPrint, type CompLookup } from "../../../shared/design-canvas/kit"
 import { FIELD_SCHEMAS, type Board, type CanvasDocument, type CanvasNode, type FieldName } from "../../../shared/design-canvas/model"
 import type { RenderOptions } from "../../../shared/design-canvas/render"
 import { suggestToken } from "../../../shared/design-canvas/tokens"
 import { defaultVariables, GORA_COLLECTION_ID } from "../../../shared/design-canvas/variables"
 import { isEnabledFor, resolveChatInfo, type ChatRootInfo, type ProjectToolContextLike } from "../structure/tool-run"
 import { deleteCanvasBoard, mediaOfBoards, readCanvas, writeParsedBoard } from "./canvas-store"
-import { markable, measureBoardFull, withMarks, type BoardMeasure } from "./canvas-tool-render"
+import { contactSheetPng, markable, measureBoardFull, withMarks, type BoardMeasure, type MeasureOptions } from "./canvas-tool-render"
+import { CRITIC_RUBRIC, criticPrompt, parseCritic } from "./canvas-critic"
 import { canvasActionsFor, canvasShapeFor, type CanvasAction } from "./canvas-tool-definitions"
 import { claimOn, claimScreens, releaseScreens } from "./profile-store"
 import { DesignStoreError, withDesignLock, writeDesignAtomic } from "./store"
@@ -37,10 +43,16 @@ import { findBrowser, type BrowserInstall } from "../chat-files/screenshot-tool"
 export interface CanvasToolDeps extends DesignToolDeps {
   /** Where pictures of `shot` are written; default: a folder of the system temp directory. */
   shotsDir?: string
+  /** false: the canvas skill is not attached to the first answer of a chat (tests of other things). */
+  skill?: boolean
   /** The browser; `null` means there is none (tests); default: the screenshot tool's. */
   browser?: BrowserInstall | null
   /** Replaces the browser measurement (tests). */
-  measure?: (board: Board, options: RenderOptions) => Promise<BoardMeasure>
+  measure?: (board: Board, options: MeasureOptions) => Promise<BoardMeasure>
+  /** Replaces the contact sheet picture (tests). */
+  sheet?: (items: ReadonlyArray<{ png: Buffer; width: number; height: number; label: string }>, theme: "light" | "dark") => Promise<{ png: Buffer; width: number; height: number }>
+  /** The independent reviewer with eyes: system + user text and pictures in, its answer out (default: Claude through `oneShotLlm`). */
+  critic?: (input: { system: string; user: string; images: Array<{ data: string; mediaType: string }> }) => Promise<string>
 }
 
 interface Args { action: string; ops?: Call[]; dry?: boolean; [k: string]: unknown }
@@ -50,6 +62,8 @@ interface Problem { message: string; hint?: string; op?: number; line?: number }
 
 const fail = (error: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ok: false, error, ...extra })
 const rev8 = (text: string): string => createHash("sha1").update(text).digest("hex").slice(0, 8)
+/** The rev of a board as the agent sees it: the record of checks (`qa`) is not part of it, so a check never changes the rev. */
+const boardRev = (b: Board): string => { const { qa: _qa, ...header } = b.header; return rev8(serializeBoard({ ...b, header })) }
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 const SCREEN_RE = /^screen:[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9.-]*$/
 // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
@@ -67,6 +81,9 @@ function exclusive<T>(root: string, fn: () => Promise<T>): Promise<T> {
   mutex.set(root, next.catch(() => undefined))
   return next
 }
+
+/** Chats that have been handed the canvas skill (once per chat and per server run). */
+const skillGiven = new Set<string>()
 
 const claimKeyOf = (boardId: string): string => `screen:canvas/${boardId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "board"}`
 
@@ -90,7 +107,7 @@ export async function runCanvasTool(rawArgs: unknown, context: ProjectToolContex
       else if (!(allowed as readonly string[]).includes(a)) problems.push({ op: i, message: `Action "${a}" is not available to ${role === "task" ? "a task" : "an orchestrator"} agent${lite ? " (short action set)" : ""}`, hint: `available: ${allowed.join(", ")}` })
     })
     if (problems.length) return fail(`${problems.length} problem${problems.length > 1 ? "s" : ""}`, { errors: problems })
-    const readOnly = calls.every((c) => ["get", "tokens", "shot"].includes(String(c.action)) || (c.action === "check" && c.fix !== "safe"))
+    const readOnly = calls.every((c) => ["get", "tokens"].includes(String(c.action)))
     const run = async (): Promise<Record<string, unknown>> => new Runner(args, calls, context, role, info, deps, args.action === "batch").run()
     return await (readOnly ? run() : exclusive(info.root, run))
   } catch (error) {
@@ -124,6 +141,8 @@ class Work {
   used = new Set<string>()
   counters: Record<string, number> = {}
   addedScenes: string[] = []
+  /** Boards whose record of checks changed (written, but no claim is needed: a check is not an edit). */
+  qaDirty = new Set<string>()
 
   constructor(readonly doc: CanvasDocument) {
     for (const b of doc.boards) { this.used.add(b.header.id); for (const n of b.nodes) this.used.add(n.id) }
@@ -152,6 +171,13 @@ class Work {
     if (i >= 0) this.doc.boards[i] = board
     else { this.doc.boards.push(board); this.used.add(board.header.id) }
     this.touched.add(board.header.id)
+  }
+  /** Put a board with a new record of checks in place, without counting it as edited. */
+  setQa(board: Board): void {
+    const i = this.doc.boards.findIndex((b) => b.header.id === board.header.id)
+    if (i < 0) return
+    this.doc.boards[i] = board
+    if (!this.touched.has(board.header.id)) this.qaDirty.add(board.header.id)
   }
   addBoard(board: Board): void {
     if (!this.orig.has(board.header.id)) this.orig.set(board.header.id, null)
@@ -205,6 +231,7 @@ class Work {
       boardRef: (ref) => { const b = this.findBoard(ref); return b ? { id: b.header.id, ...(b.header.screen ? { screen: b.header.screen } : {}) } : null },
       boardRefOf: (id) => { const b = this.boardById(id); return b ? (b.header.screen ?? `board:${b.header.id}`) : null },
       vars: this.tokenNames(),
+      scales: scalesOf(this.doc.variables),
       comp: makeCompHook(lk),
     }
   }
@@ -249,9 +276,9 @@ class Runner {
     }
     const w = this.work
     const writes = w.touched.size > 0 || w.deleted.size > 0 || w.meta.index || w.meta.variables || w.meta.components || w.meta.styles
-    if (writes && !this.problems.length) this.guard()
+    if (writes && !this.problems.length) { this.guard(); this.demoteEdited() }
     if (this.problems.length) return this.failure()
-    if (writes && !dry) await this.commit()
+    if ((writes || w.qaDirty.size) && !dry) await this.commit()
     return this.answer(dry, writes)
   }
 
@@ -259,6 +286,17 @@ class Runner {
     return fail(`${this.problems.length} problem${this.problems.length > 1 ? "s" : ""}: nothing was changed${this.problems.length > 1 ? "; fix them all and call again" : ""}`, {
       errors: this.problems, ...(this.work.warnings.length ? { warnings: this.work.warnings.slice(0, 20) } : {}),
     })
+  }
+
+  /** A board on review that was edited so that its record no longer holds goes back to draft (the gate is not a one-time pass). */
+  private demoteEdited(): void {
+    const w = this.work
+    for (const id of w.touched) {
+      const b = w.doc.boards.find((x) => x.header.id === id)
+      if (!b || b.header.status !== "review" || reviewGate(b).ok) continue
+      w.doc.boards[w.doc.boards.indexOf(b)] = { ...b, header: { ...b.header, status: "draft" } }
+      this.wl(`board ${b.header.name} (${id}) went back from review to draft: it was edited after its checks`, "check, shot (both themes), then set {board, status:review}")
+    }
   }
 
   // ---- permissions ----
@@ -290,6 +328,11 @@ class Runner {
       const b = w.doc.boards.find((x) => x.header.id === id)
       if (b) await writeParsedBoard(root, pageDirOf(b.header.page), b)
     }
+    for (const id of w.qaDirty) {
+      if (w.touched.has(id) || w.deleted.has(id)) continue
+      const b = w.doc.boards.find((x) => x.header.id === id)
+      if (b) await writeParsedBoard(root, pageDirOf(b.header.page), b)
+    }
     for (const id of w.deleted) {
       const old = w.orig.get(id)
       if (old) await deleteCanvasBoard(root, pageDirOf(old.header.page), old.header)
@@ -307,7 +350,7 @@ class Runner {
     for (const id of w.touched) {
       const b = w.doc.boards.find((x) => x.header.id === id)
       if (!b || b.header.page === "kit") continue
-      boards.push({ id, name: b.header.name, ...(b.header.screen ? { screen: b.header.screen } : {}), size: `${b.nodes[0]?.w ?? "?"}x${b.nodes[0]?.h ?? "?"}`, nodes: b.nodes.length, rev: rev8(serializeBoard(b)), ...(w.orig.get(id) === null ? { created: true } : {}) })
+      boards.push({ id, name: b.header.name, ...(b.header.screen ? { screen: b.header.screen } : {}), size: `${b.nodes[0]?.w ?? "?"}x${b.nodes[0]?.h ?? "?"}`, nodes: b.nodes.length, rev: boardRev(b), ...(w.orig.get(id) === null ? { created: true } : {}) })
     }
     if (boards.length) out.boards = boards
     if (w.deleted.size) out.removedBoards = [...w.deleted]
@@ -334,6 +377,8 @@ class Runner {
     if (this.shots.length) out.shots = this.shots
     if (this.checks.length) out.checks = this.checks
     Object.assign(out, this.reads)
+    // the skill «Макеты на холсте» comes once per chat with the first answer, so a design agent that never asked for it still gets it
+    if (out.skill === undefined && !skillGiven.has(this.context.chatId) && this.deps.skill !== false) { out.skill = CANVAS_SKILL; skillGiven.add(this.context.chatId); if (skillGiven.size > 2000) skillGiven.delete(skillGiven.values().next().value as string) }
     return out
   }
 
@@ -381,6 +426,7 @@ class Runner {
       case "tokens": return this.tokens()
       case "check": return this.check(c)
       case "shot": return this.shot(c)
+      case "critic": return this.critic(c)
       case "claim": return this.claim(c, true)
       case "release": return this.claim(c, false)
       default: this.err(`Unknown action "${String(action)}"`)
@@ -594,7 +640,7 @@ class Runner {
 
   private checkBase(boardRef: string, base: string): void {
     const b = this.work.findBoard(boardRef)
-    if (b && rev8(serializeBoard(b)) !== base) this.err(`The board ${b.header.name} changed since rev ${base} (now ${rev8(serializeBoard(b))})`, "get it again before editing")
+    if (b && boardRev(b) !== base) this.err(`The board ${b.header.name} changed since rev ${base} (now ${boardRev(b)})`, "get it again before editing")
   }
 
   // ---- set ----
@@ -620,16 +666,35 @@ class Runner {
 
   private set(c: Call): void {
     const w = this.work
+    if (typeof c.status === "string" && !c.id && !c.ids && !c.sel && !c.items && c.props === undefined) { this.setStatus(c); return }
     for (const item of this.itemsOf(c)) {
       const targets = this.targets(item.id || item.ids || item.sel ? item : { ...item, ...(c.id ? { id: c.id } : {}), ...(c.ids ? { ids: c.ids } : {}), ...(c.sel ? { sel: c.sel } : {}) }, "set")
       const props = this.propsOf(item.props !== undefined || item.id || item.ids || item.sel ? item : { ...item, props: c.props }, ["w", "h"].filter(() => false))
       if (!targets.length) continue
       if (typeof props === "string" ? !props.trim() : !props.length) { this.err("set: nothing to set", "props: \"fill=$surface w=fill\" or keys next to id"); continue }
       for (const t of targets) {
-        const board = w.boardById(t.board.header.id)!
-        const node = board.nodes.find((n) => n.id === t.node.id)!
+        let board = w.boardById(t.board.header.id)!
+        let node = board.nodes.find((n) => n.id === t.node.id)!
         const ctx = w.expandCtx()
         let patchInput: string | Array<[string, string]> = props
+        // an element of the kit: its own props (label=, icon=, on) change its call and it is expanded again; the rest is a plain patch
+        const kitKeys = !t.virtualId && typeof node.gora?.kit === "string" ? kitPropKeys(tokenizeLine(node.gora.kit)[1]?.text ?? "") : null
+        if (kitKeys) {
+          const split = splitKitEdits(props, kitKeys)
+          if (split.edits.length) {
+            const rk = reKit(board.nodes, node.id, split.edits, { ...w.compactCtx(false), ...ctx }, this.parentInfo(board, node))
+            if (!rk) { this.err(`set ${node.id}: this kit element was edited by hand, so its props cannot be changed any more`, "draw it again (draw with into) or set the fields of its own nodes"); continue }
+            for (const e of rk.errors) this.err(`set ${node.id}: ${e.message}`, e.hint)
+            for (const x of rk.warnings) this.wl(`set ${node.id}: ${x.message}`, x.hint)
+            if (rk.errors.length) continue
+            board = { ...board, nodes: rk.nodes }
+            w.replace(board)
+            this.afterNodes(board, board.nodes.filter((n) => n.id === node.id))
+            node = board.nodes.find((n) => n.id === t.node.id)!
+            if (typeof split.rest === "string" ? !split.rest.trim() : !split.rest.length) continue
+            patchInput = split.rest
+          }
+        }
         let extra: Record<string, unknown> = {}
         if (node.type === "INSTANCE" && !t.virtualId) {
           const r = this.instanceProps(node, props, ctx)
@@ -1008,11 +1073,19 @@ class Runner {
   /** A fresh boards array every time: the renderer caches its node library by the identity of that array, and this one is edited in place. */
   private renderOptions(): RenderOptions { return { doc: { boards: [...this.work.doc.boards], variables: this.work.doc.variables } } }
 
-  private async measure(board: Board, theme?: "light" | "dark"): Promise<BoardMeasure | null> {
+  private fontsRead: { css: string; families: string[] } | null = null
+  /** The project's downloaded fonts (Google Fonts): read once per call, handed to the page of every shot and measurement and to the check, so a font that is on the page is not reported as missing. */
+  private async projFonts(): Promise<{ css: string; families: string[] }> {
+    this.fontsRead ??= await projectFonts(this.info.root).catch(() => ({ css: "", families: [] as string[] }))
+    return this.fontsRead
+  }
+
+  private async measure(board: Board, theme?: "light" | "dark", scale?: number): Promise<BoardMeasure | null> {
     const browser = this.deps.browser === undefined ? findBrowser() : this.deps.browser
     if (!browser && !this.deps.measure) return null
     const media = await mediaOfBoards(this.info.root, this.work.doc.boards).catch(() => ({}) as Record<string, string>)
-    const options: RenderOptions = { ...this.renderOptions(), ...(theme ? { theme } : {}), media: (src) => (media as Record<string, string>)[src] ?? null }
+    const pf = await this.projFonts()
+    const options: MeasureOptions = { ...this.renderOptions(), ...(theme ? { theme } : {}), ...(scale ? { scale } : {}), ...(pf.families.length ? { fonts: pf.families, extraFontCss: pf.css } : {}), media: (src) => (media as Record<string, string>)[src] ?? null }
     return this.deps.measure ? this.deps.measure(board, options) : measureBoardFull(board, options, browser)
   }
 
@@ -1020,8 +1093,10 @@ class Runner {
     const w = this.work
     const format = (c.format as string | undefined) ?? "scene"
     const hasBoard = typeof c.board === "string" || typeof c.id === "string"
+    if (format === "kit") { this.reads.kit = kitCatalog(); return }
+    if (format === "skill") { this.reads.skill = CANVAS_SKILL; skillGiven.add(this.context.chatId); return }
     if (!hasBoard) {
-      this.reads.boards = this.userBoards().map((b) => ({ id: b.header.id, name: b.header.name, page: b.header.page, size: `${b.nodes[0]?.w ?? "?"}x${b.nodes[0]?.h ?? "?"}`, ...(b.header.dev ? { dev: b.header.dev } : {}), ...(b.header.screen ? { screen: b.header.screen } : {}), ...(b.header.status ? { status: b.header.status } : {}), nodes: b.nodes.length, rev: rev8(serializeBoard(b)) }))
+      this.reads.boards = this.userBoards().map((b) => ({ id: b.header.id, name: b.header.name, page: b.header.page, size: `${b.nodes[0]?.w ?? "?"}x${b.nodes[0]?.h ?? "?"}`, ...(b.header.dev ? { dev: b.header.dev } : {}), ...(b.header.screen ? { screen: b.header.screen } : {}), ...(b.header.status ? { status: b.header.status } : {}), nodes: b.nodes.length, rev: boardRev(b) }))
       this.reads.pages = w.doc.index.pages.map((p) => ({ id: p.id, name: p.name }))
       this.reads.components = Object.entries(w.doc.components).filter(([id]) => !isKitId(id)).map(([id, m]) => ({ id, name: m.name })).slice(0, 60)
       this.reads.tokens = w.tokenNames().map((n) => `$${n}`)
@@ -1034,7 +1109,7 @@ class Runner {
     const focus = typeof c.id === "string" && c.id !== board.nodes[0]!.id ? c.id : board.nodes[0]!.id
     if (!board.nodes.some((n) => n.id === focus)) { this.err(`get: no node ${focus} on ${board.header.name}`); return }
     const sub = subtreeOf(board.nodes, focus)
-    const rev = rev8(serializeBoard(board))
+    const rev = boardRev(board)
     const entry: Record<string, unknown> = { id: board.header.id, name: board.header.name, rev, nodes: board.nodes.length }
     if (format === "raw") entry.raw = sub.map((n) => nodeLine(n)).join("\n")
     else if (format === "map") {
@@ -1068,16 +1143,21 @@ class Runner {
     this.reads.tokens = out
   }
 
+  /** Write the record of a check, a picture or a critic onto the board (not for a task in the shared folder: it cannot write there). */
+  private canRecord(): boolean { return this.args.dry !== true && !(this.role === "task" && this.info.root === this.info.projectPath) }
+
   private async check(c: Call): Promise<void> {
     const w = this.work
-    const boards = this.boardsFor(c)
+    const boards = this.boardsFor(c, 40)
     if (!boards.length && !this.problems.length) { this.reads.checks = []; return }
+    interface Done { board: Board; origId: string; m: BoardMeasure | null; issues: Array<Issue | PageIssue>; fixed: string[]; measureNote?: string }
+    const done: Done[] = []
     for (const b0 of boards) {
       let board = b0
       let m: BoardMeasure | null = null
       let measureNote: string | undefined
       try { m = await this.measure(board) } catch (e) { measureNote = e instanceof Error ? e.message : String(e) }
-      let issues = checkBoard({ board, doc: w.doc, ...(m ? { boxes: m.boxes, text: m.text } : {}) })
+      let issues: Array<Issue | PageIssue> = checkBoard({ board, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) })
       const fixed: string[] = []
       if (c.fix === "safe") {
         const r = applySafeFixes(board, issues)
@@ -1086,38 +1166,159 @@ class Runner {
           for (const f of r.fixed) fixed.push(`${f.id} ${f.rule}: ${f.fix!.note}`)
           w.replace(board)
           try { m = await this.measure(board) } catch { /* the first measurement stays */ }
-          issues = checkBoard({ board, doc: w.doc, ...(m ? { boxes: m.boxes, text: m.text } : {}) })
+          issues = checkBoard({ board, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) })
         }
       }
+      done.push({ board, origId: b0.header.id, m, issues, fixed, ...(measureNote ? { measureNote } : {}) })
+    }
+    // the boards of one page side by side: the same bar in the same place, the same group of buttons built alike
+    const measured = done.filter((d) => d.m)
+    const pageIssues: PageIssue[] = measured.length >= 2 ? lintPage(measured.map((d) => ({ board: d.board, boxes: d.m!.boxes }))) : []
+    for (const pi of pageIssues) done.find((d) => d.board.header.id === pi.board)?.issues.push(pi)
+    for (const d of done) {
       const counts = { error: 0, warn: 0, hint: 0 }
-      for (const i of issues) counts[i.severity]++
-      this.checks.push({ board: b0.header.id, name: b0.header.name, ...counts, ...(fixed.length ? { fixed } : {}), issues: issues.slice(0, 40).map(issueView), ...(issues.length > 40 ? { more: issues.length - 40 } : {}), layout: m ? "measured" : `not measured${measureNote ? `: ${measureNote}` : ""}`, ...(counts.error + counts.warn === 0 ? { clean: true } : {}) })
+      for (const i of d.issues) counts[i.severity]++
+      const order = { error: 0, warn: 1, hint: 2 }
+      const sorted = d.issues.map((x, i) => [x, i] as const).sort((a, b) => order[a[0].severity] - order[b[0].severity] || a[1] - b[1]).map(([x]) => x)
+      const entry: Record<string, unknown> = { board: d.origId, name: d.board.header.name, ...counts, ...(d.fixed.length ? { fixed: d.fixed } : {}), issues: sorted.slice(0, 40).map(issueView), ...(sorted.length > 40 ? { more: sorted.length - 40 } : {}), layout: d.m ? "measured" : `not measured${d.measureNote ? `: ${d.measureNote}` : ""}`, ...(counts.error + counts.warn === 0 ? { clean: true } : {}) }
+      if (this.canRecord()) {
+        const rec = recordCheck(d.board, { errors: counts.error, warns: counts.warn, measured: !!d.m }, this.now())
+        w.setQa(rec)
+        const gate = reviewGate(rec)
+        entry.review = gate.ok ? "ready: set {board, status:review} is allowed" : `not yet: ${gate.reasons.join("; ")}`
+      }
+      this.checks.push(entry)
+    }
+    if (measured.length >= 2) this.reads.pageChecked = { boards: measured.length, pageIssues: pageIssues.length }
+  }
+
+  private shotDir(): string { return this.deps.shotsDir ?? join(this.info.root, ".gora", "design", "canvas-shots") }
+
+  /** A picture file of the project folder; older pictures of the same board and theme are removed so the folder does not grow. */
+  private async writeShot(dir: string, stem: string, theme: string, tag: string, png: Buffer): Promise<string> {
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    await writeFile(join(dir, ".gitignore"), "*\n", { flag: "w", mode: 0o600 }).catch(() => undefined)
+    const file = join(dir, `${stem}-${tag}-${theme}.png`)
+    await writeFile(file, png, { mode: 0o600 })
+    try {
+      for (const f of await readdir(dir)) if (f.startsWith(`${stem}-`) && f.endsWith(`-${theme}.png`) && f !== `${stem}-${tag}-${theme}.png`) await rm(join(dir, f), { force: true })
+    } catch { /* the folder is only a convenience */ }
+    return file
+  }
+
+  /**
+   * A picture of a board at scale 2 in both themes (one theme with `theme`, another scale with `scale`), or, with no board or `sheet:true`,
+   * a contact sheet of all the boards in both themes. Each picture is a record on the board (the gate of `status=review` reads it).
+   */
+  private async shot(c: Call): Promise<void> {
+    const w = this.work
+    const ref = typeof c.board === "string" || typeof c.id === "string"
+    const sheet = c.sheet === true || (!ref && c.sheet !== false)
+    const boards = ref ? this.boardsFor(c, 1) : this.userBoards().slice(0, 24)
+    if (!boards.length && !this.problems.length) { this.err("shot: there is no board to draw yet"); return }
+    const themes: Array<"light" | "dark"> = c.theme === "light" || c.theme === "dark" ? [c.theme] : ["light", "dark"]
+    const scale = Math.min(3, Math.max(1, num(c.scale) ?? 2))
+    const dir = this.shotDir()
+    for (const theme of themes) {
+      if (sheet && boards.length > 1) {
+        const items: Array<{ png: Buffer; width: number; height: number; label: string }> = []
+        const used: Board[] = []
+        for (const board of boards) {
+          let m: BoardMeasure | null
+          try { m = await this.measure(board, theme, 1) } catch (e) { this.err(`shot ${board.header.name}: ${e instanceof Error ? e.message : String(e)}`); continue }
+          if (!m) { this.err("shot: no headless browser here, so no picture", "get {board, format:map} lists the nodes with their boxes instead"); return }
+          items.push({ png: m.png, width: m.width, height: m.height, label: `${board.header.name}${board.header.status ? ` · ${board.header.status}` : ""}` })
+          used.push(board)
+        }
+        if (!items.length) continue
+        const browser = this.deps.browser === undefined ? findBrowser() : this.deps.browser
+        const img = await (this.deps.sheet ? this.deps.sheet(items, theme) : contactSheetPng(items, theme, browser))
+        const file = await this.writeShot(dir, "sheet", theme, createHash("sha1").update(used.map((b) => `${b.header.id}:${qaRev(b)}`).join(",")).digest("hex").slice(0, 8), img.png)
+        this.shots.push({ sheet: true, boards: used.map((b) => b.header.id), path: file, size: `${img.width}x${img.height}`, theme, scale: 1 })
+        if (this.canRecord()) for (const b of used) w.setQa(recordShot(w.boardById(b.header.id) ?? b, theme, 1, this.now()))
+        continue
+      }
+      for (const board of boards) {
+        let m: BoardMeasure | null
+        try { m = await this.measure(board, theme, scale) } catch (e) { this.err(`shot ${board.header.name}: ${e instanceof Error ? e.message : String(e)}`); continue }
+        if (!m) { this.err("shot: no headless browser here, so no picture", "get {board, format:map} lists the nodes with their boxes instead"); continue }
+        let png = m.png
+        const marks: Array<{ n: number; id: string; label: string }> = []
+        if (c.marks === true) {
+          const picked = markable(board, m.boxes)
+          const list = picked.map((n, i) => ({ n: i + 1, box: m!.boxes[n.id]! }))
+          picked.forEach((n, i) => marks.push({ n: i + 1, id: n.id, label: n.type === "TEXT" ? JSON.stringify((n.characters ?? "").slice(0, 30)) : n.type === "INSTANCE" ? `comp ${w.lookup().nameOf(n.componentId ?? "") ?? ""}` : (n.gora?.role ?? n.gora?.icon ?? n.name) }))
+          if (list.length) { const m2 = await this.measure(withMarks(board, list), theme, scale); if (m2) png = m2.png }
+        }
+        const file = await this.writeShot(dir, `${slugOf(board.header.name)}-${board.header.id.replace(/[^A-Za-z0-9]/g, "")}`, theme, `${qaRev(board)}${marks.length ? "-marks" : ""}`, png)
+        this.shots.push({ board: board.header.id, name: board.header.name, path: file, size: `${m.width}x${m.height}`, theme, scale, ...(marks.length ? { marks } : {}) })
+        if (this.canRecord()) w.setQa(recordShot(w.boardById(board.header.id) ?? board, theme, scale, this.now()))
+      }
     }
   }
 
-  private async shot(c: Call): Promise<void> {
+  /**
+   * The independent reviewer: a model with eyes gets the pictures (both themes), the brief and the rubric, and answers with findings per
+   * board. The author cannot write the verdict: it is recorded here, on the content it saw, and `status=review` is refused while it holds a blocker.
+   */
+  private async critic(c: Call): Promise<void> {
     const w = this.work
-    const boards = typeof c.board === "string" || typeof c.id === "string" ? this.boardsFor(c, 1) : this.userBoards().slice(0, 2)
-    if (!boards.length && !this.problems.length) { this.err("shot: there is no board to draw yet"); return }
-    const theme = (c.theme as "light" | "dark" | undefined) ?? "light"
-    const dir = this.deps.shotsDir ?? join(tmpdir(), "gora-canvas-shots", this.info.projectId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 24) || "p")
-    for (const board of boards) {
-      let m: BoardMeasure | null
-      try { m = await this.measure(board, theme) } catch (e) { this.err(`shot ${board.header.name}: ${e instanceof Error ? e.message : String(e)}`); continue }
-      if (!m) { this.err("shot: no headless browser here, so no picture", "get {board, format:map} lists the nodes with their boxes instead"); continue }
-      let png = m.png
-      const marks: Array<{ n: number; id: string; label: string }> = []
-      if (c.marks === true) {
-        const picked = markable(board, m.boxes)
-        const list = picked.map((n, i) => ({ n: i + 1, box: m!.boxes[n.id]! }))
-        picked.forEach((n, i) => marks.push({ n: i + 1, id: n.id, label: n.type === "TEXT" ? JSON.stringify((n.characters ?? "").slice(0, 30)) : n.type === "INSTANCE" ? `comp ${w.lookup().nameOf(n.componentId ?? "") ?? ""}` : (n.gora?.role ?? n.gora?.icon ?? n.name) }))
-        if (list.length) { const m2 = await this.measure(withMarks(board, list), theme); if (m2) png = m2.png }
+    const ref = typeof c.board === "string" || typeof c.id === "string"
+    const boards = ref ? this.boardsFor(c, 1) : this.userBoards().slice(0, 24)
+    if (!boards.length) { if (!this.problems.length) this.err("critic: there is no board to look at yet"); return }
+    const images: Array<{ data: string; mediaType: string }> = []
+    for (const theme of ["light", "dark"] as const) {
+      const items: Array<{ png: Buffer; width: number; height: number; label: string }> = []
+      for (const board of boards) {
+        let m: BoardMeasure | null
+        try { m = await this.measure(board, theme, boards.length === 1 ? 2 : 1) } catch (e) { this.err(`critic ${board.header.name}: ${e instanceof Error ? e.message : String(e)}`); return }
+        if (!m) { this.err("critic: no headless browser here, so there is nothing to show the reviewer"); return }
+        items.push({ png: m.png, width: m.width, height: m.height, label: `${board.header.name} #${board.header.id}${board.header.status ? ` · ${board.header.status}` : ""}` })
       }
-      await mkdir(dir, { recursive: true, mode: 0o700 })
-      const file = join(dir, `${slugOf(board.header.name)}-${board.header.id.replace(/[^A-Za-z0-9]/g, "")}-${rev8(serializeBoard(board))}-${theme}${marks.length ? "-marks" : ""}.png`)
-      await writeFile(file, png, { mode: 0o600 })
-      this.shots.push({ board: board.header.id, name: board.header.name, path: file, size: `${m.width}x${m.height}`, theme, ...(marks.length ? { marks } : {}) })
+      const png = items.length === 1 ? items[0]!.png : (await (this.deps.sheet ? this.deps.sheet(items, theme) : contactSheetPng(items, theme, this.deps.browser === undefined ? findBrowser() : this.deps.browser))).png
+      images.push({ data: png.toString("base64"), mediaType: "image/png" })
     }
+    const lint: string[] = []
+    for (const b of boards.slice(0, 12)) {
+      let m: BoardMeasure | null = null
+      try { m = await this.measure(b) } catch { /* lint without boxes */ }
+      for (const i of checkBoard({ board: b, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) }).filter((x) => x.severity !== "hint").slice(0, 6)) lint.push(`${b.header.id} #${i.id} ${i.rule}: ${i.message.slice(0, 140)}`)
+    }
+    const input = { system: CRITIC_RUBRIC, user: criticPrompt({ boards: boards.map((b) => ({ id: b.header.id, name: b.header.name })), brief: typeof c.brief === "string" ? c.brief : typeof c.props === "string" ? c.props : "", lint }), images }
+    let answer: string
+    try {
+      answer = this.deps.critic ? await this.deps.critic(input) : await (await import("../life/hub-llm")).oneShotLlm({ system: input.system, user: input.user, images: input.images, model: "sonnet", timeoutMs: 150_000 })
+    } catch (e) {
+      this.err(`critic: no reviewer with eyes answered (${e instanceof Error ? e.message : String(e)})`, "the layout check and the pictures still stand; look at the pictures yourself")
+      return
+    }
+    const parsed = parseCritic(answer, boards.map((b) => b.header.id))
+    const per: Array<Record<string, unknown>> = []
+    for (const b of boards) {
+      const mine = parsed.findings.filter((f) => f.board === b.header.id || f.board === null)
+      const blockers = mine.filter((f) => f.severity === "blocker").length, majors = mine.filter((f) => f.severity === "major").length
+      if (this.canRecord() && !parsed.raw) w.setQa(recordCritic(w.boardById(b.header.id) ?? b, { blockers, majors, summary: mine.filter((f) => f.severity !== "minor").slice(0, 6).map((f) => `${f.what}`).join("; ") || parsed.summary }, this.now()))
+      per.push({ board: b.header.id, name: b.header.name, blockers, majors, minors: mine.length - blockers - majors })
+    }
+    this.reads.critic = { summary: parsed.summary, boards: per, findings: parsed.findings.slice(0, 40), ...(parsed.raw ? { note: "the answer was not the expected JSON, shown as text", raw: parsed.raw.slice(0, 3000) } : {}) }
+  }
+
+  /** `set {board, status:draft|review}`: review is refused without a recorded check, a picture in each theme and no blocker of the critic. */
+  private setStatus(c: Call): void {
+    const w = this.work
+    const ref = typeof c.board === "string" ? c.board : typeof c.id === "string" ? c.id : undefined
+    const board = ref ? (w.findBoard(ref) ?? w.boardOfNode(ref)) : undefined
+    if (!board) { this.err(`set status: ${ref ? `no board ${ref}` : "give board"}`, "get lists the boards"); return }
+    const status = String(c.status)
+    if (status === "approved") { this.err(`set status: approved is the owner's mark: the owner approves a screen in the editor`, "set status=review when it is ready for the owner"); return }
+    if (status !== "draft" && status !== "review") { this.err(`set status: ${status} is not draft or review`); return }
+    if (status === "review") {
+      const gate = reviewGate(board)
+      if (!gate.ok) { this.err(`set status=review refused for ${board.header.name} (${board.header.id}): ${gate.reasons.join("; ")}`, "check {board}, then shot {board} (both themes) and look at the pictures, then set status again; critic {board} asks an independent reviewer"); return }
+    }
+    if (board.header.status === status) { this.wl(`set status: ${board.header.name} is already ${status}`); return }
+    w.replace({ ...board, header: { ...board.header, status } })
+    this.reads.status = { board: board.header.id, status }
   }
 
   // ---- claims ----

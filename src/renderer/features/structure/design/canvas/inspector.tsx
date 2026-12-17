@@ -1,12 +1,13 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import { normalizeColor, type CanvasNode, type Effect, type FieldName, type Paint, type TypeStyle, type VariablesFile } from "../../../../../shared/design-canvas/model"
 import { defaultVariables, type ColorResolver } from "../../../../../shared/design-canvas/variables"
 import { ColorPicker } from "../../../../components/ui/color-picker"
-import { Eye, EyeOff, Link2, Plus, X } from "../../../../icons/gora"
+import { ChevronRight, Eye, EyeOff, Link2, Plus, X } from "../../../../icons/gora"
 import { useT } from "../../../../lib/i18n"
 import { cn } from "../../../../lib/utils"
+import { qaEmpty, type QaLine, type QaState } from "./board-qa"
 import { AlignBottomGlyph, AlignHCenterGlyph, AlignLeftGlyph, AlignRightGlyph, AlignTopGlyph, AlignVCenterGlyph, LayoutColumnGlyph, LayoutRowGlyph, RadiusGlyph, SizeFillGlyph, SizeFixedGlyph, SizeHugGlyph, TextCenterGlyph, TextLeftGlyph, TextRightGlyph } from "./canvas-glyphs"
 import { iconBtn, NumberField, Section, Select, Seg, TextField } from "./fields"
 import type { AlignHow } from "./tree-ops"
@@ -25,6 +26,8 @@ export interface InspectorGeom {
 }
 type Patch = Partial<Record<FieldName, unknown>>
 export interface InspectorProps {
+  /** Stands in place of the name line (the screen's own head when the screen itself is selected). */
+  head?: ReactNode
   /** The selected nodes as they are drawn (an instance's child is its component's node with the overrides). The first one is the one the fields show. */
   nodes: CanvasNode[]
   canEdit: boolean
@@ -167,10 +170,12 @@ export function Inspector(p: InspectorProps) {
 
   return (
     <div className="flex flex-col gap-2" data-testid="canvas-inspector">
-      <div className="flex min-w-0 items-baseline gap-1.5">
-        <p className="min-w-0 truncate text-body font-medium text-foreground" title={n.name}>{multi ? k("many", { count: p.nodes.length }) : n.name}</p>
-        <p className="flex-shrink-0 text-meta text-muted-foreground">{multi ? "" : t(`structure.designCanvas.type.${n.type}`)}</p>
-      </div>
+      {p.head ?? (
+        <div className="flex min-w-0 items-baseline gap-1.5">
+          <p className="min-w-0 truncate text-body font-medium text-foreground" title={n.name}>{multi ? k("many", { count: p.nodes.length }) : n.name}</p>
+          <p className="flex-shrink-0 text-meta text-muted-foreground">{multi ? "" : t(`structure.designCanvas.type.${n.type}`)}</p>
+        </div>
+      )}
       {p.notes.length ? <p className="text-meta leading-snug text-muted-foreground">{p.notes.join(" · ")}</p> : null}
 
       <Section title={k("sectionPosition")}>
@@ -324,28 +329,75 @@ export function Inspector(p: InspectorProps) {
   )
 }
 
-/** What the right panel shows when nothing is selected: the screen itself (name, size, status), as Figma shows the page's frame. */
-export function BoardPanel({ name, w, h, device, status, dirty, canEdit, onRename, onSize }: { name: string; w: number; h: number; device?: string; status?: string; dirty: boolean; canEdit: boolean; onRename: (v: string) => void; onSize: (w: number, h: number) => void }) {
+const QA_DOT: Record<QaState, string> = { ok: "bg-emerald-500", warn: "bg-amber-500", bad: "bg-red-500", stale: "bg-foreground/30", none: "bg-transparent ring-1 ring-inset ring-foreground/30" }
+
+/** What the right panel shows when nothing is selected: the screen itself (name, size, status and its checks), as Figma shows the page's frame. */
+export function BoardPanel({ name, w, h, device, status, dirty, canEdit, qa, brief, onRename, onSize, onOpenChecks }: { name: string; w: number; h: number; device?: string; status?: string; dirty: boolean; canEdit: boolean; qa?: readonly QaLine[]; /** Only the head and the checks: the screen itself is selected and the sections under it are its own. */ brief?: boolean; onRename: (v: string) => void; onSize: (w: number, h: number) => void; /** Opens the «Проверки» tab of the inspector. */ onOpenChecks?: () => void }) {
   const t = useT()
+  const k = (s: string, v?: Record<string, string | number>) => t(`structure.designCanvasEditor.${s}`, v)
+  const open = qa ? qa.filter((l) => l.state === "bad" || l.state === "warn" || l.state === "stale").length : 0
   return (
-    <div className="flex flex-col gap-2" data-testid="canvas-board-panel">
+    <div className="flex flex-col gap-2.5" data-testid="canvas-board-panel">
       <div className="flex min-w-0 items-baseline gap-1.5">
-        <p className="min-w-0 truncate text-body font-medium text-foreground" title={name}>{name}</p>
-        <p className="flex-shrink-0 text-meta text-muted-foreground">{t("structure.designCanvasEditor.boardKind")}</p>
+        <p className="min-w-0 truncate text-caption font-medium text-foreground" title={name}>{name}</p>
+        <p className="flex-shrink-0 text-meta text-muted-foreground">{k("boardKind")}</p>
       </div>
-      <Section title={t("structure.designCanvasEditor.boardName")}>
+      <Section title={k("boardName")}>
         <TextField value={name} disabled={!canEdit} onCommit={(v) => { if (v.trim()) onRename(v.trim()) }} testId="canvas-board-name" />
       </Section>
-      <Section title={t("structure.designCanvasEditor.sectionPosition")}>
-        <div className="grid grid-cols-2 gap-1.5">
-          <NumberField label={t("structure.designCanvas.panel.w")} value={w} disabled={!canEdit} onCommit={(v) => onSize(Math.max(1, v), h)} testId="canvas-board-w" />
-          <NumberField label={t("structure.designCanvas.panel.h")} value={h} disabled={!canEdit} onCommit={(v) => onSize(w, Math.max(1, v))} testId="canvas-board-h" />
+      {brief ? null : (
+        <Section title={k("boardSize")}>
+          <div className="grid grid-cols-2 gap-1.5">
+            <NumberField label={t("structure.designCanvas.panel.w")} value={w} disabled={!canEdit} onCommit={(v) => onSize(Math.max(1, v), h)} testId="canvas-board-w" />
+            <NumberField label={t("structure.designCanvas.panel.h")} value={h} disabled={!canEdit} onCommit={(v) => onSize(w, Math.max(1, v))} testId="canvas-board-h" />
+          </div>
+          {device ? <p className="text-meta text-muted-foreground">{device}</p> : null}
+        </Section>
+      )}
+      <Section title={k("boardStatus")}>
+        <div className="flex min-h-6 min-w-0 items-center gap-2 text-meta">
+          <span className={cn("h-1.5 w-1.5 flex-shrink-0 rounded-full", status === "approved" ? "bg-emerald-500" : status === "review" ? "bg-amber-500" : "bg-foreground/30")} aria-hidden />
+          <span className="min-w-0 truncate text-foreground" data-testid="canvas-board-status">{status ? t(`structure.designCanvas.status.${status}`) : k("statusNone")}</span>
+          {dirty ? <span className="ml-auto flex-shrink-0 text-muted-foreground" data-testid="canvas-board-dirty">{k("boardDirty")}</span> : null}
         </div>
-        {device ? <p className="text-meta text-muted-foreground">{device}</p> : null}
       </Section>
-      <Section title={t("structure.designCanvasEditor.boardStatus")}>
-        <p className="text-meta text-foreground" data-testid="canvas-board-status">{status ? t(`structure.designCanvas.status.${status}`) : "—"}{dirty ? ` · ${t("structure.designCanvasEditor.boardDirty")}` : ""}</p>
-        <p className="text-meta text-muted-foreground">{t("structure.designCanvas.panel.none")}</p>
+      {qa ? (
+        <Section title={k("qa.title")} action={onOpenChecks ? <button type="button" className="flex h-5 flex-shrink-0 items-center gap-0.5 rounded px-1 text-meta text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground" onClick={onOpenChecks} data-testid="canvas-board-qa-open">{k("qa.open")}<ChevronRight className="h-3 w-3" /></button> : undefined}>
+          <div className="flex min-h-6 min-w-0 items-center gap-2 text-meta" data-testid={qaEmpty(qa) ? "canvas-board-qa-none" : "canvas-board-qa"}>
+            <span className={cn("h-1.5 w-1.5 flex-shrink-0 rounded-full", qaEmpty(qa) ? "bg-foreground/30" : QA_DOT[qa.some((l) => l.state === "bad") ? "bad" : open ? "warn" : "ok"])} aria-hidden />
+            <span className={cn("min-w-0 truncate", qaEmpty(qa) ? "text-muted-foreground" : "text-foreground")}>{qaEmpty(qa) ? k("qa.empty") : open ? k("qa.attention", { count: open }) : k("qa.allOk")}</span>
+          </div>
+        </Section>
+      ) : null}
+    </div>
+  )
+}
+
+/** The «Проверки» tab of the inspector: what the record of checks of the screen says, line by line, and the way to ask for them. */
+export function BoardChecks({ name, status, lines, onAsk }: { name: string; status?: string; lines: readonly QaLine[]; onAsk?: () => void }) {
+  const t = useT()
+  const k = (s: string, v?: Record<string, string | number>) => t(`structure.designCanvasEditor.${s}`, v)
+  const none = qaEmpty(lines)
+  return (
+    <div className="flex flex-col gap-2.5" data-testid="canvas-board-checks">
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <p className="min-w-0 truncate text-caption font-medium text-foreground" title={name}>{name}</p>
+        <p className="flex-shrink-0 text-meta text-muted-foreground">{status ? t(`structure.designCanvas.status.${status}`) : k("statusNone")}</p>
+      </div>
+      <Section title={k("qa.title")}>
+        {none ? <p className="text-meta text-muted-foreground" data-testid="canvas-board-checks-none">{k("qa.empty")}</p> : (
+          <ul className="-mx-1 flex flex-col" data-testid="canvas-board-checks-list">
+            {lines.map((l) => (
+              <li key={l.id} className="flex h-8 items-center gap-2 rounded-md px-1 text-meta" data-qa={l.id} data-state={l.state}>
+                <span className={cn("h-1.5 w-1.5 flex-shrink-0 rounded-full", QA_DOT[l.state])} aria-hidden />
+                <span className="min-w-0 flex-1 truncate text-foreground">{k(`qa.${l.id}`)}</span>
+                <span className={cn("flex-shrink-0 tabular-nums", l.state === "bad" ? "text-red-600 dark:text-red-400" : l.state === "warn" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>{l.state === "bad" ? k("qa.errors", { count: l.count ?? 0 }) : l.state === "warn" ? k("qa.warns", { count: l.count ?? 0 }) : k(`qa.${l.state}`)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="text-meta text-muted-foreground">{k("qa.hint")}</p>
+        {onAsk ? <button type="button" className="mt-1 flex h-8 items-center justify-center rounded-lg bg-foreground/[0.08] px-3 text-caption font-medium text-foreground hover:bg-foreground/[0.12]" onClick={onAsk} data-testid="canvas-board-checks-ask">{k("qa.ask")}</button> : null}
       </Section>
     </div>
   )

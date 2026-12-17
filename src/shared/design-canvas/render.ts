@@ -8,7 +8,7 @@
  * Exact: boxes of nested auto-layout (direction, wrap, gap, padding, alignment, hug/fill/fixed), absolute children with constraints,
  * solid and linear gradients, per-corner radii, strokes (inside/centre/outside), shadows, layer blur, opacity, rotation, clip, masks by
  * shape, text runs. Approximate: radial gradients that are rotated, angular and diamond gradients, blend modes (CSS counterparts),
- * strokes that are dashed or gradient (an overlay), corner smoothing, fonts that are not embedded (PT Sans stands in, boxes kept).
+ * strokes that are dashed or gradient (an overlay), corner smoothing, fonts that are not embedded (Geist stands in, boxes kept).
  */
 import { CANVAS_ICONS } from "./canvas-icons"
 import { FIELD_ORDER, FIELD_SCHEMAS, type Board, type CanvasDocument, type CanvasNode, type Effect, type FieldName, type Paint, type TypeStyle } from "./model"
@@ -38,8 +38,12 @@ export interface RenderOptions {
   fonts?: readonly string[]
 }
 
-/** The one font stack of boards: PT Sans is embedded in the server page and in the editor, so both measure the same. */
-export const CANVAS_FONT = "'PT Sans'"
+/**
+ * The one font stack of boards: Geist (the font of the desktop Gora, 400-700, Latin and Cyrillic) with PT Sans behind it for the glyphs Geist
+ * lacks (the ruble, arrows). Both are embedded in the server page and in the editor, so both measure the same. A board that names PT Sans
+ * (older boards) or any family that is not embedded is drawn in this stack.
+ */
+export const CANVAS_FONT = "'Geist', 'PT Sans'"
 
 /** Deeper nesting than this is not drawn (a hostile or broken file must not overflow the stack of the editor or the server). */
 export const MAX_DEPTH = 200
@@ -122,7 +126,7 @@ const dirOf = (n: CanvasNode): Parent["dir"] => (n.layoutMode === "HORIZONTAL" ?
 type Sizing = "FIXED" | "HUG" | "FILL"
 /** True when the text is set in a font that is embedded (PT Sans, or no family at all): only then is its height trusted to follow the glyphs. */
 let loadedFonts: ReadonlySet<string> = new Set()
-const fontEmbedded = (n: CanvasNode): boolean => { const f = n.style?.fontFamily; return !f || f === "PT Sans" || loadedFonts.has(f) }
+const fontEmbedded = (n: CanvasNode): boolean => { const f = n.style?.fontFamily; return !f || f === "PT Sans" || f === "Geist" || loadedFonts.has(f) }
 /** Runs a drawing step with the page's downloaded families known (synchronous, so the module state cannot leak between boards). */
 function withFonts<T>(options: RenderOptions, fn: () => T): T {
   const prev = loadedFonts
@@ -237,6 +241,10 @@ function layoutStyle(n: CanvasNode, parent: Parent | null, s: Record<string, str
   if (n.maxHeight !== undefined) s["max-height"] = px(n.maxHeight)
   // the node as a container
   const d = dirOf(n)
+  // a text is not a container, but its padding is drawn (it used to be accepted and dropped: the text sat on the edge)
+  if (n.type === "TEXT" && (n.paddingTop || n.paddingRight || n.paddingBottom || n.paddingLeft)) {
+    s.padding = `${px(n.paddingTop ?? 0)} ${px(n.paddingRight ?? 0)} ${px(n.paddingBottom ?? 0)} ${px(n.paddingLeft ?? 0)}`
+  }
   if (d && n.type !== "TEXT") {
     s.padding = `${px(n.paddingTop ?? 0)} ${px(n.paddingRight ?? 0)} ${px(n.paddingBottom ?? 0)} ${px(n.paddingLeft ?? 0)}`
     if (d === "grid") {
@@ -381,15 +389,17 @@ function effectsOf(n: CanvasNode, env: Env, text: boolean, svg: boolean): { shad
 }
 
 // ---- text ----
-/** Only the embedded font is drawn, whatever family the file names: an installed font on one side would move boxes there (the family stays in the model for the code). */
-const fontStack = (family: string | undefined): string => (family && loadedFonts.has(family) ? `'${family.replace(/[^\p{L}\p{N} ._-]/gu, "")}', ${CANVAS_FONT}` : CANVAS_FONT)
+/** Only the embedded fonts are drawn, whatever family the file names: an installed font on one side would move boxes there (the family stays in the model for the code). */
+const fontStack = (family: string | undefined): string => (family && family !== "Geist" && loadedFonts.has(family) ? `'${family.replace(/[^\p{L}\p{N} ._-]/gu, "")}', ${CANVAS_FONT}` : CANVAS_FONT)
 const TEXT_ALIGN: Record<string, string> = { LEFT: "left", CENTER: "center", RIGHT: "right", JUSTIFIED: "justify" }
 const CASE: Record<string, string> = { UPPER: "uppercase", LOWER: "lowercase", TITLE: "capitalize" }
 
+/** The leading a text gets when nobody set one: small text needs air, big text needs less (1.35 up to 13 px, 1.45 to 17, 1.3 to 19, 1.2 above). */
+export const defaultLeading = (size: number): number => (size <= 13 ? 1.35 : size <= 17 ? 1.45 : size <= 19 ? 1.3 : 1.2)
 function lineHeightOf(st: TypeStyle): number {
   const size = st.fontSize ?? 14
   if (st.lineHeightUnit === "FONT_SIZE_%" && st.lineHeightPercentFontSize !== undefined) return (size * st.lineHeightPercentFontSize) / 100
-  return st.lineHeightPx ?? size * 1.2
+  return st.lineHeightPx ?? Math.round(size * defaultLeading(size) * 2) / 2
 }
 function textColorOf(paints: Paint[] | undefined, env: Env): { color: string; gradient: string | null } {
   if (paints === undefined) return { color: cssColor(env.colors.hex("$fg") ?? "#000000"), gradient: null }
@@ -556,6 +566,9 @@ function paintChildren(kids: RT[], pctx: Parent, env: Env): Array<RNode | string
   return out
 }
 
+/** The stroke of an icon in the 24 grid: its own weight when it has one, else by size so a small glyph is not heavy (<=18 px 1.5, <=28 1.75, above 2). */
+export const iconStroke = (n: CanvasNode): number => (n.strokeWeight !== undefined && n.strokeWeight > 0 ? n.strokeWeight : (n.w ?? 24) <= 18 ? 1.5 : (n.w ?? 24) <= 28 ? 1.75 : 2)
+
 const fullArc = (n: CanvasNode): boolean => !n.arcData || (Math.abs(n.arcData.endingAngle - n.arcData.startingAngle) >= Math.PI * 2 - 1e-3 && n.arcData.innerRadius === 0)
 
 function paintNode(rt: RT, parent: Parent | null, env: Env, isRoot = false): RNode | null {
@@ -635,7 +648,7 @@ function paintNode(rt: RT, parent: Parent | null, env: Env, isRoot = false): RNo
     if (icon) {
       const glyph = CANVAS_ICONS[icon]
       const color = visiblePaints(n.strokes).map((p) => solidCss(p, env.colors.hex)).find((c) => c) ?? "#16181d"
-      if (glyph) children.push({ tag: "svg", attrs: { xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 24 24", width: num(w), height: num(h), fill: "none", stroke: color, "stroke-width": "1.75", "stroke-linecap": "round", "stroke-linejoin": "round", "data-icon": icon }, style: { display: "block", position: "absolute", left: "0", top: "0" }, html: glyph })
+      if (glyph) children.push({ tag: "svg", attrs: { xmlns: "http://www.w3.org/2000/svg", viewBox: "0 0 24 24", width: num(w), height: num(h), fill: "none", stroke: color, "stroke-width": num(iconStroke(n)), "stroke-linecap": "round", "stroke-linejoin": "round", "data-icon": icon }, style: { display: "block", position: "absolute", left: "0", top: "0", color }, html: glyph })
     } else if (vector) {
       const svg = svgOf(n, env, `v${n.id.replace(/[^A-Za-z0-9]/g, "")}`)
       if (svg) children.push(svg)

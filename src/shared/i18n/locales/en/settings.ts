@@ -62,13 +62,13 @@ export const settings: Messages<typeof source> = {
         } },
       },
       tools: {
-        extensions: { label: "Extensions", description: "Skills, agents, tools and plugins", keywords: "extensions skills commands agents mcp plugins tools", anchors: {
+        extensions: { label: "Extensions", description: "Skills, agents, plugins and MCP servers", keywords: "extensions skills commands agents mcp plugins tools", anchors: {
           skills: { label: "Skills and commands", keywords: "skills commands slash user project plugin" },
           agents: { label: "Agents", keywords: "custom agents prompt model tools" },
-          mcp: { label: "Tools (MCP servers)", keywords: "mcp servers tools stdio http codex claude" },
+          mcp: { label: "MCP servers (under Plugins)", keywords: "mcp servers tools stdio http codex claude" },
           agentTools: { label: "Agent tools", keywords: "agent tools toolsets generation image video photo ffmpeg blender browser decisions studio processing turn on off main chat projects default model" },
           agentSpend: { label: "Agent spending", keywords: "spend budget limit approve cost money monthly cap spent permission" },
-          plugins: { label: "Plugins", keywords: "plugins marketplace enabled components" },
+          plugins: { label: "Plugins", keywords: "plugins marketplace catalog installed mcp servers" },
         } },
         integrations: { label: "Integrations", description: "Connections to outside services: Figma", keywords: "integrations figma token api", anchors: {
           figma: { label: "Figma", keywords: "figma token fonts import фигма токен" },

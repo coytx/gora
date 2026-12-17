@@ -35,9 +35,11 @@ const primary = "flex h-7 items-center justify-center gap-1.5 rounded-md bg-prim
  * pages and frames (with the device each would get); the import runs as a job on the server with a progress bar; the result says what came,
  * what was kept of Gora's own layer, and opens the fidelity report. The plugin's one-time receiver lives in a fold on home.
  */
-export function FigmaImportPopover({ projectId }: { projectId: string }) {
+export function FigmaImportPopover({ projectId, anchored }: { projectId: string; /** No button of its own: opened from outside (a menu row), the panel hangs from where this is rendered. */ anchored?: { open: boolean; onOpenChange: (open: boolean) => void } }) {
   const t = useT()
-  const [open, setOpen] = useState(false)
+  const [ownOpen, setOwnOpen] = useState(false)
+  const open = anchored ? anchored.open : ownOpen
+  const setOpen = anchored ? anchored.onOpenChange : setOwnOpen
   const [view, setView] = useState<View>({ name: "home" })
   const [reportOpen, setReportOpen] = useState(false)
   const inbox = trpc.designFigma.inboxList.useQuery({ projectId }, { enabled: open && view.name === "home", refetchInterval: open && view.name === "home" ? 4000 : false })
@@ -46,6 +48,7 @@ export function FigmaImportPopover({ projectId }: { projectId: string }) {
   return (
     <>
       <Popover open={open} onOpenChange={setOpen}>
+        {anchored ? <PopoverTrigger asChild><span className="pointer-events-none absolute right-0 top-full h-0 w-0" aria-hidden="true" /></PopoverTrigger> : (
         <Tip label={t("structure.figmaImport.label")}>
           <PopoverTrigger asChild>
             <button type="button" className="relative flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground data-[state=open]:bg-foreground/[0.06] data-[state=open]:text-foreground" aria-label={t("structure.figmaImport.label")} data-testid="figma-import">
@@ -54,6 +57,7 @@ export function FigmaImportPopover({ projectId }: { projectId: string }) {
             </button>
           </PopoverTrigger>
         </Tip>
+        )}
         <PopoverContent align="end" side="bottom" className="flex max-h-[min(640px,calc(100vh-80px))] w-[360px] max-w-[calc(100vw-24px)] flex-col gap-3 overflow-y-auto p-3" data-testid="figma-import-panel">
           {view.name === "home" ? (
             <Home projectId={projectId} entries={inbox.data ?? []} loading={inbox.isLoading} onOpen={(source) => setView({ name: "pick", source })} onReceived={() => { setReceived((n) => n + 1); void inbox.refetch() }} />

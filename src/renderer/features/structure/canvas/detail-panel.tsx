@@ -5,12 +5,12 @@ import { cn } from "../../../lib/utils"
 import { PinList, type Pin } from "./pins"
 
 /**
- * The frame of the panel beside the canvas (under it in a narrow tab): a quiet surface, 360 px wide at the side, at most
- * half the height below. What stands in it is the layer's: the server's `StructureDetail`, or a `DetailPanel` below.
+ * The frame of the panel beside the content (under it in a narrow tab): the inspector of the tab's shell, 320 px wide at the
+ * side behind a hairline, at most half the height below. What stands in it is the layer's: the server's `StructureDetail`, or a `DetailPanel` below.
  */
 export function DetailPanelFrame({ stacked, children, testId = "structure-detail-wrap" }: { stacked: boolean; children: ReactNode; testId?: string }) {
   return (
-    <div className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl bg-foreground/[0.03]", stacked ? "max-h-[50%] min-h-[160px]" : "w-[360px] flex-shrink-0")} data-testid={testId}>
+    <div className={cn("flex min-h-0 min-w-0 flex-col overflow-hidden border-border", stacked ? "max-h-[50%] min-h-[160px] border-t" : "w-[320px] flex-shrink-0 border-l")} data-testid={testId}>
       {children}
     </div>
   )

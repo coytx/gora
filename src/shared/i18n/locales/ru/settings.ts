@@ -60,13 +60,13 @@ export const settings = {
         } },
       },
       tools: {
-        extensions: { label: "Расширения", description: "Навыки, агенты, инструменты и плагины", keywords: "extensions расширения skills commands agents mcp plugins навыки команды агенты инструменты плагины", anchors: {
+        extensions: { label: "Расширения", description: "Навыки, агенты, плагины и MCP-серверы", keywords: "extensions расширения skills commands agents mcp plugins навыки команды агенты инструменты плагины", anchors: {
           skills: { label: "Навыки и команды", keywords: "skills commands slash user project plugin навыки команды" },
           agents: { label: "Агенты", keywords: "custom agents prompt model tools агенты" },
-          mcp: { label: "Инструменты (MCP-серверы)", keywords: "mcp servers tools stdio http codex claude серверы инструменты" },
+          mcp: { label: "MCP-серверы (в «Плагинах»)", keywords: "mcp servers tools stdio http codex claude серверы инструменты" },
           agentTools: { label: "Инструменты агентов", keywords: "agent tools toolsets generation image video photo ffmpeg blender browser decisions студия генерация фото видео обработка браузер инструменты агентов включить выключить главный чат проекты модель по умолчанию" },
           agentSpend: { label: "Расходы агентов", keywords: "spend budget limit approve cost money расходы лимит бюджет разрешение дороже в месяц потрачено деньги" },
-          plugins: { label: "Плагины", keywords: "plugins marketplace enabled components плагины" },
+          plugins: { label: "Плагины", keywords: "plugins marketplace catalog installed mcp servers plugin плагины каталог установленные серверы" },
         } },
         integrations: { label: "Интеграции", description: "Подключения к внешним сервисам: Figma", keywords: "integrations figma token api интеграции фигма токен", anchors: {
           figma: { label: "Figma", keywords: "figma token fonts import фигма токен" },

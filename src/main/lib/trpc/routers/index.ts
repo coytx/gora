@@ -3,6 +3,7 @@ import { projectsRouter } from "./projects"
 import { chatsRouter } from "./chats"
 import { claudeRouter } from "./claude"
 import { claudeCodeRouter } from "./claude-code"
+import { githubAuthRouter } from "./github-auth"
 import { claudeSettingsRouter } from "./claude-settings"
 import { codexRouter } from "./codex"
 import { mcpPolicyRouter } from "./mcp-policy"
@@ -113,6 +114,7 @@ export function createAppRouter() {
     claude: claudeRouter,
     providerConnect: providerConnectRouter,
     claudeCode: claudeCodeRouter,
+    githubAuth: githubAuthRouter,
     claudeSettings: claudeSettingsRouter,
     codex: codexRouter,
     mcpPolicy: mcpPolicyRouter,

@@ -71,7 +71,7 @@ describe("Settings → Телеграм-бот", () => {
     expect(html).not.toMatch(/value="\d+:/)
     expect(html).toContain('data-settings-section="bot"')
     expect(html).toContain('data-settings-section="journal"')
-    expect(html).toContain('data-gora-icon="BotChat"')
+    expect(html).toContain('data-gora-icon="Telegram"')
   })
 
   it("a stopped bot with a token offers Start; without a token it says so and Start is disabled", () => {

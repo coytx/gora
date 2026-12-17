@@ -12,7 +12,8 @@ import { claudeHomePath } from "../claude-home"
 import { getBundledClaudeBinaryPath } from "../claude/env"
 import { getMcpRegistry, getPluginState } from "../gora-plugins/singletons"
 import { getVariableStore } from "../gora-plugins/variables"
-import { migrateEnabledPlugins, setNativePluginEnabled } from "../trpc/routers/claude-settings"
+import { invalidateEnabledPluginsCache, migrateEnabledPlugins, setNativePluginEnabled } from "../trpc/routers/claude-settings"
+import { getServerHealth } from "../gora-plugins/health"
 import { createPluginCatalogService, type PluginCatalogService } from "./service"
 import type { CatalogPorts } from "./installer"
 
@@ -46,6 +47,6 @@ export function defaultPorts(): CatalogPorts {
 let shared: PluginCatalogService | null = null
 export function getPluginCatalogService(): PluginCatalogService {
   // The refreshed catalog lives in Gora's own data folder, not in the agents' HOME.
-  shared ??= createPluginCatalogService({ ports: defaultPorts(), cachePath: join(getRuntime().host.paths.data, "plugin-catalog.json") })
+  shared ??= createPluginCatalogService({ ports: defaultPorts(), cachePath: join(getRuntime().host.paths.data, "plugin-catalog.json"), onChanged: () => { invalidateEnabledPluginsCache(); getServerHealth().forget() } })
   return shared
 }

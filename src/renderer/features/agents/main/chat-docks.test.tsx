@@ -25,7 +25,7 @@ vi.mock("../../dock/tabs", async () => {
 import { TooltipProvider } from "../../../components/ui/tooltip"
 import { customHotkeysAtom } from "../../../lib/atoms"
 import { dockHintAtom } from "../../dock/dock-atoms"
-import { applicableTabs, defaultLayoutV2, group, reconcileTabs, split } from "../../dock/dock-layout-v2"
+import { TAB_ORDER, applicableTabs, defaultLayoutV2, group, reconcileTabs, split, treeTabs } from "../../dock/dock-layout-v2"
 import { dockV2UpdateAtom, resetDockV2ForTests } from "../../dock/dock-v2-atoms"
 import { chatMinFor, defaultDockState, fitLayout, resolveDock, type DockView } from "../../dock/dock-model"
 import type { DockTabContext } from "../../dock/tabs"
@@ -287,7 +287,7 @@ describe("ChatDocks", () => {
     await act(async () =>
       void store.set(dockV2UpdateAtom, {
         projectKey: "p1",
-        update: (prev) => reconcileTabs({ ...defaultLayoutV2(), tree, rev: prev.rev + 1 }, applicableTabs({ hasWorktree: true })),
+        update: (prev) => reconcileTabs({ ...defaultLayoutV2(), tree, closed: TAB_ORDER.filter((t) => !treeTabs(tree).includes(t)), rev: prev.rev + 1 }, applicableTabs({ hasWorktree: true })),
       }),
     )
     await act(async () => {

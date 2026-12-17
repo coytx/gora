@@ -13,7 +13,7 @@ function openSettings(route: SettingsRoute): void {
 export const openConnectionSettings = (): void => openSettings({ group: "server", section: "connection", anchor: "connection" })
 /** Settings → Сервер → Серверы. */
 export const openServersSettings = (): void => openSettings({ group: "server", section: "connection", anchor: "servers" })
-/** Settings → Расширения → MCP. */
+/** Settings → Расширения → Плагины (the MCP servers are part of that page). */
 export const openMcpSettings = (): void => openSettings({ group: "tools", section: "extensions", anchor: "mcp" })
 
 /** Settings → Сервер → Прокси / VDS. */

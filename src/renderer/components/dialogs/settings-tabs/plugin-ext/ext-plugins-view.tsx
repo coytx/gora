@@ -282,19 +282,29 @@ export function AddByLink({ busy, onSource }: { busy: boolean; onSource: (source
   )
 }
 
-export function ExtPluginsView({ runtimeReady }: { runtimeReady: boolean }) {
+export function ExtPluginsView({ runtimeReady, mode = "all", onInstalled }: {
+  runtimeReady: boolean
+  /** `add`: only the ways to add one (the recommended and the link field); the installed ones are rows of «Установленные». */
+  mode?: "all" | "add"
+  onInstalled?: (id: string) => void
+}) {
   const t = useT()
   const reason = useReasonToast()
   const utils = trpc.useUtils()
   const recommended = trpc.plugins.extRecommended.useQuery(undefined, { enabled: runtimeReady, staleTime: 30_000 })
-  const list = trpc.plugins.extList.useQuery(undefined, { enabled: runtimeReady, staleTime: 10_000, refetchOnWindowFocus: true })
+  const list = trpc.plugins.extList.useQuery(undefined, { enabled: runtimeReady && mode === "all", staleTime: 10_000, refetchOnWindowFocus: true })
   const [staged, setStaged] = useState<InspectResult | null>(null)
   const [instantId, setInstantId] = useState<string | null>(null)
-  const refresh = () => { void utils.plugins.extList.invalidate(); void utils.plugins.extRecommended.invalidate(); void utils.plugins.list.invalidate() }
+  const refresh = () => { void utils.plugins.extList.invalidate(); void utils.plugins.extRecommended.invalidate(); void utils.plugins.list.invalidate(); void utils.plugins.overview.invalidate() }
   const inspect = trpc.plugins.extInspect.useMutation({ onError: (error) => reason(t("settingsAgents.plugins.ext.toast.failed"), error) })
   const install = trpc.plugins.extInstall.useMutation({ onError: (error) => reason(t("settingsAgents.plugins.ext.toast.failed"), error) })
   const doInstall = async (token: string, update: boolean) => {
-    try { await install.mutateAsync({ stageToken: token }); toast.success(t(update ? "settingsAgents.plugins.ext.toast.updated" : "settingsAgents.plugins.ext.toast.installed")); setStaged(null); refresh() } catch { /* toasted */ }
+    try {
+      const result = await install.mutateAsync({ stageToken: token })
+      toast.success(t(update ? "settingsAgents.plugins.ext.toast.updated" : "settingsAgents.plugins.ext.toast.installed")); setStaged(null); refresh()
+      const id = (result as { id?: unknown } | undefined)?.id
+      if (typeof id === "string") onInstalled?.(id)
+    } catch { /* toasted */ }
   }
   const oneClick = async (id: string) => {
     setInstantId(id)
@@ -306,12 +316,12 @@ export function ExtPluginsView({ runtimeReady }: { runtimeReady: boolean }) {
   const items = (recommended.data ?? []).filter((item) => !item.installed)
   return (
     <div className="ext-view" data-ext-view>
-      <section className="ext-section" aria-label={t("settingsAgents.plugins.ext.listTitle")}>
+      {mode === "all" && <section className="ext-section" aria-label={t("settingsAgents.plugins.ext.listTitle")}>
         <h3 className="ext-section-title">{t("settingsAgents.plugins.ext.listTitle")}</h3>
         {list.isLoading ? <SettingsStatus tone="busy">{t("settingsAgents.plugins.ext.loading")}</SettingsStatus>
           : plugins.length === 0 ? <p className="settings-group-note" data-ext-empty>{t("settingsAgents.plugins.ext.empty")}</p>
           : <div className="ext-grid">{plugins.map((plugin) => <ExtPluginCard key={plugin.id} plugin={plugin} onChanged={refresh} />)}</div>}
-      </section>
+      </section>}
       {items.length > 0 && (
         <section className="ext-section" aria-label={t("settingsAgents.plugins.ext.recommended")}>
           <h3 className="ext-section-title">{t("settingsAgents.plugins.ext.recommended")}</h3>
@@ -321,7 +331,7 @@ export function ExtPluginsView({ runtimeReady }: { runtimeReady: boolean }) {
         </section>
       )}
       <section className="ext-section" aria-label={t("settingsAgents.plugins.ext.addTitle")}>
-        <h3 className="ext-section-title">{t("settingsAgents.plugins.ext.addTitle")}</h3>
+        {mode === "all" && <h3 className="ext-section-title">{t("settingsAgents.plugins.ext.addTitle")}</h3>}
         <AddByLink busy={inspect.isPending && !instantId} onSource={(source) => void preview(source)} />
       </section>
       <InspectDialog result={staged} busy={install.isPending} onInstall={() => staged && void doInstall(staged.stageToken, !!staged.existing)} onClose={() => setStaged(null)} />

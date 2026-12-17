@@ -19,13 +19,16 @@ vi.mock("../../dock/tabs", async () => {
 
 import { TooltipProvider } from "../../../components/ui/tooltip"
 import { dockDispatchAtom } from "../../dock/dock-atoms"
-import { applicableTabs, defaultLayoutV2, group, reconcileTabs, sameArrangement, split, withChatSide } from "../../dock/dock-layout-v2"
+import { type LayoutNode, TAB_ORDER, applicableTabs, defaultLayoutV2, group, reconcileTabs, sameArrangement, split, treeTabs, withChatSide } from "../../dock/dock-layout-v2"
 import { dockV2LayoutAtomFamily, dockV2UpdateAtom, resetDockV2ForTests } from "../../dock/dock-v2-atoms"
 import { dockV2CollapseAtom } from "../../dock/dock-v2-runtime"
 import type { DockTabContext } from "../../dock/tabs"
 import { ChatDocks, useChatDock, type ChatDock } from "./chat-docks"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+/** A layout with exactly these groups open and every other tab closed (the default opens «Сессия» alone) */
+const layoutOf = (tree: LayoutNode, rev: number) => ({ ...defaultLayoutV2(), tree, closed: TAB_ORDER.filter((t) => !treeTabs(tree).includes(t)), rev })
 
 class NoopResizeObserver {
   observe() {}
@@ -171,7 +174,7 @@ describe("ChatDocks with the dock engine", () => {
       await act(async () =>
         void m.store.set(dockV2UpdateAtom, {
           projectKey: "p1",
-          update: (prev) => reconcileTabs({ ...defaultLayoutV2(), tree, rev: prev.rev + 1 }, applicableTabs({ hasWorktree: true })),
+          update: (prev) => reconcileTabs(layoutOf(tree, prev.rev + 1), applicableTabs({ hasWorktree: true })),
         }),
       )
       await act(async () => void m.out.dock!.dock.openPanel("files"))

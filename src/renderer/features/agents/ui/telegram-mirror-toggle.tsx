@@ -3,7 +3,7 @@
 import { memo } from "react"
 import { toast } from "sonner"
 import { IconAction } from "../../../components/ui/icon-action"
-import { Send } from "../../../icons/gora"
+import { Telegram } from "../../../icons/gora"
 import { useT } from "../../../lib/i18n"
 import { trpc } from "../../../lib/trpc"
 
@@ -24,7 +24,7 @@ export const TelegramMirrorToggle = memo(function TelegramMirrorToggle({ chatId,
   return (
     <div data-no-drag="" className="flex shrink-0 items-center" data-telegram-mirror="">
       <IconAction label={on ? t("chat.header.tgMirrorOn") : t("chat.header.tgMirror")} pressed={on} disabled={set.isPending} onClick={() => set.mutate({ chatId, enabled: !on })} size={size}>
-        <Send className={on ? "text-primary" : undefined} />
+        <Telegram className={on ? "text-primary" : undefined} />
       </IconAction>
     </div>
   )

@@ -6,7 +6,7 @@ vi.mock("../../contexts/WindowContext", () => ({ getWindowId: () => "main" }))
 
 import { readProfileItem, writeProfileItem } from "../../lib/profile-storage"
 import { dockDispatchAtom } from "./dock-atoms"
-import { DOCK_V2_STORAGE_KEY, defaultLayoutV2, withChatSide, type ProjectLayoutV2 } from "./dock-layout-v2"
+import { DOCK_V2_STORAGE_KEY, LAYOUT_GEN, defaultLayoutV2, withChatSide, type ProjectLayoutV2 } from "./dock-layout-v2"
 import {
   DOCK_V2_WRITE_DELAY_MS,
   DOCK_V2_WRITE_MAX_WAIT_MS,
@@ -154,8 +154,8 @@ it("an old-generation store is replaced by the default, saved once, and the hint
   expect(JSON.parse(readProfileItem(HINT_KEY)!)).toBe("pending")
   // The replacement is written (debounced), not the old text any more
   vi.advanceTimersByTime(DOCK_V2_WRITE_DELAY_MS)
-  expect(stored()!.projects.p).toMatchObject({ gen: 3, chatSide: "right", rev: 5 })
-  expect(stored()!.projects.q).toMatchObject({ gen: 3 })
+  expect(stored()!.projects.p).toMatchObject({ gen: LAYOUT_GEN, chatSide: "right", rev: 5 })
+  expect(stored()!.projects.q).toMatchObject({ gen: LAYOUT_GEN })
 })
 
 it("the hint is raised once: a second read of the replaced store, or a hint already shown, leaves it alone", () => {
@@ -165,7 +165,7 @@ it("the hint is raised once: a second read of the replaced store, or a hint alre
   vi.advanceTimersByTime(DOCK_V2_WRITE_DELAY_MS)
   // The owner dismisses it
   writeProfileItem(HINT_KEY, JSON.stringify("shown"))
-  // Another start: the store is generation 3 now, nothing to migrate and nothing to say
+  // Another start: the store is the current generation now, nothing to migrate and nothing to say
   resetDockV2ForTests()
   readDockStoreV2()
   expect(JSON.parse(readProfileItem(HINT_KEY)!)).toBe("shown")

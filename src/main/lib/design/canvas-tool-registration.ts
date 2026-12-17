@@ -10,21 +10,36 @@ import type { DesignRole } from "./tool-definitions"
 import { designPluginAcpTools, designPluginMcpTools } from "./provider/design-plugin-tool"
 
 const MAX_IMAGE = 1_500_000
+const MAX_IMAGES = 4
+const MAX_IMAGES_TOTAL = 4_000_000
 
-/** The JSON answer as text; for MCP the picture of a `shot` rides along as an image block, so a model with eyes sees it at once. */
-async function mcpContent(result: Record<string, unknown>) {
-  const blocks: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [{ type: "text", text: JSON.stringify(result, null, 2) }]
+type Block = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+
+/**
+ * The JSON answer as text, and the pictures of a `shot` as image blocks, so a model with eyes sees them at once. Claude (MCP) and ACP agents
+ * (Codex, Kimi) take image blocks in a tool result; an OpenAI-compatible API agent would get the base64 as text, so it gets the path and a
+ * note instead (`images: false`). The path is in the answer in every case: the fallback for a model that cannot see.
+ */
+export async function canvasContent(result: Record<string, unknown>, images: boolean) {
   const shots = (result.shots ?? []) as Array<{ path?: string }>
-  for (const s of shots.slice(0, 2)) {
-    if (!s.path) continue
-    try {
-      const bytes = await readFile(s.path)
-      if (bytes.length <= MAX_IMAGE) blocks.push({ type: "image", data: bytes.toString("base64"), mimeType: "image/png" })
-    } catch { /* the path is still in the answer */ }
+  const blocks: Block[] = []
+  let total = 0
+  let sent = 0
+  if (images) {
+    for (const s of shots) {
+      if (!s.path || sent >= MAX_IMAGES) continue
+      try {
+        const bytes = await readFile(s.path)
+        if (bytes.length > MAX_IMAGE || total + bytes.length > MAX_IMAGES_TOTAL) continue
+        blocks.push({ type: "image", data: bytes.toString("base64"), mimeType: "image/png" })
+        total += bytes.length
+        sent++
+      } catch { /* the path is still in the answer */ }
+    }
   }
-  return { content: blocks, ...(result.ok === false ? { isError: true } : {}) }
+  const answer: Record<string, unknown> = shots.length ? { ...result, pictures: images ? (sent ? `${sent} picture(s) attached below, in the order of shots: look at them` : "the pictures are too large to attach: open the paths") : "this model cannot receive pictures through tools: open the paths, or call critic for a reviewer with eyes" } : result
+  return { content: [{ type: "text" as const, text: JSON.stringify(answer, null, 2) }, ...blocks] as Block[], ...(result.ok === false ? { isError: true } : {}) }
 }
-const textContent = (result: Record<string, unknown>) => ({ content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }], ...(result.ok === false ? { isError: true } : {}) })
 
 function active(context: ProjectToolContextLike, role: DesignRole | null, deps?: CanvasToolDeps): role is DesignRole {
   return role !== null && designToolEnabledForChat(context.chatId, deps)
@@ -36,7 +51,7 @@ export function canvasMcpTools(tool: (...args: any[]) => unknown, context: Proje
   if (!active(context, role, deps)) return []
   const lite = deps?.short === true
   // The design plugin's tool rides with the canvas: it exists only where a plugin is attached to the project.
-  return [tool(CANVAS_TOOL_NAME, canvasDescriptionFor(lite), canvasShapeFor(lite), async (args: unknown) => mcpContent(await runCanvasTool(args, context, role, deps))), ...designPluginMcpTools(tool, context, role, deps)]
+  return [tool(CANVAS_TOOL_NAME, canvasDescriptionFor(lite), canvasShapeFor(lite), async (args: unknown) => canvasContent(await runCanvasTool(args, context, role, deps), true)), ...designPluginMcpTools(tool, context, role, deps)]
 }
 
 /** AI SDK tools for ACP engines, Codex and API agents; empty when there is no role or the toggle is off. */
@@ -47,7 +62,7 @@ export function canvasAcpTools(context: ProjectToolContextLike, role: DesignRole
     [CANVAS_TOOL_NAME]: aiTool({
       description: canvasDescriptionFor(lite),
       inputSchema: z.object(canvasShapeFor(lite)),
-      execute: async (args: unknown) => textContent(await runCanvasTool(args, context, role, deps)),
+      execute: async (args: unknown) => canvasContent(await runCanvasTool(args, context, role, deps), !lite),
     }),
     ...designPluginAcpTools(context, role, deps),
   }

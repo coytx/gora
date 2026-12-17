@@ -62,8 +62,8 @@ export function BrandView({ projectId, chatId }: DesignModeViewProps) {
   // 1. Nothing yet: what will happen, and one button
   if (!brand) {
     return (
-      <div className="flex min-w-0 flex-col gap-6 pb-3" data-testid="brand-empty-wrap">
-        <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 p-6 text-center" data-testid="brand-empty">
+      <div className="flex min-h-full min-w-0 flex-col gap-6" data-testid="brand-empty-wrap">
+        <div className="flex min-h-[240px] flex-1 flex-col items-center justify-center gap-3 p-6 text-center" data-testid="brand-empty">
           <p className="text-heading font-medium text-foreground">{t("structure.designBrand.empty.title")}</p>
           <p className="max-w-md text-body text-muted-foreground">{t("structure.designBrand.empty.hint")}</p>
           <button type="button" disabled={!chatId} onClick={() => ask(askPrompt(t))} className="flex h-8 items-center gap-1.5 rounded-md bg-foreground/[0.08] px-3 text-body text-foreground hover:bg-foreground/[0.12] disabled:opacity-50" data-testid="brand-ask">

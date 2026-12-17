@@ -76,7 +76,7 @@ RUN curl --fail --silent --show-error --location \
 FROM ${NODE_RUNTIME_IMAGE} AS runtime
 
 # Tools the agents and the diary pipeline shell out to. `gh` is not in Debian's
-# repositories; add GitHub's apt source here if PR tooling is needed.
+# repositories; it is installed below from the official release (pinned, checksummed).
 # libsm6/libice6: shared libraries the headless Blender (installed on the profile
 # volume under tools/blender, driven by the `blender` MCP) links against.
 RUN apt-get update \
@@ -102,6 +102,20 @@ RUN curl --fail --silent --show-error --location \
  && echo "${YT_DLP_SHA256}  /usr/local/bin/yt-dlp" | sha256sum --check --strict \
  && chmod 0755 /usr/local/bin/yt-dlp \
  && yt-dlp --version
+
+# GitHub CLI: «Войти через GitHub» (Settings → Providers) runs `gh auth login --web`, then `gh auth setup-git` makes
+# plain git use that login; the login lives in $HOME/.config/gh on the profile volume. Official release, pinned
+# against the SHA-256 of gh_<version>_checksums.txt.
+ARG GH_VERSION=2.107.0
+ARG GH_SHA256=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
+RUN curl --fail --silent --show-error --location \
+      "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
+      --output /tmp/gh.tar.gz \
+ && echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum --check --strict \
+ && tar --extract --gzip --file /tmp/gh.tar.gz --directory /tmp --strip-components=2 "gh_${GH_VERSION}_linux_amd64/bin/gh" \
+ && install -m 0755 /tmp/gh /usr/local/bin/gh \
+ && rm -f /tmp/gh /tmp/gh.tar.gz \
+ && gh --version
 
 # Docker client (root-owned). Inert unless DOCKER_HOST is set for the process; see
 # deploy/server/agent-docker/README.md.
@@ -145,7 +159,7 @@ EXPOSE 4820
 
 USER 999:995
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=5s --start-period=300s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:4820/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 
 # $HOME is created on first start (fresh volume), then the server takes over

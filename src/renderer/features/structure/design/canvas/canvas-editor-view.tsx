@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
 import { ancestorLin, boundsOf, clampZoom, dragGesture, fitView, HANDLES, handlePoints, measureBoxes, parentSpaceDelta, worldToScreen, zoomAt, type Box, type Guide, type Handle, type View } from "../../../../../shared/design-canvas/geometry"
 import { setFields, setText } from "../../../../../shared/design-canvas/edit"
 import type { Board, CanvasDocument, CanvasNode } from "../../../../../shared/design-canvas/model"
@@ -8,13 +8,14 @@ import { flattenResolved, renderBoard, resolveBoard, type RNode } from "../../..
 import type { CanvasTheme } from "../../../../../shared/design-canvas/tokens"
 import { isIdentity, linOf, type Lin } from "../../../../../shared/design-canvas/transform"
 import { colorResolver } from "../../../../../shared/design-canvas/variables"
-import { ArrowLeft, Check, Laptop, LayerLinks, Loader2, Monitor, Moon, Plus, Redo2, Save, Scan, Smartphone, Sun, Undo2, ZoomIn, ZoomOut } from "../../../../icons/gora"
+import { Check, ChevronDown, ChevronRight, ChevronsUpDown, Laptop, Loader2, Monitor, MoreHorizontal, PanelLeft, PanelRight, Plus, Redo2, Smartphone, Undo2, X } from "../../../../icons/gora"
 import { useT } from "../../../../lib/i18n"
 import { cn } from "../../../../lib/utils"
+import { headerBtn, headerIcon, MenuLine, MenuRow, TextMenu } from "../../text-menu"
 import { buildAskMessage } from "./ask-message"
+import { boardQaLines } from "./board-qa"
 import { BottomBar, type Tool } from "./bottom-bar"
-import { iconBtn, Select } from "./fields"
-import { BoardPanel, Inspector } from "./inspector"
+import { BoardChecks, BoardPanel, Inspector } from "./inspector"
 import { LayersPanel } from "./layers-panel"
 import { distanceMarks, type Mark } from "./measure"
 import { RNodeView } from "./rnode-react"
@@ -61,6 +62,9 @@ export interface CanvasEditorViewProps {
   onApprove?: (boardId: string, approved: boolean) => void
   /** A new empty screen of a device size. */
   onAddBoard?: (board: Board) => void
+  /** Rare actions of the host, as rows at the end of the «⋯» menu, and the popovers they open (rendered at the menu button). */
+  menuActions?: ReadonlyArray<{ id: string; label: string; onSelect: () => void }>
+  menuPopovers?: ReactNode
   /** What an agent just drew, with the way to take it back. */
   agent?: { text: string; onUndo: () => void } | null
 }
@@ -70,6 +74,17 @@ const DEVICE_SIZES = { phone: { dev: "m390", w: 390, h: 844 }, web: { dev: "web1
 type DeviceKind = keyof typeof DEVICE_SIZES
 const kindOf = (dev: string | undefined): DeviceKind => (dev?.startsWith("web") ? "web" : dev?.startsWith("t") ? "tablet" : "phone")
 const DEVICE_ICON: Record<DeviceKind, typeof Smartphone> = { phone: Smartphone, tablet: Laptop, web: Monitor }
+/** Below this width of the editor (a phone, a narrow dock) the side panels stop taking room from the canvas: they open over it. */
+const COMPACT_BELOW = 720
+/** From this width the properties stand beside the canvas by themselves; narrower, the owner opens them. */
+const INSPECTOR_FROM = 900
+/** The bottom of the canvas is under the tool pill: a fit keeps the screens above it. */
+const BOTTOM_INSET = 72
+const PANELS_KEY = "gora.canvasPanels"
+type Panels = { left?: boolean; right?: boolean }
+function readPanels(): Panels {
+  try { const v = JSON.parse(localStorage.getItem(PANELS_KEY) ?? "{}") as Panels; return v && typeof v === "object" ? { left: typeof v.left === "boolean" ? v.left : undefined, right: typeof v.right === "boolean" ? v.right : undefined } : {} } catch { return {} }
+}
 /** Boards this far (screen px) outside the viewport are still drawn, so a pan never shows an empty frame. */
 const DRAW_MARGIN = 240
 const MIN_SIDE = 16
@@ -116,10 +131,13 @@ interface DragGesture {
   /** Alt held: the nodes are copied first and the copies are dragged. */
   alt: boolean
 }
-interface PanGesture { k: "pan"; startX: number; startY: number; view: View }
+/** A pan; a finger that only tapped (`tap` set, never moved) selects what it touched instead. */
+interface PanGesture { k: "pan"; startX: number; startY: number; view: View; tap?: { id: string; boardId: string; title: boolean } | "none"; moved?: boolean }
+/** Two fingers: the canvas follows their middle and zooms by their distance. */
+interface PinchGesture { k: "pinch"; dist: number; mid: { x: number; y: number }; view: View }
 interface MarqueeGesture { k: "marquee"; startX: number; startY: number; only: string | null; base: string[]; clickId: string | null; moved: boolean; info: Array<{ boardId: string; kids: string[] }> }
 interface CreateGesture { k: "create"; kind: ShapeKind; boardId: string; parent: string; origin: { x: number; y: number }; start: { x: number; y: number }; box: Box | null; startX: number; startY: number }
-type Gesture = DragGesture | PanGesture | MarqueeGesture | CreateGesture
+type Gesture = DragGesture | PanGesture | PinchGesture | MarqueeGesture | CreateGesture
 
 /** The module holds the copied nodes (the clipboard of the canvas); a paste may land in another board. */
 let canvasClip: Clip | null = null
@@ -162,11 +180,15 @@ function applyItems(base: Board, items: readonly Item[], from: Box, to: Box, res
 }
 
 /**
- * The canvas editor: the screens of the picked page on a pan/zoom surface; layers (a tree to reorder) and the screen list on the
- * left, the inspector on the right, the tools and the «Спросить ИИ» bar at the bottom. Pure in its props (no server): the container
- * feeds it. Boards are drawn by `renderBoard` (the server's own drawing), only those that are on screen; a pointer works on the boxes the
- * browser really laid out (`measureBoxes`), so auto-layout and instances select and move like anything else. Several nodes can be
- * selected (shift, the marquee, the layers) and are moved, scaled, copied, grouped and edited together.
+ * The canvas editor, laid out like a design tool: on the left one panel (the pages, then the screens of the picked page as a tree
+ * whose rows unfold into their layers); the canvas in the middle with nothing over it but a strip in its top right corner (the zoom,
+ * the screen's own action, a menu of everything rare) and the tool pill with «Спросить ИИ» over its bottom; on the right the inspector
+ * with two tabs (the properties of what is picked, the checks of its screen). Both side panels fold away; on a narrow editor (the
+ * dock at its usual width, a phone) they open over the canvas instead of squeezing it, a finger pans, two fingers zoom. It draws no
+ * header and no frame of its own: the section it is shown in stands in the rail of the Схема tab. Pure in its props (no server): the
+ * container feeds it. Boards are drawn by `renderBoard` (the server's own drawing), only those that are on screen; a pointer works on
+ * the boxes the browser really laid out (`measureBoxes`), so auto-layout and instances select and move like anything else. Several
+ * nodes can be selected (shift, the marquee, the layers) and are moved, scaled, copied, grouped and edited together.
  */
 export function CanvasEditorView(p: CanvasEditorViewProps) {
   const t = useT()
@@ -180,6 +202,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const [device, setDevice] = useState<DeviceKind | "all">("all")
   const deviceNow = device !== "all" && kinds.includes(device) ? device : "all"
   const boards = useMemo(() => (deviceNow === "all" ? pageBoards : pageBoards.filter((b) => kindOf(b.header.dev) === deviceNow)), [pageBoards, deviceNow])
+  // the list reads like the canvas does: rows top to bottom, each left to right (the files' own order says nothing to the owner)
+  const listBoards = useMemo(() => [...boards].sort((a, b) => a.header.y - b.header.y || a.header.x - b.header.x), [boards])
   const [view, setView] = useState<View>(p.initialView ?? { x: 0, y: 0, zoom: 1 })
   const [sel, setSel] = useState<string[]>(p.initialSelection ? [p.initialSelection] : [])
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -195,6 +219,17 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [boxes, setBoxes] = useState<Map<string, Box>>(new Map())
   const [markers, setMarkers] = useState<Array<{ id: string; boardId: string; x: number; y: number; note: string }>>([])
+  const rootEl = useRef<HTMLDivElement | null>(null)
+  const [rootW, setRootW] = useState(0)
+  const [panels, setPanels] = useState<Panels>(readPanels)
+  /** A narrow editor: the layers open over the canvas as a drawer (`sheet`), the inspector stands under the canvas (`low`), so what is picked stays in sight. */
+  const [sheet, setSheet] = useState<"left" | null>(null)
+  const [low, setLow] = useState(false)
+  /** The picked screen shows its layers under its row unless the owner folded it. */
+  const [folded, setFolded] = useState(false)
+  const [foldAllKey, setFoldAllKey] = useState(0)
+  const [inspTab, setInspTab] = useState<"props" | "checks">("props")
+  const touches = useRef(new Map<number, { x: number; y: number }>())
   const viewport = useRef<HTMLDivElement | null>(null)
   const boardEls = useRef(new Map<string, HTMLElement>())
   const gesture = useRef<Gesture | null>(null)
@@ -239,8 +274,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
       const hit = boards.find((b) => b.nodes.some((n) => n.id === real))?.header.id
       if (hit) return hit
     }
-    return boards.find((b) => b.header.id === activeId)?.header.id ?? boards[0]?.header.id ?? null
-  }, [sel, boards, activeId])
+    return boards.find((b) => b.header.id === activeId)?.header.id ?? listBoards[0]?.header.id ?? null
+  }, [sel, boards, listBoards, activeId])
   const activeBoard = boards.find((b) => b.header.id === selectedBoardId)
   const resolved = useMemo(() => (activeBoard ? flattenResolved(resolveBoard(live(activeBoard), options)) : []), [activeBoard, live, options])
   const byId = useMemo(() => new Map(resolved.map((r) => [r.n.id, r])), [resolved])
@@ -256,6 +291,33 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const flowSel = selNodes.map((r) => isFlowParent(r.parent ? byId.get(r.parent)?.n : undefined) && r.n.layoutPositioning !== "ABSOLUTE")
 
   const select = useCallback((ids: string[], boardId?: string | null) => { setSel(ids); if (boardId) setActiveId(boardId) }, [])
+
+  // ---- the frame of the editor: how wide it is, which panels stand open ----
+  useLayoutEffect(() => {
+    const el = rootEl.current
+    if (!el) return
+    const measure = () => setRootW(el.clientWidth)
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const compact = rootW > 0 && rootW < COMPACT_BELOW
+  const leftOpen = compact ? sheet === "left" : panels.left ?? true
+  const rightOpen = compact ? low : panels.right ?? (rootW === 0 || rootW >= INSPECTOR_FROM)
+  const togglePanel = (side: "left" | "right") => {
+    if (compact) { if (side === "left") setSheet((cur) => (cur ? null : "left")); else setLow((on) => !on); return }
+    const next = { ...panels, [side]: !(side === "left" ? leftOpen : rightOpen) }
+    setPanels(next)
+    try { localStorage.setItem(PANELS_KEY, JSON.stringify(next)) } catch { /* private mode: not remembered */ }
+  }
+  // an element picked inside a screen shows where it is in the tree
+  const firstSel = sel[0]
+  useEffect(() => {
+    if (firstSel && !doc.boards.some((b) => b.header.id === firstSel || b.nodes[0]?.id === firstSel)) { setFolded(false); setInspTab("props") }
+    // only when the selection changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [firstSel])
 
   // ---- links mode: the transitions of every board as arrows, the panels of the selected element ----
   const boardBoxOf = useCallback((id: string): LinkBox | null => { const b = liveBoards.find((x) => x.header.id === id); return b ? { x: b.header.x, y: b.header.y, w: b.nodes[0]?.w ?? 0, h: b.nodes[0]?.h ?? 0 } : null }, [liveBoards])
@@ -306,28 +368,57 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-  // the toolbar and the boards' names sit at the top; with the transitions shown the arrows run above the row too
-  const topInset = linkMode ? 96 : 48
+  // the boards' names sit over them; with the transitions shown the arrows run above the row too
+  // also the floating strips in the corners of the canvas: 36 px high, and taller where the phone shell grows their controls
+  const toolbarEl = useRef<HTMLDivElement | null>(null)
+  const [barExtra, setBarExtra] = useState(0)
+  useLayoutEffect(() => { setBarExtra(Math.max(0, (toolbarEl.current?.offsetHeight ?? 0) - 36)) }, [size.w, size.h])
+  const topInset = (linkMode ? 108 : 78) + barExtra
+  const boxOfBoard = (x: Board): Box => ({ x: x.header.x, y: x.header.y, w: x.nodes[0]?.w ?? 0, h: x.nodes[0]?.h ?? 0 })
   const fit = useCallback(() => {
-    const b = boundsOf(boards.map((x) => ({ x: x.header.x, y: x.header.y, w: x.nodes[0]?.w ?? 0, h: x.nodes[0]?.h ?? 0 })))
-    if (b && size.w > 0) setView(fitView(b, size, 56, topInset))
-  }, [boards, size, topInset])
+    const b = boundsOf(boards.map(boxOfBoard))
+    if (!b || size.w <= 0) return
+    const pad = compact ? 16 : 40
+    const v = fitView(b, { w: size.w, h: Math.max(1, size.h - BOTTOM_INSET) }, pad, topInset)
+    // more screens than the smallest zoom can show at once: the row starts at the left edge instead of being cut on both sides
+    setView(b.w * v.zoom > size.w - pad ? { ...v, x: pad - b.x * v.zoom } : v)
+  }, [boards, size, topInset, compact])
+  /** One screen at a size it can be read at: as tall as the canvas allows (never above 100%), clear of the bar at the bottom. */
+  const boardView = useCallback((b: Box, align: "center" | "start"): View => {
+    const pad = compact ? 12 : 28
+    const availH = Math.max(1, size.h - topInset - BOTTOM_INSET - pad)
+    const zoom = clampZoom(Math.min(availH / Math.max(1, b.h), (size.w - pad * 2) / Math.max(1, b.w), 1))
+    const x = align === "start" && b.w * zoom < size.w - pad * 2 ? pad : (size.w - b.w * zoom) / 2
+    return { zoom, x: x - b.x * zoom, y: topInset + Math.max(0, (availH - b.h * zoom) / 2) - b.y * zoom }
+  }, [size, topInset, compact])
+  /**
+   * How the page opens: everything at once when that still reads (the screens no smaller than about a third); a long row of screens
+   * opens on its first one at a readable size, the next ones in sight, instead of a strip of thumbnails nobody can read.
+   */
+  const home = useCallback(() => {
+    const first = listBoards[0]
+    const all = boundsOf(boards.map(boxOfBoard))
+    if (!first || !all || size.w <= 0) return
+    const whole = fitView(all, { w: size.w, h: Math.max(1, size.h - BOTTOM_INSET) }, compact ? 16 : 40, topInset)
+    const one = boardView(boxOfBoard(first), "start")
+    setView(whole.zoom >= Math.min(0.34, one.zoom) ? whole : one)
+  }, [boards, listBoards, size, topInset, compact, boardView])
   useEffect(() => {
     const key = `${page?.id}|${deviceNow}`
     if (fitKey.current === key || size.w <= 0 || boards.length === 0) return
     const first = fitKey.current === ""
     fitKey.current = key
-    if (!(first && p.initialView)) fit()
-  }, [fit, size.w, boards.length, page?.id, deviceNow, p.initialView])
+    if (!(first && p.initialView)) home()
+  }, [home, size.w, boards.length, page?.id, deviceNow, p.initialView])
   const focusBoard = (b: Board) => {
     select([b.header.id], b.header.id)
-    if (size.w > 0) setView(fitView({ x: b.header.x, y: b.header.y, w: b.nodes[0]?.w ?? 0, h: b.nodes[0]?.h ?? 0 }, size, 72, topInset))
+    if (size.w > 0) setView(boardView(boxOfBoard(b), "center"))
   }
   const fitSelection = () => {
     const bs = sel.map((id) => boxes.get(id)).filter((b): b is Box => !!b)
     if (!bs.length || !activeBoard || size.w <= 0) return
     const u = unionOf(bs)
-    setView(fitView({ x: u.x + activeBoard.header.x, y: u.y + activeBoard.header.y, w: u.w, h: u.h }, size, 96, topInset))
+    setView(fitView({ x: u.x + activeBoard.header.x, y: u.y + activeBoard.header.y, w: u.w, h: u.h }, { w: size.w, h: Math.max(1, size.h - BOTTOM_INSET) }, compact ? 24 : 96, topInset))
   }
 
   // the real boxes of the active board, measured after every draw (only this one, and only while it is on screen)
@@ -484,9 +575,24 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     viewport.current!.setPointerCapture(e.pointerId)
   }
 
+  const stopGesture = () => { gesture.current = null; setPreview(null); setGuides([]); setMarks([]); setMarquee(null); setDraft(null) }
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (editing) return
     const handle = (e.target as HTMLElement).dataset?.handle as Handle | undefined
+    if (e.pointerType === "touch") {
+      // a finger moves the canvas, two zoom it; a tap selects. What is already selected is dragged as with a mouse, and so are the handles and the drawing tools
+      touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      viewport.current!.setPointerCapture(e.pointerId)
+      if (touches.current.size >= 2) {
+        const [a, b] = [...touches.current.values()] as [{ x: number; y: number }, { x: number; y: number }]
+        stopGesture()
+        gesture.current = { k: "pinch", dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view }
+        return
+      }
+      const hit = hitAt(e.target)
+      const direct = !linkMode && (!!handle || tool !== "select" || (!!hit && !hit.title && sel.includes(hit.id) && !doc.boards.some((b) => b.nodes[0]?.id === hit.id)))
+      if (!direct) { gesture.current = { k: "pan", startX: e.clientX, startY: e.clientY, view, tap: hit ?? "none", moved: false }; return }
+    }
     if (e.button === 1 || space.current) {
       gesture.current = { k: "pan", startX: e.clientX, startY: e.clientY, view }
       viewport.current!.setPointerCapture(e.pointerId)
@@ -535,7 +641,22 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const g = gesture.current
     if (!g) return
-    if (g.k === "pan") { setView({ ...g.view, x: g.view.x + e.clientX - g.startX, y: g.view.y + e.clientY - g.startY }); return }
+    if (touches.current.has(e.pointerId)) touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    if (g.k === "pinch") {
+      const [a, b] = [...touches.current.values()]
+      if (!a || !b) return
+      const o = viewport.current!.getBoundingClientRect()
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      const z = zoomAt(g.view, clampZoom(g.view.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / g.dist)), { x: g.mid.x - o.left, y: g.mid.y - o.top })
+      setView({ ...z, x: z.x + mid.x - g.mid.x, y: z.y + mid.y - g.mid.y })
+      return
+    }
+    if (g.k === "pan") {
+      if (g.tap && !g.moved && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) < 6) return
+      g.moved = true
+      setView({ ...g.view, x: g.view.x + e.clientX - g.startX, y: g.view.y + e.clientY - g.startY })
+      return
+    }
     if (g.k === "drag") {
       if (!g.moved && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) < 3) return
       if (!g.moved) {
@@ -591,8 +712,21 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (viewport.current?.hasPointerCapture(e.pointerId)) viewport.current.releasePointerCapture(e.pointerId)
     const g = gesture.current
+    touches.current.delete(e.pointerId)
+    if (g?.k === "pinch") {
+      // one finger stays down: it goes on moving the canvas from where the two left it
+      const rest = [...touches.current.values()][0]
+      gesture.current = rest ? { k: "pan", startX: rest.x, startY: rest.y, view } : null
+      return
+    }
     gesture.current = null
     setGuides([]); setMarks([]); setMarquee(null); setDraft(null)
+    if (g?.k === "pan" && g.tap && !g.moved && e.type !== "pointercancel") {
+      const hit = g.tap === "none" ? null : g.tap
+      if (linkMode) { if (hit && !hit.title) select([hit.id], hit.boardId) }
+      else if (hit) select([hit.id], hit.boardId)
+      else select([])
+    }
     if (g?.k === "drag") {
       if (g.moved && preview) commit(preview)
       else if (g.clickId) select([g.clickId], g.boardId)
@@ -725,7 +859,6 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const notes = [p.readOnly ? t("structure.designCanvas.panel.readOnly") : null, activeBoard && p.v1.has(activeBoard.header.id) ? t("structure.designCanvas.v1Board") : null, virtual ? t("structure.designCanvas.panel.instance") : flowChild ? t("structure.designCanvas.panel.flow") : null].filter((x): x is string => !!x)
   const clean = p.dirty.size === 0
   const status = activeBoard?.header.status
-  const noteCount = useMemo(() => doc.boards.reduce((s, b) => s + b.nodes.filter((n) => n.gora?.note).length, 0), [doc.boards])
 
   // numbers of the inspector: one node shows its own; several show the box they span and move or scale together
   const applySpan = (to: Box) => {
@@ -793,62 +926,135 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const suggestions = selNodes.length ? [ke("suggest.bigger"), ke("suggest.align"), ke("suggest.color")] : [ke("suggest.screen"), ke("suggest.tablet")]
   const previewHint = tool !== "select" ? ke(`hint.${tool}`) : null
 
+  const qaLines = activeBoard && !p.v1.has(activeBoard.header.id) ? boardQaLines(live(activeBoard)) : undefined
+  // the screen's own panel: whole when nothing is picked, its head and checks over the sections when the screen itself is
+  const boardPanel = (brief: boolean) => (activeBoard ? (
+          <BoardPanel
+            name={activeBoard.header.name}
+            w={activeBoard.nodes[0]?.w ?? 0}
+            h={activeBoard.nodes[0]?.h ?? 0}
+            device={activeBoard.header.dev ? `${ke(`device.${kindOf(activeBoard.header.dev)}`)} ${DEVICE_SIZES[kindOf(activeBoard.header.dev)].w}` : undefined}
+            status={activeBoard.header.status}
+            dirty={p.dirty.has(activeBoard.header.id)}
+            canEdit={canEdit}
+            brief={brief}
+            qa={qaLines}
+            onOpenChecks={() => setInspTab("checks")}
+            onRename={(v) => edit((b) => ({ ...b, header: { ...b.header, name: v }, nodes: b.nodes.map((n, i) => (i === 0 ? { ...n, name: v } : n)) }))}
+            onSize={(w, h) => edit((b) => (b.nodes[0] ? setFields(b, b.nodes[0].id, { w, h, layoutSizingHorizontal: "FIXED", layoutSizingVertical: "FIXED" }) : b))}
+          />
+  ) : null)
+
+  const zoomBy = (f: number) => setView((v) => zoomAt(v, clampZoom(v.zoom * f), { x: size.w / 2, y: size.h / 2 }))
+  // how far the page is: approved screens of all (only where approving is possible)
+  const approvedCount = p.onApprove && boards.length > 1 ? boards.filter((b) => b.header.status === "approved").length : null
+  const qaOpen = qaLines ? qaLines.filter((l) => l.state === "bad" || l.state === "warn" || l.state === "stale").length : 0
+  const askChecks = p.onAsk && activeBoard && !p.readOnly ? () => void sendAsk(ke("qa.askPrompt")) : undefined
+  // a bar that floats over the canvas: 36 px high, radius 12, padding 4, so its 28 px controls of radius 8 are concentric with it.
+  // The height is a minimum: the phone shell grows every control to its 44 px target, and the bar grows around them (52 px).
+  const pill = "flex min-h-9 items-center gap-0.5 rounded-lg bg-background p-1 shadow-md ring-1 ring-border"
+  // 28 px wide; written so, because the phone shell leaves a `w-7` button small and these have to grow with the text buttons beside them
+  const iconBtn = "w-[1.75rem]"
+  const sectionRow = "flex h-8 flex-shrink-0 items-center gap-1 pl-3 pr-1.5"
+  const sectionWord = "min-w-0 flex-1 truncate text-[0.6875rem] font-medium text-muted-foreground"
+  const showChecks = inspTab === "checks" && !!qaLines && !linkMode
+  const inspTabBtn = (on: boolean) => cn("flex h-7 flex-shrink-0 items-center gap-1.5 rounded-md px-2 text-caption", on ? "font-medium text-foreground" : "text-muted-foreground hover:text-foreground")
+
   return (
-    <div className="relative flex h-full min-h-0 min-w-0 bg-muted/40" data-testid={p.testId ?? "canvas-editor"} data-canvas-root onKeyDown={onKeyDown} onKeyUp={onKeyUp} tabIndex={0}>
+    <div ref={rootEl} className="relative flex h-full min-h-0 min-w-0 outline-none" data-testid={p.testId ?? "canvas-editor"} data-canvas-root data-compact={compact ? "1" : undefined} onKeyDown={onKeyDown} onKeyUp={onKeyUp} tabIndex={0}>
       <style>{p.fontCss}</style>
-      {/* layers and screens */}
-      <aside className="flex w-[208px] min-w-0 flex-shrink-0 flex-col border-r border-border bg-background" data-testid="canvas-layers">
-        {pages.length > 1 ? (
-          <div className="flex flex-col gap-0.5 border-b border-border px-1.5 py-1.5" data-testid="canvas-pages-box">
-            <p className="px-0.5 text-meta font-medium text-foreground">{ke("pages")}</p>
-            <Select value={page?.id} options={pages.map((pg) => ({ value: pg.id, label: pg.name }))} label={t("structure.designCanvas.page")} testId="canvas-pages" onChange={(id) => { setPageId(id); select([]) }} />
+      {compact && leftOpen ? <button type="button" className="absolute inset-0 z-[35] cursor-default bg-black/30" onClick={() => setSheet(null)} aria-label={ke("closePanel")} data-testid="canvas-scrim" /> : null}
+
+      {/* the left panel: the pages, then the screens of the page as a tree whose rows unfold into their layers */}
+      {leftOpen ? (
+      <aside className={cn("flex min-w-0 flex-shrink-0 flex-col", compact ? "absolute inset-y-0 left-0 z-40 w-[min(280px,86%)] bg-background shadow-xl ring-1 ring-border" : "w-[240px] border-r border-border")} data-testid="canvas-layers">
+        <div className="flex h-10 flex-shrink-0 items-center gap-1 pl-3 pr-1.5">
+          <p className="min-w-0 flex-1 truncate text-caption font-medium text-foreground">{t("structure.designCanvas.boards")}<span className="ml-1.5 font-normal tabular-nums text-muted-foreground" data-testid="canvas-board-count">{boards.length}</span></p>
+          <button type="button" className={cn(headerBtn, "w-7")} onClick={() => togglePanel("left")} title={ke("hidePanel")} aria-label={ke("hidePanel")} data-testid="canvas-hide-left">{compact ? <X {...headerIcon} /> : <PanelLeft {...headerIcon} />}</button>
+        </div>
+        <div className="flex max-h-[38%] flex-shrink-0 flex-col border-t border-border pb-1" data-testid="canvas-pages-box">
+          <div className={sectionRow}><h3 className={sectionWord}>{ke("pages")}</h3></div>
+          <div className="min-h-0 overflow-y-auto" role="listbox" aria-label={ke("pages")} data-testid="canvas-pages">
+            {pages.map((pg) => {
+              const on = pg.id === page?.id
+              return (
+                <button key={pg.id} type="button" role="option" aria-selected={on} onClick={() => { setPageId(pg.id); select([]) }} className={cn("flex h-8 w-full items-center gap-2 pl-3 pr-2.5 text-left text-meta", on ? "bg-foreground/[0.08] font-medium text-foreground" : "text-foreground/80 hover:bg-foreground/[0.05]")} data-testid="canvas-page" data-page={pg.id}>
+                  <span className="min-w-0 flex-1 truncate">{pg.name}</span>
+                  <span className="flex-shrink-0 font-normal tabular-nums text-muted-foreground">{doc.boards.filter((b) => b.header.page === pg.id).length}</span>
+                </button>
+              )
+            })}
           </div>
-        ) : null}
-        <p className="px-2 pb-0.5 pt-1.5 text-meta font-medium text-foreground">{t("structure.designCanvas.layers")}</p>
-        <LayersPanel
-          rows={resolved}
-          selected={sel}
-          canEdit={canEdit}
-          onSelect={(id, additive) => { if (additive && sel.length && selectedBoardId) select(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]); else select([id], selectedBoardId) }}
-          onToggleVisible={(id, visible) => edit((b) => setFields(b, id, { visible }))}
-          onToggleLock={(id, locked) => edit((b) => setFields(b, id, { locked }))}
-          onRename={(id, name) => edit((b) => renameNode(b, id, name))}
-          onMove={onMoveLayers}
-        />
-        <div className="flex max-h-[38%] min-h-[72px] flex-shrink-0 flex-col border-t border-border" data-testid="canvas-boards">
-          <p className="flex items-center gap-1.5 px-2 pb-0.5 pt-1.5 text-meta font-medium text-foreground">
-            {t("structure.designCanvas.boards")}<span className="font-normal tabular-nums text-muted-foreground">{boards.length}</span>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col border-t border-border" data-testid="canvas-boards">
+          <div className={sectionRow}>
+            <h3 className={sectionWord}>{t("structure.designCanvas.layers")}</h3>
+            {kinds.length > 1 ? (
+              <div className="flex flex-shrink-0 items-center gap-0.5" role="group" aria-label={ke("device.label")} data-testid="canvas-devices">
+                {(["phone", "tablet", "web"] as const).filter((k) => kinds.includes(k)).map((k) => { const I = DEVICE_ICON[k]; return (
+                  <button key={k} type="button" aria-pressed={deviceNow === k} onClick={() => setDevice(deviceNow === k ? "all" : k)} title={`${ke(`device.${k}`)} ${DEVICE_SIZES[k].w}`} aria-label={ke(`device.${k}`)} className={cn("flex h-6 w-6 items-center justify-center rounded", deviceNow === k ? "bg-foreground/[0.1] text-foreground" : "text-muted-foreground hover:bg-foreground/[0.06]")} data-testid={`canvas-device-${k}`}><I className="h-3.5 w-3.5" /></button>
+                ) })}
+              </div>
+            ) : null}
             {p.onAddBoard && !p.readOnly ? (
-              <span className="relative ml-auto">
-                <button type="button" className={cn(iconBtn, "h-5 w-5")} onClick={() => setAddOpen(!addOpen)} title={ke("addBoard")} aria-label={ke("addBoard")} aria-expanded={addOpen} data-testid="canvas-board-add"><Plus className="h-3 w-3" /></button>
+              <span className="relative flex-shrink-0">
+                <button type="button" className={cn(headerBtn, "h-6 w-6", addOpen && "bg-foreground/[0.1] text-foreground")} onClick={() => setAddOpen(!addOpen)} title={ke("addBoard")} aria-label={ke("addBoard")} aria-expanded={addOpen} data-testid="canvas-board-add"><Plus className="h-4 w-4" strokeWidth={2} /></button>
                 {addOpen ? (
-                  <span className="absolute bottom-full right-0 z-30 mb-1 flex w-36 flex-col rounded-md bg-background p-0.5 shadow-md ring-1 ring-border" data-testid="canvas-board-add-menu">
-                    {(["phone", "web", "tablet"] as const).map((k) => { const I = DEVICE_ICON[k]; return <button key={k} type="button" className="flex h-6 items-center gap-1.5 rounded px-1.5 text-meta text-foreground hover:bg-foreground/[0.08]" onClick={() => addBoard(k)} data-testid={`canvas-board-add-${k}`}><I className="h-3 w-3 text-muted-foreground" />{ke(`device.${k}`)} {DEVICE_SIZES[k].w}</button> })}
+                  <span className="absolute right-0 top-full z-30 mt-1 flex w-44 flex-col rounded-lg bg-popover p-1 shadow-lg ring-1 ring-border" data-testid="canvas-board-add-menu">
+                    {(["phone", "web", "tablet"] as const).map((k) => { const I = DEVICE_ICON[k]; return <button key={k} type="button" className="flex h-8 items-center gap-2 rounded-md px-2 text-caption text-foreground hover:bg-foreground/[0.08]" onClick={() => addBoard(k)} data-testid={`canvas-board-add-${k}`}><I className="h-4 w-4 flex-shrink-0 text-foreground/70" />{ke(`device.${k}`)}<span className="ml-auto text-meta tabular-nums text-muted-foreground">{DEVICE_SIZES[k].w}</span></button> })}
                   </span>
                 ) : null}
               </span>
             ) : null}
-          </p>
-          <div className="min-h-0 flex-1 overflow-y-auto pb-1">
-            {boards.map((b) => {
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto pb-1" data-testid="canvas-board-list">
+            {listBoards.map((b) => {
               const Dev = DEVICE_ICON[kindOf(b.header.dev)]
               const active = b.header.id === selectedBoardId
+              const open = active && !folded
+              const st = b.header.status
+              const picked = active && sel.length <= 1 && (sel.length === 0 || sel[0] === b.header.id || sel[0] === b.nodes[0]?.id)
               return (
-                <div key={b.header.id} className={cn("flex h-6 items-center gap-1.5 pl-2 pr-2 text-meta", active ? "bg-foreground/[0.1] text-foreground" : "text-foreground/80 hover:bg-foreground/[0.05]")}>
-                  <Dev className="h-3 w-3 flex-shrink-0 text-muted-foreground" aria-hidden />
-                  <button type="button" className="min-w-0 flex-1 truncate text-left" onClick={() => focusBoard(b)} title={b.header.name} data-testid="canvas-board-chip">{b.header.name}</button>
-                  {b.header.status === "approved" ? <Check className="h-3 w-3 flex-shrink-0 text-emerald-600" aria-label={t("structure.designCanvas.status.approved")} /> : null}
-                  <span className="flex-shrink-0 tabular-nums text-muted-foreground">{Math.round(b.nodes[0]?.w ?? 0)}</span>
+                <div key={b.header.id} data-testid="canvas-board-row" data-active={active ? "1" : undefined}>
+                  <div className={cn("group flex h-8 items-center gap-1 pl-1.5 pr-2.5 text-meta", picked ? "bg-foreground/[0.1] text-foreground" : active ? "text-foreground" : "text-foreground/80 hover:bg-foreground/[0.05]")} data-status={st} data-layer-id={open ? b.nodes[0]?.id : undefined} onClick={(e) => { if (e.target === e.currentTarget && b.nodes[0]) select([b.nodes[0].id], b.header.id) }}>
+                    <button type="button" className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground" onClick={() => { if (active) setFolded(!folded); else { setFolded(false); focusBoard(b) } }} aria-expanded={open} aria-label={ke(open ? "fold" : "unfold")} data-testid="canvas-board-fold">
+                      {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    </button>
+                    <Dev className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" aria-hidden />
+                    <button type="button" className={cn("h-full min-w-0 flex-1 truncate text-left", active && "font-medium")} onClick={() => { focusBoard(b); if (compact) setSheet(null) }} onDoubleClick={() => setFolded(false)} title={`${b.header.name} · ${Math.round(b.nodes[0]?.w ?? 0)} × ${Math.round(b.nodes[0]?.h ?? 0)}`} data-testid="canvas-board-chip">{b.header.name}</button>
+                    {open && resolved.length > 2 ? <button type="button" className="hidden h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground group-hover:flex" onClick={() => setFoldAllKey((n) => n + 1)} title={ke("unfoldAll")} aria-label={ke("unfoldAll")} data-testid="canvas-layers-unfold"><ChevronsUpDown className="h-3.5 w-3.5" /></button> : null}
+                    {p.dirty.has(b.header.id) ? <span className="flex-shrink-0 text-muted-foreground" title={ke("boardDirty")}>•</span> : null}
+                    {st === "approved" ? <Check className="h-3.5 w-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-500" aria-label={t("structure.designCanvas.status.approved")} /> : st === "review" ? <span className="mx-1 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500" title={t("structure.designCanvas.status.review")} aria-label={t("structure.designCanvas.status.review")} role="img" /> : null}
+                  </div>
+                  {open ? (
+                    <LayersPanel
+                      embedded
+                      foldAllKey={foldAllKey}
+                      rows={resolved}
+                      selected={sel}
+                      canEdit={canEdit}
+                      onSelect={(id, additive) => { if (additive && sel.length && selectedBoardId) select(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]); else select([id], selectedBoardId) }}
+                      onToggleVisible={(id, visible) => edit((x) => setFields(x, id, { visible }))}
+                      onToggleLock={(id, locked) => edit((x) => setFields(x, id, { locked }))}
+                      onRename={(id, name) => edit((x) => renameNode(x, id, name))}
+                      onMove={onMoveLayers}
+                    />
+                  ) : null}
                 </div>
               )
             })}
           </div>
         </div>
+        <div className="flex h-8 flex-shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-border px-3 text-[0.6875rem] text-muted-foreground" data-testid="canvas-status">
+          <span className="flex-shrink-0 tabular-nums" data-testid={p.dirty.size ? "canvas-unsaved" : "canvas-saved"}>{p.dirty.size ? ke("unsaved", { count: p.dirty.size }) : t("structure.designCanvas.saved")}</span>
+          {approvedCount !== null ? <span className="ml-auto min-w-0 truncate tabular-nums" title={ke("approvedOf", { done: approvedCount, total: boards.length })} data-testid="canvas-progress">{ke("approvedOf", { done: approvedCount, total: boards.length })}</span> : null}
+        </div>
       </aside>
+      ) : null}
 
-      {/* surface */}
-      <div className="relative flex min-w-0 flex-1 flex-col">
-        <div className="relative min-h-0 flex-1 overflow-hidden" data-testid="canvas-surface">
+      <div className={cn("flex min-h-0 min-w-0 flex-1", compact ? "flex-col" : "flex-row")}>
+      {/* the canvas: nothing but the drawing, with the floating strips over its corners and the tool pill over its bottom */}
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden" data-testid="canvas-surface">
           <div
             ref={viewport}
             className="absolute inset-0 touch-none select-none overflow-hidden bg-muted/60 outline-none"
@@ -866,12 +1072,19 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
                 const lb = live(board)
                 const w = lb.nodes[0]?.w ?? 0
                 const st = lb.header.status
+                const active = board.header.id === selectedBoardId
                 const caption = `${lb.header.name} ${Math.round(w)}${st ? ` · ${t(`structure.designCanvas.status.${st}`)}` : ""}${p.dirty.has(board.header.id) ? " •" : ""}`
+                // the name has the board's width and the gap to the next one; when that is too little to read, only the picked board is named
+                const room = (w + 56) * view.zoom
                 return (
-                  <div key={board.header.id} data-board-wrap={board.header.id} ref={(el) => { if (el) boardEls.current.set(board.header.id, el); else boardEls.current.delete(board.header.id) }} className="absolute shadow-sm" style={{ left: lb.header.x, top: lb.header.y, width: w, height: lb.nodes[0]?.h ?? 0 }}>
-                    <div className={cn("absolute bottom-full left-0 mb-1.5 cursor-default whitespace-nowrap text-meta", board.header.id === selectedBoardId ? "font-medium text-foreground" : "text-muted-foreground")} style={{ transform: `scale(${1 / view.zoom})`, transformOrigin: "left bottom", maxWidth: Math.max(48, w * view.zoom) }} title={caption} data-board-title>
-                      <span className="block truncate">{caption}</span>
-                    </div>
+                  <div key={board.header.id} data-board-wrap={board.header.id} ref={(el) => { if (el) boardEls.current.set(board.header.id, el); else boardEls.current.delete(board.header.id) }} className={cn("absolute shadow-sm", active && "z-[1]")} style={{ left: lb.header.x, top: lb.header.y, width: w, height: lb.nodes[0]?.h ?? 0 }}>
+                    {active || room >= 72 ? (
+                      <div className={cn("absolute bottom-full left-0 mb-1.5 flex cursor-default items-center gap-1 whitespace-nowrap text-meta", active ? "font-medium text-foreground" : "text-muted-foreground")} style={{ transform: `scale(${1 / view.zoom})`, transformOrigin: "left bottom", maxWidth: active ? undefined : room }} title={caption} data-board-title data-status={st}>
+                        {st === "approved" ? <Check className="h-3 w-3 flex-shrink-0 text-emerald-600" aria-hidden /> : st === "review" ? <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500" aria-hidden /> : null}
+                        <span className="block min-w-0 truncate">{lb.header.name}</span>
+                        {p.dirty.has(board.header.id) ? <span className="flex-shrink-0 text-muted-foreground" aria-hidden>•</span> : null}
+                      </div>
+                    ) : null}
                     {isVisible(board) ? <RNodeView node={treeFor(board)} /> : null}
                   </div>
                 )
@@ -948,66 +1161,114 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
             })() : null}
           </div>
 
-          {/* top bar */}
-          <div className="pointer-events-none absolute inset-x-0 top-2 z-10 flex flex-wrap items-start justify-between gap-2 px-2" data-testid="canvas-toolbar">
-            <div className="pointer-events-auto flex items-center gap-0.5 rounded-lg bg-background/95 px-1 py-0.5 shadow-sm ring-1 ring-border">
-              {p.onBack ? <button type="button" onClick={p.onBack} className="flex h-7 items-center gap-1 rounded-md px-1.5 text-meta text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground" data-testid="canvas-back"><ArrowLeft className="h-3 w-3" />{t("structure.designCanvas.back")}</button> : null}
-              {p.onBack ? <span className="mx-0.5 h-4 w-px bg-border" /> : null}
-              <button type="button" className={iconBtn} onClick={p.onUndo} disabled={!p.canUndo} title={t("structure.designCanvas.undo")} aria-label={t("structure.designCanvas.undo")}><Undo2 className="h-3.5 w-3.5" /></button>
-              <button type="button" className={iconBtn} onClick={p.onRedo} disabled={!p.canRedo} title={t("structure.designCanvas.redo")} aria-label={t("structure.designCanvas.redo")}><Redo2 className="h-3.5 w-3.5" /></button>
+          {/* top left: the folded layers panel comes back from here */}
+          {!leftOpen ? (
+            <div className={cn(pill, "absolute left-3 top-3 z-30")}>
+              <button type="button" className={cn(headerBtn, "gap-1.5 pl-1.5 pr-2 text-caption")} onClick={() => togglePanel("left")} title={ke("panelLeft")} aria-label={ke("panelLeft")} data-testid="canvas-open-left"><PanelLeft {...headerIcon} />{t("structure.designCanvas.layers")}</button>
             </div>
-            {kinds.length > 1 ? (
-              <div className="pointer-events-auto flex items-center gap-0.5 rounded-lg bg-background/95 px-1 py-0.5 shadow-sm ring-1 ring-border" role="group" aria-label={ke("device.label")} data-testid="canvas-devices">
-                <button type="button" aria-pressed={deviceNow === "all"} onClick={() => setDevice("all")} className={cn("h-7 rounded-md px-2 text-meta", deviceNow === "all" ? "bg-foreground/[0.1] text-foreground" : "text-muted-foreground hover:bg-foreground/[0.06]")} data-testid="canvas-device-all">{ke("device.all")}</button>
-                {(["phone", "tablet", "web"] as const).filter((k) => kinds.includes(k)).map((k) => { const I = DEVICE_ICON[k]; return (
-                  <button key={k} type="button" aria-pressed={deviceNow === k} onClick={() => setDevice(k)} title={`${ke(`device.${k}`)} ${DEVICE_SIZES[k].w}`} className={cn("flex h-7 items-center gap-1 rounded-md px-2 text-meta", deviceNow === k ? "bg-foreground/[0.1] text-foreground" : "text-muted-foreground hover:bg-foreground/[0.06]")} data-testid={`canvas-device-${k}`}>
-                    <I className="h-3.5 w-3.5" />{ke(`device.${k}`)} <span className="tabular-nums text-muted-foreground">{DEVICE_SIZES[k].w}</span>
-                  </button>
-                ) })}
-              </div>
+          ) : null}
+          {/* top right: the zoom, the screen's own action and a menu of everything rare, each by its name */}
+          <div ref={toolbarEl} className={cn(pill, "absolute right-3 top-3 z-30 max-w-[calc(100%-24px)]")} data-testid="canvas-toolbar">
+            {compact ? null : (
+              <>
+                <button type="button" className={cn(headerBtn, iconBtn)} onClick={p.onUndo} disabled={!p.canUndo} title={t("structure.designCanvas.undo")} aria-label={t("structure.designCanvas.undo")} data-testid="canvas-undo"><Undo2 {...headerIcon} /></button>
+                <button type="button" className={cn(headerBtn, iconBtn)} onClick={p.onRedo} disabled={!p.canRedo} title={t("structure.designCanvas.redo")} aria-label={t("structure.designCanvas.redo")} data-testid="canvas-redo"><Redo2 {...headerIcon} /></button>
+                <span className="mx-1 h-4 w-px flex-shrink-0 bg-border" aria-hidden />
+              </>
+            )}
+            {compact && !clean ? null : (
+              <TextMenu label={<span className="tabular-nums" data-testid="canvas-zoom">{percent}%</span>} title={ke("zoom")} testId="canvas-zoom-menu" align="end" width={184} className="text-caption">
+                {(close) => (
+                  <>
+                    <MenuRow label={t("structure.designCanvas.fit")} onSelect={() => { close(); fit() }} testId="canvas-fit" />
+                    <MenuRow label={ke("zoomScreen")} disabled={!activeBoard} onSelect={() => { close(); if (activeBoard) focusBoard(activeBoard) }} testId="canvas-zoom-screen" />
+                    <MenuRow label="100%" onSelect={() => { close(); setView((v) => zoomAt(v, 1, { x: size.w / 2, y: size.h / 2 })) }} testId="canvas-zoom-100" />
+                    <MenuLine />
+                    <MenuRow label={t("structure.designCanvas.zoomIn")} onSelect={() => zoomBy(1.25)} testId="canvas-zoom-in" />
+                    <MenuRow label={t("structure.designCanvas.zoomOut")} onSelect={() => zoomBy(1 / 1.25)} testId="canvas-zoom-out" />
+                  </>
+                )}
+              </TextMenu>
+            )}
+            {p.onSave && (!clean || p.saving) && !p.readOnly ? (
+              <button type="button" className={cn(headerBtn, "px-2.5 text-caption text-foreground")} onClick={p.onSave} disabled={clean || p.saving} title={ke("unsaved", { count: p.dirty.size })} data-testid="canvas-save">
+                {p.saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}{t("structure.designCanvas.save")}
+              </button>
             ) : null}
-            <div className="pointer-events-auto flex items-center gap-0.5 rounded-lg bg-background/95 px-1 py-0.5 shadow-sm ring-1 ring-border">
-              <button type="button" className={iconBtn} onClick={() => setView((v) => zoomAt(v, clampZoom(v.zoom / 1.25), { x: size.w / 2, y: size.h / 2 }))} title={t("structure.designCanvas.zoomOut")} aria-label={t("structure.designCanvas.zoomOut")}><ZoomOut className="h-3.5 w-3.5" /></button>
-              <button type="button" className="h-7 min-w-[44px] rounded-md px-1 text-meta tabular-nums text-foreground hover:bg-foreground/[0.08]" onClick={() => setView((v) => zoomAt(v, 1, { x: size.w / 2, y: size.h / 2 }))} title={t("structure.designCanvas.zoomReset")} data-testid="canvas-zoom">{percent}%</button>
-              <button type="button" className={iconBtn} onClick={() => setView((v) => zoomAt(v, clampZoom(v.zoom * 1.25), { x: size.w / 2, y: size.h / 2 }))} title={t("structure.designCanvas.zoomIn")} aria-label={t("structure.designCanvas.zoomIn")}><ZoomIn className="h-3.5 w-3.5" /></button>
-              <button type="button" className={iconBtn} onClick={fit} title={t("structure.designCanvas.fit")} aria-label={t("structure.designCanvas.fit")} data-testid="canvas-fit"><Scan className="h-3.5 w-3.5" /></button>
-              <span className="mx-0.5 h-4 w-px bg-border" />
-              <button type="button" className={iconBtn} onClick={() => p.onTheme(theme === "dark" ? "light" : "dark")} aria-pressed={theme === "dark"} title={t(theme === "dark" ? "structure.designCanvas.themeLight" : "structure.designCanvas.themeDark")} aria-label={t(theme === "dark" ? "structure.designCanvas.themeLight" : "structure.designCanvas.themeDark")} data-testid="canvas-theme">{theme === "dark" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}</button>
-              <button type="button" className={cn(iconBtn, linkMode && "bg-foreground/[0.1] text-foreground")} onClick={() => { setLinkMode((x) => !x); setPickThen(null) }} aria-pressed={linkMode} title={t(linkMode ? "structure.designCanvasLinks.modeOff" : "structure.designCanvasLinks.mode")} aria-label={t("structure.designCanvasLinks.mode")} data-testid="canvas-links-toggle"><LayerLinks className="h-3.5 w-3.5" /></button>
-              {p.onSave && (p.readOnly || !clean || p.saving) ? (
-                <button type="button" className={cn(iconBtn, !clean && "text-foreground")} onClick={p.onSave} disabled={p.readOnly || clean || p.saving} title={p.readOnly ? t("structure.designCanvas.ownerOnly") : t("structure.designCanvas.save")} aria-label={t("structure.designCanvas.save")} data-testid="canvas-save">
-                  {p.saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-                </button>
-              ) : null}
-              {p.onApprove && activeBoard && !p.v1.has(activeBoard.header.id) ? (
-                <button type="button" disabled={p.readOnly || p.saving} onClick={() => p.onApprove!(activeBoard.header.id, status !== "approved")} title={p.readOnly ? t("structure.designCanvas.ownerOnly") : status === "approved" ? ke("unapproveTitle") : ke("approveTitle")} className={cn("ml-0.5 flex h-7 items-center gap-1 rounded-md px-2.5 text-meta font-medium disabled:opacity-50", status === "approved" ? "bg-emerald-600/15 text-emerald-700 hover:bg-emerald-600/25 dark:text-emerald-400" : "bg-[#0034FF] text-white hover:bg-[#0034FF]/90")} data-testid="canvas-approve" data-approved={status === "approved"}>
-                  {status === "approved" ? <><Check className="h-3 w-3" />{ke("approved")}</> : ke("approve")}
-                </button>
-              ) : null}
-            </div>
+            {p.onApprove && activeBoard && !p.v1.has(activeBoard.header.id) ? (
+              <button type="button" disabled={p.readOnly || p.saving} onClick={() => p.onApprove!(activeBoard.header.id, status !== "approved")} title={p.readOnly ? t("structure.designCanvas.ownerOnly") : `${status === "approved" ? ke("unapproveTitle") : ke("approveTitle")}: ${activeBoard.header.name}`} className={cn("flex h-7 flex-shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-caption font-medium disabled:opacity-50", status === "approved" ? "bg-foreground/[0.08] text-foreground hover:bg-foreground/[0.12]" : "bg-primary text-primary-foreground hover:bg-primary/90")} data-testid="canvas-approve" data-approved={status === "approved"}>
+                {status === "approved" ? <><Check className="h-3.5 w-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-400" strokeWidth={2.25} />{ke("approved")}</> : ke("approve")}
+              </button>
+            ) : null}
+            {!rightOpen ? <button type="button" className={cn(headerBtn, iconBtn)} onClick={() => togglePanel("right")} title={ke("panelRight")} aria-label={ke("panelRight")} data-testid="canvas-open-right"><PanelRight {...headerIcon} /></button> : null}
+            <span className="relative flex flex-shrink-0">
+              <TextMenu label={<MoreHorizontal {...headerIcon} strokeWidth={2.5} />} title={ke("more")} testId="canvas-more" align="end" chevron={false} width={236} className={cn(iconBtn, "text-foreground")}>
+                {(close) => (
+                  <>
+                    <MenuRow label={ke("panelLeft")} checked={leftOpen} onSelect={() => { close(); togglePanel("left") }} testId="canvas-toggle-left" />
+                    <MenuRow label={ke("panelRight")} checked={rightOpen} onSelect={() => { close(); togglePanel("right") }} testId="canvas-toggle-right" />
+                    <MenuLine />
+                    {compact ? (
+                      <>
+                        <MenuRow label={t("structure.designCanvas.undo")} disabled={!p.canUndo} onSelect={p.onUndo} />
+                        <MenuRow label={t("structure.designCanvas.redo")} disabled={!p.canRedo} onSelect={p.onRedo} />
+                        <MenuLine />
+                      </>
+                    ) : null}
+                    {p.onBack ? <MenuRow label={t("structure.designCanvas.back")} onSelect={() => { close(); p.onBack!() }} testId="canvas-back" /> : null}
+                    <MenuRow label={t("structure.designCanvasLinks.mode")} checked={linkMode} onSelect={() => { close(); setLinkMode((x) => !x); setPickThen(null) }} testId="canvas-links-toggle" />
+                    <MenuRow label={t("structure.designCanvas.themeDark")} checked={theme === "dark"} onSelect={() => { close(); p.onTheme(theme === "dark" ? "light" : "dark") }} testId="canvas-theme" />
+                    {p.menuActions?.length ? <MenuLine /> : null}
+                    {p.menuActions?.map((a) => <MenuRow key={a.id} label={a.label} onSelect={() => { close(); a.onSelect() }} testId={`canvas-more-${a.id}`} />)}
+                  </>
+                )}
+              </TextMenu>
+              {p.menuPopovers}
+            </span>
           </div>
 
-          {previewHint ? <p className="pointer-events-none absolute left-1/2 top-12 z-10 -translate-x-1/2 rounded bg-foreground px-2 py-0.5 text-meta text-background" data-testid="canvas-hint">{previewHint}</p> : null}
-          <BottomBar tool={tool} onTool={setTool} canEdit={canEdit} chip={askChip} onClearChip={() => select([])} onSend={sendAsk} canAsk={!!p.onAsk && !!activeBoard} suggestions={suggestions} />
-        </div>
-        <div className="flex h-6 flex-shrink-0 items-center gap-3 border-t border-border bg-background px-2 text-meta text-muted-foreground" data-testid="canvas-status">
-          <span className="tabular-nums" data-testid={p.dirty.size ? "canvas-unsaved" : "canvas-saved"}>{p.dirty.size ? ke("unsaved", { count: p.dirty.size }) : t("structure.designCanvas.saved")}</span>
-          {noteCount ? <span className="tabular-nums" data-testid="canvas-status-notes">{ke("notesCount", { count: noteCount })}</span> : null}
-          {p.agent ? (
-            <span className="flex min-w-0 items-center gap-1.5 text-foreground" data-testid="canvas-agent">
-              <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-[#0a4dff]" aria-hidden />
-              <span className="truncate">{p.agent.text}</span>
-              <button type="button" className="flex-shrink-0 underline underline-offset-2 hover:text-foreground" onClick={p.agent.onUndo} data-testid="canvas-agent-undo">{t("structure.designCanvas.undo")}</button>
-            </span>
-          ) : null}
-        </div>
+          <BottomBar
+            compact={compact}
+            tool={tool}
+            onTool={setTool}
+            canEdit={canEdit}
+            chip={askChip}
+            onClearChip={() => select([])}
+            onSend={sendAsk}
+            canAsk={!!p.onAsk && !!activeBoard}
+            suggestions={suggestions}
+            above={previewHint ? (
+              <p className="pointer-events-none whitespace-nowrap rounded-sm bg-foreground px-2 py-0.5 text-meta text-background" data-testid="canvas-hint">{previewHint}</p>
+            ) : p.agent ? (
+              <span className="pointer-events-auto flex h-7 max-w-full items-center gap-2 rounded-md bg-background px-2.5 text-meta text-foreground shadow-md ring-1 ring-border" data-testid="canvas-agent">
+                <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-foreground/60" aria-hidden />
+                <span className="min-w-0 truncate">{p.agent.text}</span>
+                <button type="button" className="flex-shrink-0 font-medium underline underline-offset-2" onClick={p.agent.onUndo} data-testid="canvas-agent-undo">{t("structure.designCanvas.undo")}</button>
+              </span>
+            ) : null}
+          />
       </div>
 
-      {/* properties */}
-      <aside className="flex w-[236px] min-w-0 flex-shrink-0 flex-col gap-2 overflow-y-auto border-l border-border bg-background p-2" data-testid="canvas-panel">
-        {linkMode ? (
+      {/* the inspector: the properties of what is picked, and the checks of its screen */}
+      {rightOpen ? (
+      <aside className={cn("flex min-w-0 flex-shrink-0 flex-col", compact ? "h-[46%] max-h-[440px] min-h-[200px] w-full border-t border-border" : "w-[260px] border-l border-border")} data-testid="canvas-panel">
+        <div className="flex h-10 flex-shrink-0 items-center gap-0.5 pl-1 pr-1.5" role="tablist" aria-label={ke("panelRight")}>
+          <button type="button" role="tab" aria-selected={!showChecks} className={inspTabBtn(!showChecks)} onClick={() => setInspTab("props")} data-testid="canvas-tab-props">{ke(linkMode ? "panelLinks" : "panelRight")}</button>
+          {qaLines && !linkMode ? (
+            <button type="button" role="tab" aria-selected={showChecks} className={inspTabBtn(showChecks)} onClick={() => setInspTab("checks")} data-testid="canvas-tab-checks">
+              {ke("qa.title")}
+              {qaOpen ? <span className="rounded-full bg-amber-500/15 px-1.5 text-[0.6875rem] font-medium leading-4 tabular-nums text-amber-700 dark:text-amber-400" data-testid="canvas-tab-checks-count">{qaOpen}</span> : null}
+            </button>
+          ) : null}
+          <span className="min-w-0 flex-1" />
+          <button type="button" className={cn(headerBtn, "w-7")} onClick={() => togglePanel("right")} title={ke("hidePanel")} aria-label={ke("hidePanel")} data-testid="canvas-hide-right">{compact ? <X {...headerIcon} /> : <PanelRight {...headerIcon} />}</button>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto border-t border-border p-3" data-testid="canvas-panel-body">
+        {showChecks && qaLines && activeBoard ? (
+          <BoardChecks name={activeBoard.header.name} status={activeBoard.header.status} lines={qaLines} onAsk={askChecks} />
+        ) : linkMode ? (
           <>
-            {primary && !virtual ? <div className="flex min-w-0 items-baseline gap-1.5"><p className="min-w-0 truncate text-body font-medium text-foreground" title={primary.n.name}>{primary.n.name}</p><p className="flex-shrink-0 text-meta text-muted-foreground">{t(`structure.designCanvas.type.${primary.n.type}`)}</p></div> : null}
+            {primary && !virtual ? <div className="flex min-w-0 items-baseline gap-1.5"><p className="min-w-0 truncate text-caption font-medium text-foreground" title={primary.n.name}>{primary.n.name}</p><p className="flex-shrink-0 text-meta text-muted-foreground">{t(`structure.designCanvas.type.${primary.n.type}`)}</p></div> : null}
             <LinksPanel
               node={primary && !virtual ? primary.n : null}
               boards={boards}
@@ -1035,20 +1296,9 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
               />
             ) : null}
           </>
-        ) : !primary || !geom ? (activeBoard ? (
-          <BoardPanel
-            name={activeBoard.header.name}
-            w={activeBoard.nodes[0]?.w ?? 0}
-            h={activeBoard.nodes[0]?.h ?? 0}
-            device={activeBoard.header.dev ? `${ke(`device.${kindOf(activeBoard.header.dev)}`)} ${DEVICE_SIZES[kindOf(activeBoard.header.dev)].w}` : undefined}
-            status={activeBoard.header.status}
-            dirty={p.dirty.has(activeBoard.header.id)}
-            canEdit={canEdit}
-            onRename={(v) => edit((b) => ({ ...b, header: { ...b.header, name: v }, nodes: b.nodes.map((n, i) => (i === 0 ? { ...n, name: v } : n)) }))}
-            onSize={(w, h) => edit((b) => (b.nodes[0] ? setFields(b, b.nodes[0].id, { w, h, layoutSizingHorizontal: "FIXED", layoutSizingVertical: "FIXED" }) : b))}
-          />
-        ) : <p className="text-meta text-muted-foreground">{t("structure.designCanvas.panel.none")}</p>) : (
+        ) : !primary || !geom ? (activeBoard ? boardPanel(false) : <p className="text-meta text-muted-foreground">{t("structure.designCanvas.panel.none")}</p>) : (
           <Inspector
+            head={singleRoot ? boardPanel(true) : undefined}
             nodes={selNodes.map((r) => r.n)}
             canEdit={canEdit}
             notes={notes}
@@ -1062,7 +1312,10 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
             noteFocus={noteFocus}
           />
         )}
+        </div>
       </aside>
+      ) : null}
+      </div>
     </div>
   )
 }

@@ -1,16 +1,14 @@
 "use client"
 
-import { useState, useEffect, useCallback, useRef, useMemo, memo, forwardRef, useImperativeHandle } from "react"
+import { useState, useEffect, useCallback, useRef, useMemo, memo, forwardRef, useImperativeHandle, type ComponentType, type ReactNode } from "react"
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { atom } from "jotai"
-import { HiChevronRight } from "react-icons/hi2"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { getQueryKey } from "@trpc/react-query"
 import { trpc, trpcClient } from "@/lib/trpc"
 import { useT } from "../../../lib/i18n"
-import { UnknownFileIcon } from "@/icons/framework-icons"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -21,12 +19,24 @@ import {
 import { RenameDialog } from "@/components/rename-dialog"
 import { preferredEditorAtom } from "@/lib/atoms"
 import { getAppOption } from "@/components/open-in-button"
-import { getFileIconByExtension } from "../../agents/mentions/agents-file-mention"
+import { ChevronRight, FileAudio, FileCode, FileIcon, FileImage, FileJson, FileText, FileVideo, FileWarning, Folder, FolderOpen, FolderSearch, MoreHorizontal } from "../../../icons/gora"
 import { fileSearchDialogOpenAtom } from "../../agents/atoms"
 import { fileTreeExpandedAtomFamily } from "../atoms"
 import { confirmDialog } from "../../../components/ui/confirm-dialog"
 import { SkeletonRows } from "../../../components/ui/skeleton-list"
-import { buildLazyTree, dirsToList, treeListingState, type DirEntry, type FileTreeNode } from "./files-tree-lazy"
+import {
+  DEFAULT_FILES_VIEW,
+  ancestorsOf,
+  buildLazyTree,
+  dirsToList,
+  fileKind,
+  matchRange,
+  treeListingState,
+  type DirEntry,
+  type FileKind,
+  type FileTreeNode,
+  type FilesView,
+} from "./files-tree-lazy"
 
 // ============================================================================
 // Types
@@ -40,6 +50,16 @@ interface FilesTabProps {
   /** Absolute path of the file currently open in file viewer (for highlight sync) */
   currentViewerFilePath?: string | null
   className?: string
+  /** The owner's order of a level and whether service entries are listed */
+  view?: FilesView
+  /** A name to look for: while it is not empty the matches (the whole project) replace the tree */
+  filter?: string
+  /** Rows a finger can hit (44 px) and the row's «⋯» always on screen */
+  touch?: boolean
+  /** The entry the cursor is on, relative to the project (null: none): the breadcrumbs follow it */
+  onCursorChange?: (path: string | null) => void
+  /** A folder was picked among the matches: the tree shows it, so the filter should go */
+  onLeaveFilter?: () => void
 }
 
 export interface FilesTabHandle {
@@ -47,15 +67,37 @@ export interface FilesTabHandle {
   openSearch: () => void
   /** true when all folders are expanded */
   isAllExpanded: boolean
+  /** Open the folders above an entry, put the cursor on it and scroll to it ("" = the top of the tree) */
+  reveal: (path: string) => void
+  /** Close every folder */
+  collapseAll: () => void
+  /** List the open folders again */
+  refresh: () => void
+  /** Keys typed in the filter field that belong to the list of matches (↑ ↓ Enter). True when the key was used */
+  filterKey: (key: string) => boolean
 }
 
-const INDENT_PX = 12
+/** One step of the tree's indent; the row's own padding comes first */
+const INDENT_PX = 14
+const ROW_PAD_PX = 6
+/** At most this many matches are listed: enough to see that the name is too short, few enough to scan */
+const MAX_MATCHES = 200
 
 // Static noop atom to avoid creating a family entry for "__noop__"
 const noopExpandedAtom = atom<string[] | null, [string[]], void>(
   null,
   () => {}, // noop write
 )
+
+const KIND_ICONS: Record<FileKind, ComponentType<{ className?: string }>> = {
+  code: FileCode,
+  data: FileJson,
+  text: FileText,
+  image: FileImage,
+  audio: FileAudio,
+  video: FileVideo,
+  other: FileIcon,
+}
 
 // ============================================================================
 // Helpers
@@ -80,19 +122,24 @@ function collectRootFolderPaths(nodes: FileTreeNode[]): Set<string> {
   return s
 }
 
+interface VisibleRow {
+  node: FileTreeNode
+  depth: number
+}
+
 /** Flatten tree into visible-order list respecting expanded state */
 function flattenVisible(
   nodes: FileTreeNode[],
   expanded: Set<string>,
-): FileTreeNode[] {
-  const out: FileTreeNode[] = []
-  ;(function walk(list: FileTreeNode[]) {
+): VisibleRow[] {
+  const out: VisibleRow[] = []
+  ;(function walk(list: FileTreeNode[], depth: number) {
     for (const n of list) {
-      out.push(n)
+      out.push({ node: n, depth })
       if (n.type === "folder" && n.children && expanded.has(n.path))
-        walk(n.children)
+        walk(n.children, depth + 1)
     }
-  })(nodes)
+  })(nodes, 0)
   return out
 }
 
@@ -102,174 +149,164 @@ function parentPath(p: string): string | null {
 }
 
 // ============================================================================
-// TreeNode — receives only primitive/stable props for effective memo
+// Rows
 // ============================================================================
 
-const TreeNode = memo(function TreeNode({
+const ROW_BASE = "group/row relative mx-1.5 flex cursor-pointer select-none items-center gap-1.5 rounded-md pr-1"
+
+function rowTone(focused: boolean, active: boolean, muted: boolean | undefined): string {
+  return cn(
+    focused ? "bg-foreground/[0.08]" : active ? "bg-foreground/[0.06]" : "hover:bg-foreground/[0.04]",
+    active ? "font-medium text-foreground" : muted ? "text-muted-foreground" : "text-foreground",
+  )
+}
+
+/** The row's «⋯»: opens the same menu as a right click, at the button (a phone and the web have no right click). */
+function RowMenuButton({ label, touch }: { label: string; touch: boolean }) {
+  return (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-label={label}
+      data-files-row-menu=""
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={(e) => {
+        e.stopPropagation()
+        const box = e.currentTarget.getBoundingClientRect()
+        e.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: box.left, clientY: box.bottom }))
+      }}
+      className={cn(
+        "ml-auto flex flex-shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground",
+        touch ? "size-9 opacity-60" : "size-5 opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 group-data-[cursor]/row:opacity-100",
+      )}
+    >
+      <MoreHorizontal className="size-4" />
+    </button>
+  )
+}
+
+const TreeRow = memo(function TreeRow({
   node,
-  level,
-  focusedPath,
-  activePath,
-  isExpanded,
-  editorLabel,
-  isPathExpanded,
-  onToggleExpand,
-  onActivate,
-  onFocus,
-  onContextAction,
-  treeRef,
+  depth,
+  focused,
+  active,
+  expanded,
+  touch,
+  menuLabel,
+  onRowClick,
 }: {
   node: FileTreeNode
-  level: number
-  focusedPath: string | null
-  activePath: string | null
-  /** Whether THIS folder node is expanded (ignored for files) */
-  isExpanded: boolean
-  editorLabel: string
-  /** Callback to check if a child path is expanded */
-  isPathExpanded: (path: string) => boolean
-  onToggleExpand: (path: string) => void
-  onActivate: (path: string) => void
-  onFocus: (path: string) => void
-  onContextAction: (action: string, node: FileTreeNode) => void
-  treeRef: React.RefObject<HTMLDivElement | null>
+  depth: number
+  focused: boolean
+  active: boolean
+  expanded: boolean
+  touch: boolean
+  menuLabel: string
+  onRowClick: (node: FileTreeNode) => void
 }) {
-  const t = useT()
-  const isFolder = node.type === "folder" && !!node.children
-  const isFocused = focusedPath === node.path
-  const isActive = !isFocused && activePath === node.path
-  const rowRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (isFocused && rowRef.current) {
-      rowRef.current.scrollIntoView({ block: "nearest" })
-    }
-  }, [isFocused])
-
-  const handleMouseDown = useCallback((e: React.MouseEvent) => {
-    // Prevent this row from stealing DOM focus from the tree container
-    e.preventDefault()
-  }, [])
-
-  const handleClick = useCallback(() => {
-    onFocus(node.path)
-    if (isFolder) {
-      onToggleExpand(node.path)
-    } else {
-      onActivate(node.path)
-    }
-    // Ensure the tree container has DOM focus so keyboard navigation works
-    treeRef.current?.focus()
-  }, [isFolder, onToggleExpand, onActivate, onFocus, node.path, treeRef])
-
-  const FileIcon = !isFolder
-    ? (getFileIconByExtension(node.name) ?? UnknownFileIcon)
-    : null
-
+  const isFolder = node.type === "folder"
+  const Icon = isFolder ? (expanded ? FolderOpen : Folder) : KIND_ICONS[fileKind(node.name)]
   return (
-    <>
-      <ContextMenu>
-        <ContextMenuTrigger
-          asChild
-          onPointerDown={(e) => {
-            // Only allow right-click (context menu) through.
-            // For left-click, prevent ContextMenuTrigger from stealing focus.
-            if (e.button !== 2) e.preventDefault()
-          }}
-        >
-          <div
-            ref={rowRef}
-            role="treeitem"
-            aria-expanded={isFolder ? isExpanded : undefined}
-            onMouseDown={handleMouseDown}
-            onClick={handleClick}
-            className={cn(
-              "flex items-center h-5 w-full cursor-pointer select-none",
-              node.muted && "opacity-60",
-              isFocused
-                ? "bg-accent text-accent-foreground"
-                : isActive
-                  ? "bg-accent/50 text-accent-foreground"
-                  : "text-foreground hover:bg-accent/50",
-            )}
-            style={{ paddingLeft: level * INDENT_PX }}
-          >
-            <span className="w-4 h-full flex items-center justify-center shrink-0">
-              {isFolder ? (
-                <HiChevronRight
-                  className={cn(
-                    "size-3 text-muted-foreground transition-transform duration-150",
-                    isExpanded && "rotate-90",
-                  )}
-                />
-              ) : (
-                FileIcon && <FileIcon className="size-4 text-muted-foreground" />
-              )}
-            </span>
-            <span className="ml-1 text-meta truncate min-w-0">{node.name}</span>
-          </div>
-        </ContextMenuTrigger>
-        <ContextMenuContent className="w-52">
-          {!isFolder && (
-            <>
-              <ContextMenuItem onClick={() => onContextAction("open-preview", node)}>
-                {t("shell.filesTab.openInPreview")}
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-            </>
-          )}
-          <ContextMenuItem onClick={() => onContextAction("mention", node)}>
-            {t("shell.filesTab.addToChat")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => onContextAction("open-editor", node)}>
-            {t("shell.filesTab.openIn", { editor: editorLabel })}
-          </ContextMenuItem>
-          <ContextMenuItem onClick={() => onContextAction("reveal-finder", node)}>
-            {t("shell.filesTab.reveal")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => onContextAction("copy-path", node)}>
-            {t("shell.filesTab.copyPath")}
-          </ContextMenuItem>
-          <ContextMenuItem onClick={() => onContextAction("copy-relative", node)}>
-            {t("shell.filesTab.copyRelativePath")}
-          </ContextMenuItem>
-          <ContextMenuSeparator />
-          <ContextMenuItem onClick={() => onContextAction("rename", node)}>
-            {t("shell.filesTab.renameEllipsis")}
-          </ContextMenuItem>
-          <ContextMenuItem
-            onClick={() => onContextAction("delete", node)}
-            className="data-[highlighted]:bg-negative/10 data-[highlighted]:text-negative"
-          >
-            {t("common.delete")}
-          </ContextMenuItem>
-        </ContextMenuContent>
-      </ContextMenu>
-
-      {isFolder &&
-        isExpanded &&
-        node.children!.map((child) => (
-          <TreeNode
-            key={child.id}
-            node={child}
-            level={level + 1}
-            focusedPath={focusedPath}
-            activePath={activePath}
-            isExpanded={child.type === "folder" && !!child.children && isPathExpanded(child.path)}
-            editorLabel={editorLabel}
-            isPathExpanded={isPathExpanded}
-            onToggleExpand={onToggleExpand}
-            onActivate={onActivate}
-            onFocus={onFocus}
-            onContextAction={onContextAction}
-            treeRef={treeRef}
-          />
-        ))}
-    </>
+    <div
+      role="treeitem"
+      aria-level={depth + 1}
+      aria-expanded={isFolder ? expanded : undefined}
+      aria-selected={active}
+      data-path={node.path}
+      data-kind={node.type}
+      data-cursor={focused ? "" : undefined}
+      // The tree keeps the DOM focus (its keys work), a row never takes it
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => onRowClick(node)}
+      className={cn(ROW_BASE, touch ? "h-11 text-body" : "h-[26px] text-caption", rowTone(focused, active, node.muted))}
+      style={{ paddingLeft: ROW_PAD_PX + depth * INDENT_PX }}
+    >
+      {/* Indent guides: one hairline per level above this row, under the parent's chevron */}
+      {Array.from({ length: depth }, (_, level) => (
+        <span key={level} aria-hidden className="pointer-events-none absolute inset-y-0 w-px bg-hairline" style={{ left: ROW_PAD_PX + level * INDENT_PX + 7 }} />
+      ))}
+      <span className="flex size-4 flex-shrink-0 items-center justify-center">
+        {isFolder && <ChevronRight className={cn("size-3 text-muted-foreground transition-transform duration-150", expanded && "rotate-90")} />}
+      </span>
+      <Icon className="size-4 flex-shrink-0 text-muted-foreground" />
+      <span className="min-w-0 truncate">{node.name}</span>
+      <RowMenuButton label={menuLabel} touch={touch} />
+    </div>
   )
 })
+
+/** A match of the filter: the name (the matched part stands out) and, dimmed, the folder it lies in. */
+const MatchRow = memo(function MatchRow({
+  node,
+  query,
+  focused,
+  active,
+  touch,
+  menuLabel,
+  onRowClick,
+}: {
+  node: FileTreeNode
+  query: string
+  focused: boolean
+  active: boolean
+  touch: boolean
+  menuLabel: string
+  onRowClick: (node: FileTreeNode) => void
+}) {
+  const isFolder = node.type === "folder"
+  const Icon = isFolder ? Folder : KIND_ICONS[fileKind(node.name)]
+  const range = matchRange(node.name, query)
+  const slash = node.path.lastIndexOf("/")
+  const where = slash > 0 ? node.path.slice(0, slash) : ""
+  return (
+    <div
+      role="option"
+      aria-selected={focused}
+      data-path={node.path}
+      data-kind={node.type}
+      data-cursor={focused ? "" : undefined}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => onRowClick(node)}
+      className={cn(ROW_BASE, "pl-2", touch ? "h-11 text-body" : "h-[26px] text-caption", rowTone(focused, active, false))}
+    >
+      <Icon className="size-4 flex-shrink-0 text-muted-foreground" />
+      <span className="max-w-[62%] flex-shrink-0 truncate">
+        {range ? (
+          <>
+            {node.name.slice(0, range[0])}
+            <span className="font-semibold">{node.name.slice(range[0], range[1])}</span>
+            {node.name.slice(range[1])}
+          </>
+        ) : (
+          node.name
+        )}
+      </span>
+      {where && <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">{where}</span>}
+      <RowMenuButton label={menuLabel} touch={touch} />
+    </div>
+  )
+})
+
+/** What the area says when there are no rows: an icon, one line, a hint and at most one action. */
+function TreeNotice({ icon, title, body, action, kind }: { icon: ReactNode; title: string; body?: string; action?: ReactNode; kind: string }) {
+  return (
+    <div data-files-empty={kind} className="flex flex-col items-center gap-1.5 px-6 py-10 text-center">
+      <span className="mb-1 text-muted-foreground [&_svg]:size-6">{icon}</span>
+      <p className="text-caption font-medium text-foreground">{title}</p>
+      {body && <p className="max-w-[280px] text-meta text-muted-foreground">{body}</p>}
+      {action && <div className="mt-2">{action}</div>}
+    </div>
+  )
+}
+
+function useDebounced<T>(value: T, ms: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), ms)
+    return () => clearTimeout(timer)
+  }, [value, ms])
+  return debounced
+}
 
 // ============================================================================
 // FilesTab
@@ -281,6 +318,11 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
   onExpandedStateChange,
   currentViewerFilePath,
   className,
+  view = DEFAULT_FILES_VIEW,
+  filter = "",
+  touch = false,
+  onCursorChange,
+  onLeaveFilter,
 }, ref) {
   const t = useT()
   // activePath = file currently open in viewer (secondary highlight), derived from prop
@@ -295,6 +337,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
   // focusedPath = keyboard/click cursor (primary highlight)
   const [focusedPath, setFocusedPath] = useState<string | null>(null)
   const treeRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const setFileSearchOpen = useSetAtom(fileSearchDialogOpenAtom)
 
   // Persisted expanded paths (per worktree, survives reloads)
@@ -397,7 +440,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     }
   }, [worktreePath, refreshListing])
 
-  const tree = useMemo(() => buildLazyTree(listed), [listed])
+  const tree = useMemo(() => buildLazyTree(listed, "", view), [listed, view])
   const listingState = treeListingState(listed, rootFailed)
 
   // Auto-expand root folders on first visit (storedExpanded === null means never set)
@@ -415,6 +458,10 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
   )
 
   // ---- Actions ----
+
+  const toggleExpandOpen = useCallback((path: string) => {
+    setExpandedPaths((prev) => (prev.has(path) ? prev : new Set(prev).add(path)))
+  }, [setExpandedPaths])
 
   const toggleExpand = useCallback((path: string) => {
     setExpandedPaths((prev) => {
@@ -437,6 +484,40 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
   const openSearch = useCallback(() => {
     setFileSearchOpen(true)
   }, [setFileSearchOpen])
+
+  // ---- Filter: matches by name over the whole project (files.search), in place of the tree ----
+  const query = useDebounced(filter.trim(), 140)
+  const filtering = filter.trim().length > 0
+  const matchesQuery = trpc.files.search.useQuery(
+    { projectPath, query, limit: MAX_MATCHES },
+    { enabled: !!worktreePath && query.length > 0, placeholderData: (prev) => prev, staleTime: 10_000 },
+  )
+  const matches = useMemo<FileTreeNode[]>(
+    () =>
+      filtering && query
+        ? (matchesQuery.data ?? []).map((m) => ({ id: m.id, name: m.label, type: m.type, path: m.path }))
+        : [],
+    [filtering, query, matchesQuery.data],
+  )
+  const matchesPending = filtering && (query !== filter.trim() || (matchesQuery.isFetching && !matchesQuery.data))
+  // The cursor among the matches is their own: the tree keeps its place for when the filter goes
+  const [matchCursor, setMatchCursor] = useState(0)
+  useEffect(() => setMatchCursor(0), [query])
+
+  /** Open the folders above an entry, put the cursor on it; the row scrolls into view once it is listed. */
+  const reveal = useCallback((path: string) => {
+    if (!path) {
+      setFocusedPath(null)
+      scrollRef.current?.scrollTo({ top: 0 })
+      return
+    }
+    setExpandedPaths((prev) => {
+      const next = new Set(prev)
+      for (const dir of ancestorsOf(path)) next.add(dir)
+      return next
+    })
+    setFocusedPath(path)
+  }, [setExpandedPaths])
 
   // Proper subset check: all folder paths must be in expanded set
   const isAllExpanded = useMemo(() => {
@@ -463,12 +544,55 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     onExpandedStateChange?.(isAllExpanded)
   }, [isAllExpanded, onExpandedStateChange])
 
+  const collapseAll = useCallback(() => {
+    setFocusedPath(null)
+    setExpandedPaths(new Set())
+  }, [setExpandedPaths])
+
+  const pickMatch = useCallback((node: FileTreeNode) => {
+    if (node.type === "file") {
+      activateFile(node.path)
+      return
+    }
+    // A folder: the tree is where it is looked at
+    reveal(node.path)
+    toggleExpandOpen(node.path)
+    onLeaveFilter?.()
+  }, [activateFile, reveal, toggleExpandOpen, onLeaveFilter])
+
+  const filterKey = useCallback((key: string): boolean => {
+    if (!filtering || matches.length === 0) return false
+    if (key === "ArrowDown") setMatchCursor((i) => Math.min(i + 1, matches.length - 1))
+    else if (key === "ArrowUp") setMatchCursor((i) => Math.max(i - 1, 0))
+    else if (key === "Enter") pickMatch(matches[Math.min(matchCursor, matches.length - 1)]!)
+    else return false
+    return true
+  }, [filtering, matches, matchCursor, pickMatch])
+
   // Expose actions to parent
   useImperativeHandle(ref, () => ({
     toggleExpandCollapse,
     openSearch,
     isAllExpanded,
-  }), [toggleExpandCollapse, openSearch, isAllExpanded])
+    reveal,
+    collapseAll,
+    refresh: refreshListing,
+    filterKey,
+  }), [toggleExpandCollapse, openSearch, isAllExpanded, reveal, collapseAll, refreshListing, filterKey])
+
+  // The breadcrumbs follow the cursor
+  useEffect(() => {
+    onCursorChange?.(focusedPath)
+  }, [focusedPath, onCursorChange])
+
+  // The row under the cursor stays on screen (also once a revealed entry's folder has been listed)
+  const cursorPath = filtering ? (matches[matchCursor]?.path ?? null) : focusedPath
+  const rowCount = filtering ? matches.length : visibleNodes.length
+  useEffect(() => {
+    if (!cursorPath) return
+    const row = scrollRef.current?.querySelector<HTMLElement>("[data-cursor]")
+    row?.scrollIntoView?.({ block: "nearest" })
+  }, [cursorPath, rowCount])
 
   // ---- Context Menu Actions ----
 
@@ -487,6 +611,11 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     switch (action) {
       case "open-preview":
         activateFile(node.path)
+        break
+
+      case "reveal-tree":
+        reveal(node.path)
+        onLeaveFilter?.()
         break
 
       case "mention": {
@@ -549,7 +678,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
         break
       }
     }
-  }, [toAbsolute, activateFile, openInAppMutation, openInFinderMutation, preferredEditor, deleteMutation, invalidateFiles, t])
+  }, [toAbsolute, activateFile, reveal, onLeaveFilter, openInAppMutation, openInFinderMutation, preferredEditor, deleteMutation, invalidateFiles, t])
 
   const handleRenameSave = useCallback(async (newName: string) => {
     if (!renameTarget || !worktreePath) return
@@ -607,12 +736,12 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
       if (visibleNodes.length === 0) return
 
       const idx = focusedPath
-        ? visibleNodes.findIndex((n) => n.path === focusedPath)
+        ? visibleNodes.findIndex((row) => row.node.path === focusedPath)
         : -1
 
       const focusIndex = (i: number) => {
         const clamped = Math.max(0, Math.min(i, visibleNodes.length - 1))
-        setFocusedPath(visibleNodes[clamped]!.path)
+        setFocusedPath(visibleNodes[clamped]!.node.path)
       }
 
       switch (e.key) {
@@ -630,7 +759,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
           e.preventDefault()
           if (idx < 0) break
           {
-            const node = visibleNodes[idx]!
+            const node = visibleNodes[idx]!.node
             if (node.type === "folder" && node.children) {
               if (!expandedPaths.has(node.path)) {
                 toggleExpand(node.path)
@@ -646,7 +775,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
           e.preventDefault()
           if (idx < 0) break
           {
-            const node = visibleNodes[idx]!
+            const node = visibleNodes[idx]!.node
             if (
               node.type === "folder" &&
               node.children &&
@@ -665,7 +794,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
           e.preventDefault()
           if (idx < 0) break
           {
-            const node = visibleNodes[idx]!
+            const node = visibleNodes[idx]!.node
             if (node.type === "folder") {
               toggleExpand(node.path)
               refocusTree()
@@ -680,7 +809,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
           e.preventDefault()
           if (idx < 0) break
           {
-            const node = visibleNodes[idx]!
+            const node = visibleNodes[idx]!.node
             if (node.type === "file") {
               activateFile(node.path)
               refocusTree()
@@ -689,6 +818,18 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
               refocusTree()
             }
           }
+          break
+
+        case "F2":
+          if (idx < 0) break
+          e.preventDefault()
+          setRenameTarget(visibleNodes[idx]!.node)
+          break
+
+        case "Delete":
+          if (idx < 0) break
+          e.preventDefault()
+          handleContextAction("delete", visibleNodes[idx]!.node)
           break
 
         case "Home":
@@ -704,7 +845,7 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
         case "*":
           e.preventDefault()
           if (idx >= 0) {
-            const node = visibleNodes[idx]!
+            const node = visibleNodes[idx]!.node
             if (node.type === "folder" && node.children) {
               setExpandedPaths((prev) => {
                 const next = new Set(prev)
@@ -725,11 +866,44 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
           break
       }
     },
-    [visibleNodes, focusedPath, expandedPaths, toggleExpand, activateFile, refocusTree, setExpandedPaths],
+    [visibleNodes, focusedPath, expandedPaths, toggleExpand, activateFile, refocusTree, setExpandedPaths, handleContextAction],
   )
 
   // Stable close callback for RenameDialog
   const handleRenameClose = useCallback(() => setRenameTarget(null), [])
+
+  // ---- Rows and the one menu they share ----
+
+  const handleRowClick = useCallback((node: FileTreeNode) => {
+    setFocusedPath(node.path)
+    if (node.type === "folder") toggleExpand(node.path)
+    else activateFile(node.path)
+    // Ensure the tree container has DOM focus so keyboard navigation works
+    treeRef.current?.focus()
+  }, [toggleExpand, activateFile])
+
+  /** The entry the menu is about: the row under the pointer when it opened (one menu for every row) */
+  const [menuNode, setMenuNode] = useState<FileTreeNode | null>(null)
+  const nodeByPath = useMemo(() => {
+    const map = new Map<string, FileTreeNode>()
+    for (const row of visibleNodes) map.set(row.node.path, row.node)
+    for (const node of matches) map.set(node.path, node)
+    return map
+  }, [visibleNodes, matches])
+  const handleContextMenu = useCallback((e: React.MouseEvent) => {
+    const row = (e.target as Element).closest<HTMLElement>("[data-path]")
+    const node = row ? nodeByPath.get(row.dataset.path!) : undefined
+    if (!node) {
+      // Nothing under the pointer: no menu of ours (and Radix opens none)
+      e.preventDefault()
+      return
+    }
+    setMenuNode(node)
+    if (!filtering) setFocusedPath(node.path)
+  }, [nodeByPath, filtering])
+  const menuAction = (action: string) => () => {
+    if (menuNode) handleContextAction(action, menuNode)
+  }
 
   // ---- Render ----
 
@@ -741,50 +915,102 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
     )
   }
 
+  const refreshButton = (
+    <button type="button" onClick={refreshListing} className="rounded-md border border-hairline px-2.5 py-1 text-meta text-foreground transition-colors hover:bg-foreground/[0.06]">
+      {t("shell.filesTab.refresh")}
+    </button>
+  )
+  const menuLabel = t("shell.filesTab.rowActions")
+
+  let body: ReactNode
+  if (filtering) {
+    body =
+      matches.length > 0 ? (
+        <div role="listbox" aria-label={t("shell.filesTab.matches")} data-files-matches="" className={cn("flex flex-col gap-px pt-1", matchesPending && "opacity-60")}>
+          {matches.map((node, index) => (
+            <MatchRow
+              key={node.id}
+              node={node}
+              query={query}
+              focused={index === matchCursor}
+              active={activePath === node.path}
+              touch={touch}
+              menuLabel={menuLabel}
+              onRowClick={pickMatch}
+            />
+          ))}
+          {matches.length >= MAX_MATCHES && <p className="px-3.5 py-2 text-meta text-muted-foreground">{t("shell.filesTab.matchesCapped", { count: MAX_MATCHES })}</p>}
+        </div>
+      ) : matchesPending ? (
+        <SkeletonRows rows={6} variant="line" label={t("shell.filesTab.searching")} className="p-1" />
+      ) : (
+        <TreeNotice kind="no-matches" icon={<FolderSearch />} title={t("shell.filesTab.noMatchesTitle", { query: filter.trim() })} body={t("shell.filesTab.noMatchesBody")} />
+      )
+  } else if (tree.length === 0) {
+    // Loading only until the root is listed: an empty (or non-git) folder is a finished listing, not a pending one.
+    body =
+      listingState === "loading" ? (
+        <SkeletonRows rows={8} variant="line" label={t("shell.filesTab.loadingFiles")} className="p-1" />
+      ) : listingState === "failed" ? (
+        <TreeNotice kind="failed" icon={<FileWarning />} title={t("shell.filesTab.loadFailed")} body={t("shell.filesTab.loadFailedBody")} action={refreshButton} />
+      ) : (
+        <TreeNotice kind="empty" icon={<FolderOpen />} title={t("shell.filesTab.emptyTitle")} body={t("shell.filesTab.emptyBody")} action={refreshButton} />
+      )
+  } else {
+    body = (
+      <div
+        ref={treeRef}
+        role="tree"
+        tabIndex={0}
+        onKeyDown={handleKeyDown}
+        className="flex flex-col gap-px pt-1 outline-none"
+      >
+        {visibleNodes.map(({ node, depth }) => (
+          <TreeRow
+            key={node.id}
+            node={node}
+            depth={depth}
+            focused={focusedPath === node.path}
+            active={activePath === node.path}
+            expanded={node.type === "folder" && expandedPaths.has(node.path)}
+            touch={touch}
+            menuLabel={menuLabel}
+            onRowClick={handleRowClick}
+          />
+        ))}
+      </div>
+    )
+  }
+
   return (
     <div className={cn("flex flex-col h-full min-w-0 overflow-hidden", className)}>
-      <div className="flex-1 overflow-y-auto pb-2">
-        {tree.length === 0 ? (
-          // Loading only until the root is listed: an empty (or non-git) folder is a finished listing, not a pending one.
-          listingState !== "loading" ? (
-            <div data-files-empty={listingState} className="flex flex-col items-start gap-2 p-3 text-meta text-muted-foreground">
-              <p className="font-medium text-foreground">{listingState === "failed" ? t("shell.filesTab.loadFailed") : t("shell.filesTab.emptyTitle")}</p>
-              {listingState === "empty" && <p>{t("shell.filesTab.emptyBody")}</p>}
-              <button type="button" onClick={refreshListing} className="rounded-md border border-hairline px-2 py-1 text-foreground hover:bg-accent">
-                {t("shell.filesTab.refresh")}
-              </button>
-            </div>
-          ) : (
-            <SkeletonRows rows={8} variant="line" label={t("shell.filesTab.loadingFiles")} className="p-1" />
-          )
-        ) : (
-          <div
-            ref={treeRef}
-            role="tree"
-            tabIndex={0}
-            onKeyDown={handleKeyDown}
-            className="outline-none px-2 pt-1"
-          >
-            {tree.map((node) => (
-              <TreeNode
-                key={node.id}
-                node={node}
-                level={0}
-                focusedPath={focusedPath}
-                activePath={activePath}
-                isExpanded={node.type === "folder" && !!node.children && expandedPaths.has(node.path)}
-                editorLabel={editorLabel}
-                isPathExpanded={isPathExpanded}
-                onToggleExpand={toggleExpand}
-                onActivate={activateFile}
-                onFocus={setFocusedPath}
-                onContextAction={handleContextAction}
-                treeRef={treeRef}
-              />
-            ))}
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          <div ref={scrollRef} onContextMenu={handleContextMenu} className="flex-1 overflow-y-auto overflow-x-hidden pb-2">
+            {body}
           </div>
+        </ContextMenuTrigger>
+        {menuNode && (
+          <ContextMenuContent className="w-56">
+            {menuNode.type === "file" && (
+              <ContextMenuItem onClick={menuAction("open-preview")}>{t("shell.filesTab.openInPreview")}</ContextMenuItem>
+            )}
+            {filtering && <ContextMenuItem onClick={menuAction("reveal-tree")}>{t("shell.filesTab.revealInTree")}</ContextMenuItem>}
+            <ContextMenuItem onClick={menuAction("mention")}>{t("shell.filesTab.addToChat")}</ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={menuAction("open-editor")}>{t("shell.filesTab.openIn", { editor: editorLabel })}</ContextMenuItem>
+            <ContextMenuItem onClick={menuAction("reveal-finder")}>{t("shell.filesTab.reveal")}</ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={menuAction("copy-path")}>{t("shell.filesTab.copyPath")}</ContextMenuItem>
+            <ContextMenuItem onClick={menuAction("copy-relative")}>{t("shell.filesTab.copyRelativePath")}</ContextMenuItem>
+            <ContextMenuSeparator />
+            <ContextMenuItem onClick={menuAction("rename")}>{t("shell.filesTab.renameEllipsis")}</ContextMenuItem>
+            <ContextMenuItem onClick={menuAction("delete")} className="data-[highlighted]:bg-negative/10 data-[highlighted]:text-negative">
+              {t("shell.filesTab.deleteEllipsis")}
+            </ContextMenuItem>
+          </ContextMenuContent>
         )}
-      </div>
+      </ContextMenu>
 
       {/* Rename Dialog */}
       <RenameDialog

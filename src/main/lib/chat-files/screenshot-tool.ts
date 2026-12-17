@@ -202,6 +202,8 @@ export interface CaptureRequest {
   onBlocked?: (url: string) => void
   /** Run no script of the page (a design from a stranger is only drawn, never run). */
   disableScripts?: boolean
+  /** Device pixel ratio of the picture (default 1; the canvas tool takes 2 so a 12 px text is readable). */
+  scale?: number
 }
 
 const MAX_FULL_PAGE_HEIGHT = 16_000
@@ -318,7 +320,7 @@ export async function captureDetailed(request: CaptureRequest, browser: BrowserI
     await send("Page.enable")
     if (request.disableScripts) await send("Emulation.setScriptExecutionDisabled", { value: true })
     await send("Page.setLifecycleEventsEnabled", { enabled: true })
-    await send("Emulation.setDeviceMetricsOverride", { width: request.width, height: request.height, deviceScaleFactor: 1, mobile: false })
+    await send("Emulation.setDeviceMetricsOverride", { width: request.width, height: request.height, deviceScaleFactor: Math.min(3, Math.max(1, request.scale ?? 1)), mobile: false })
     let idle: () => void = () => {}
     const idled = new Promise<void>((resolve) => { idle = resolve })
     cdp.on("Page.lifecycleEvent", (params, session) => { if (session === sessionId && params.name === "networkIdle") idle() })

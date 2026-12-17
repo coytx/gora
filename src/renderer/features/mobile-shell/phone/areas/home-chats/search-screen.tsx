@@ -1,6 +1,6 @@
 import { useAtomValue, useSetAtom } from "jotai"
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import { BackgroundTasks, FolderOpen, MessageSquare, NotebookPen, ProjectsIcon, Search, X } from "../../../../../icons/gora"
+import { TaskBoard, FolderOpen, MessageSquare, NotebookPen, ProjectsIcon, Search, X } from "../../../../../icons/gora"
 import { useT } from "../../../../../lib/i18n"
 import { trpc } from "../../../../../lib/trpc"
 import { effectiveRail, isSectionOn } from "../../../../../../shared/modules"
@@ -138,7 +138,7 @@ export function SearchScreen(_props: PhoneScreenProps) {
   )
 }
 
-const SECTION_ICONS: Record<string, typeof Search> = { board: BackgroundTasks, projects: ProjectsIcon }
+const SECTION_ICONS: Record<string, typeof Search> = { board: TaskBoard, projects: ProjectsIcon }
 
 function Hit({ result, onOpen }: { result: SearchResult; onOpen: () => void }) {
   const ref = result.ref

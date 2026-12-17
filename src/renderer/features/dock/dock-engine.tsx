@@ -330,6 +330,8 @@ function DockAddTab({ group }: IDockviewHeaderActionsProps) {
   const { items, closedTabs, onOpenTab } = useEngine()
   if (closedTabs.length === 0) return null
   const into = group.activePanel?.id
+  // News on a tab that is not in the strip (a new background task, a new plan) shows on «+», where that tab is
+  const hasNew = closedTabs.some((id) => items[id]?.dot)
   return (
     <div className="flex h-full flex-shrink-0 items-center pl-0.5">
       <DropdownMenu>
@@ -341,9 +343,10 @@ function DockAddTab({ group }: IDockviewHeaderActionsProps) {
                 size="icon"
                 aria-label={t("macDock.dock.addTab")}
                 data-dock-add-tab=""
-                className="size-7 flex-shrink-0 rounded-sm p-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+                className="relative size-7 flex-shrink-0 rounded-sm p-0 text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
               >
                 <Plus className="size-4" />
+                {hasNew && <span data-dock-add-dot="" aria-label={t("macDock.dock.hasNew")} className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" />}
               </Button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
@@ -358,7 +361,10 @@ function DockAddTab({ group }: IDockviewHeaderActionsProps) {
               <DropdownMenuItem key={id} data-dock-add-item={id} className="items-start gap-2.5 py-1.5" onSelect={() => onOpenTab(id, isTabId(into) ? into : undefined)}>
                 {Icon && <Icon className="mt-0.5 size-4 flex-shrink-0 text-muted-foreground" />}
                 <span className="flex min-w-0 flex-col">
-                  <span className="text-caption text-foreground">{tabName(item, id)}</span>
+                  <span className="flex items-center gap-1.5 text-caption text-foreground">
+                    {tabName(item, id)}
+                    {item?.dot && <span aria-label={t("macDock.dock.hasNew")} className="size-1.5 rounded-full bg-primary" />}
+                  </span>
                   {item?.description && <span className="text-meta text-muted-foreground">{item.description}</span>}
                 </span>
               </DropdownMenuItem>

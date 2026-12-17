@@ -4,7 +4,7 @@
  * without eyes can read a map. The same page the editor draws (`boardDocumentHtml`), no network.
  */
 import { captureDetailed, findBrowser, type BrowserInstall } from "../chat-files/screenshot-tool"
-import { presentationFontCss } from "../presentations/fonts"
+import { canvasFontCss } from "../presentations/fonts"
 import type { Box } from "../../../shared/design-canvas/geometry"
 import type { Board, CanvasNode } from "../../../shared/design-canvas/model"
 import { boardDocumentHtml, type RenderOptions } from "../../../shared/design-canvas/render"
@@ -15,19 +15,23 @@ root.querySelectorAll('[data-id]').forEach((e) => { const r = e.getBoundingClien
 const t = e.querySelector(':scope > [data-text]'); if (t) text[e.dataset.id] = [t.scrollWidth, t.scrollHeight, e.clientWidth, e.clientHeight] });
 boxes[root.dataset.id] = [0, 0, o.width, o.height]; return { boxes, text } })()`
 
+/** What the browser side takes besides the render options: the pixel ratio of the picture (the boxes stay in CSS pixels). */
+export type MeasureOptions = RenderOptions & { scale?: number; /** @font-face of the project's downloaded fonts (`projectFonts`), added to the page next to Geist; their families go in `fonts`. */ extraFontCss?: string }
+
 export interface BoardMeasure { png: Buffer; boxes: Record<string, Box>; text: Record<string, TextMetric>; width: number; height: number }
 
 const MAX_H = 6000
 
 /** Boards whose height hugs the content are laid out tall first, then taken again at their real height. */
-export async function measureBoardFull(board: Board, options: RenderOptions = {}, browser: BrowserInstall | null = findBrowser()): Promise<BoardMeasure> {
+export async function measureBoardFull(board: Board, options: MeasureOptions = {}, browser: BrowserInstall | null = findBrowser()): Promise<BoardMeasure> {
   if (!browser) throw new Error("no headless browser is installed on this machine")
-  const html = boardDocumentHtml(board, { ...options, fontCss: presentationFontCss() })
+  const { scale, extraFontCss, ...renderOptions } = options
+  const html = boardDocumentHtml(board, { ...renderOptions, fontCss: canvasFontCss() + (extraFontCss ?? "") })
   const root = board.nodes[0]!
   const width = Math.max(1, Math.round(root.w ?? 1))
   const hugV = root.layoutSizingVertical === "HUG" || !(root.h && root.h > 0)
   const take = async (height: number) => {
-    const { png, evaluated } = await captureDetailed({ target: { kind: "html", html }, width, height, fullPage: false, allowFile: () => false, isAllowedUrlHost: async () => false, timeoutMs: 60_000, evaluate: MEASURE }, browser)
+    const { png, evaluated } = await captureDetailed({ target: { kind: "html", html }, width, height, fullPage: false, allowFile: () => false, isAllowedUrlHost: async () => false, timeoutMs: 60_000, evaluate: MEASURE, ...(scale && scale > 1 ? { scale } : {}) }, browser)
     const raw = evaluated as { boxes: Record<string, number[]>; text: Record<string, number[]> }
     const boxes: Record<string, Box> = {}
     for (const [id, b] of Object.entries(raw.boxes)) boxes[id] = { x: b[0]!, y: b[1]!, w: b[2]!, h: b[3]! }
@@ -65,4 +69,25 @@ export function withMarks(board: Board, marks: ReadonlyArray<{ n: number; box: B
     extra.push({ id: `mt${n}`, type: "TEXT", name: `mark ${n}`, p: root.id, x, y: y + 3, w: 20, h: 14, layoutPositioning: "ABSOLUTE", characters: String(n), style: { fontFamily: "PT Sans", fontWeight: 700, fontSize: 11, textAlignHorizontal: "CENTER", textAutoResize: "NONE" }, fills: [{ type: "SOLID", color: "#ffffff" }] } as CanvasNode)
   }
   return { ...board, nodes: [...board.nodes, ...extra] }
+}
+
+const escHtml = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)
+export interface SheetItem { png: Buffer; width: number; height: number; label: string }
+
+/** All the boards of a page side by side in one picture (a contact sheet): a few columns, the name under each, boards scaled to one cell width. */
+export async function contactSheetPng(items: readonly SheetItem[], theme: "light" | "dark", browser: BrowserInstall | null = findBrowser()): Promise<{ png: Buffer; width: number; height: number }> {
+  if (!browser) throw new Error("no headless browser is installed on this machine")
+  const cols = Math.min(items.length, items.length <= 3 ? 3 : 6)
+  const cell = items.length <= 3 ? 260 : 195
+  const gap = 12, label = 22, pad = 16
+  const scaled = items.map((i) => Math.round((i.height * cell) / Math.max(1, i.width)))
+  const rows = Math.ceil(items.length / cols)
+  let height = pad * 2
+  for (let r = 0; r < rows; r++) height += Math.max(...scaled.slice(r * cols, r * cols + cols)) + label + gap
+  const width = pad * 2 + cols * cell + (cols - 1) * gap
+  const dark = theme === "dark"
+  const cells = items.map((i, k) => `<div style="width:${cell}px"><img src="data:image/png;base64,${i.png.toString("base64")}" style="display:block;width:${cell}px;height:${scaled[k]}px;border-radius:6px;outline:1px solid ${dark ? "#3a3d45" : "#d4d7de"}"><div style="height:${label}px;line-height:${label}px;font:600 11px 'PT Sans',sans-serif;color:${dark ? "#c8ccd4" : "#3a3f4b"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(i.label)}</div></div>`).join("")
+  const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;background:${dark ? "#0b0c0e" : "#eceef2"}"><div style="padding:${pad}px;display:grid;grid-template-columns:repeat(${cols},${cell}px);gap:${gap}px;align-items:start">${cells}</div>`
+  const { png } = await captureDetailed({ target: { kind: "html", html }, width, height, fullPage: false, allowFile: () => false, isAllowedUrlHost: async () => false, timeoutMs: 60_000 }, browser)
+  return { png, width, height }
 }

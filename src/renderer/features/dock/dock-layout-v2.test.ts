@@ -51,7 +51,7 @@ const ALL = CATALOG.filter((t) => t !== "structure" && t !== "artifact" && t !==
 const NO_WORKTREE = applicableTabs({}).filter((t) => t !== "structure" && t !== "artifact" && t !== "verify")
 const WORKTREE = applicableTabs({ hasWorktree: true })
 
-/** A generation-3 layout around a hand-built tree: nothing closed unless said so. */
+/** A current-generation layout around a hand-built tree: nothing closed unless said so. */
 const mk = (tree: LayoutNode | null, extra: Partial<ProjectLayoutV2> = {}): ProjectLayoutV2 => ({
   ...defaultLayoutV2(),
   tree,
@@ -117,11 +117,12 @@ describe("tree helpers", () => {
   })
 })
 describe("default layout, reset, chat side", () => {
-  it("is one group in strip order: the tabs that start open, the others closed", () => {
+  it("is one group with the session tab alone; every other tab of the catalog starts closed", () => {
     const l = defaultLayoutV2()
     expect(l.gen).toBe(LAYOUT_GEN)
-    expect(l.tree).toEqual(group(["details", "preview", "changes", "files", "terminal", "tasks", "plan"], "details"))
-    expect(l.closed).toEqual(["results", "goal", "structure", "artifact", "verify"])
+    expect(l.tree).toEqual(group(["details"], "details"))
+    expect(l.closed).toEqual(["preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal", "structure", "artifact", "verify"])
+    expect([...l.closed].sort()).toEqual(CATALOG.filter((t) => t !== "details").sort())
     expect([...DEFAULT_OPEN, ...DEFAULT_CLOSED].sort()).toEqual([...CATALOG].sort())
     expect(treeGroups(l.tree)).toHaveLength(1)
     expect([...treeTabs(l.tree), ...l.closed].sort()).toEqual([...CATALOG].sort())
@@ -134,12 +135,13 @@ describe("default layout, reset, chat side", () => {
   })
 
   it("a context with a few tabs gets a tree of just those; tabs that start closed are left out", () => {
-    expect(defaultTree(["tasks"])).toEqual(group(["tasks"], "tasks"))
+    expect(defaultTree(["tasks"])).toBeNull()
     expect(defaultTree([])).toBeNull()
     expect(defaultTree(["results", "goal"])).toBeNull()
     // the session panel starts open and first
     expect(defaultTree(["goal", "details"])).toEqual(group(["details"], "details"))
-    expect(defaultTree(["tasks", "preview"])).toEqual(group(["preview", "tasks"], "preview"))
+    expect(defaultTree(["tasks", "preview"])).toBeNull()
+    expect(defaultTree(["tasks", "preview", "details"])).toEqual(group(["details"], "details"))
   })
 
   it("resetLayoutV2 brings back the default arrangement, keeps the side of the chat and counts as a new write", () => {
@@ -259,7 +261,7 @@ describe("reconcileTabs: tabs that do not apply are parked and come back to the 
   it("a broken parked hint cannot hurt", () => {
     const store = sanitizeDockStoreV2({
       v: 2,
-      projects: { p: { v: 2, gen: 3, tree: null, parked: { files: { peers: [1, "files", "nope"], index: -5 }, nope: 1 }, chatSide: "left", rev: 1 } },
+      projects: { p: { v: 2, gen: LAYOUT_GEN, tree: null, parked: { files: { peers: [1, "files", "nope"], index: -5 }, nope: 1 }, chatSide: "left", rev: 1 } },
     })!
     expect(store.projects.p.parked).toEqual({ files: { peers: [], index: 0 } })
     expect(() => reconcileTabs(store.projects.p, ALL)).not.toThrow()
@@ -279,8 +281,8 @@ describe("singleGroupTree (the narrow window)", () => {
 // ---------------------------------------------------------------------------------
 
 describe("closed tabs", () => {
-  // The tabs of this chat: the six that start open besides the session panel
-  const SIX = DEFAULT_OPEN.filter((t) => t !== "details")
+  // The tabs these tests open besides the session panel (they start closed by default; the tests lay them out themselves)
+  const SIX = ["preview", "changes", "files", "terminal", "tasks", "plan"] as const
   const two = () =>
     mk(split("row", [{ n: group(["preview", "changes", "files"], "changes"), size: 7 }, { n: group(["terminal", "tasks", "plan"], "terminal"), size: 3 }]))
 
@@ -331,10 +333,10 @@ describe("closed tabs", () => {
   it("a tab that starts closed opens into the first group at its place in the strip order", () => {
     const d = defaultLayoutV2()
     const goal = openClosedTab(d, "goal", ALL)
-    expect(goal.tree).toMatchObject({ t: "g", tabs: ["details", "preview", "changes", "files", "terminal", "tasks", "plan", "goal"] })
+    expect(goal.tree).toMatchObject({ t: "g", tabs: ["details", "goal"] })
     const both = openClosedTab(openClosedTab(d, "goal", ALL), "results", ALL)
-    expect((both.tree as { tabs: string[] }).tabs).toEqual(["details", "preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal"])
-    expect(both.closed).toEqual(["structure", "artifact", "verify"])
+    expect((both.tree as { tabs: string[] }).tabs).toEqual(["details", "results", "goal"])
+    expect(both.closed).toEqual(["preview", "changes", "files", "terminal", "tasks", "plan", "structure", "artifact", "verify"])
     const middle = openClosedTab(mk(group(["preview", "files", "terminal"], "preview"), { closed: ["changes"] }), "changes", ["preview", "changes", "files", "terminal"])
     expect((middle.tree as { tabs: string[] }).tabs).toEqual(["preview", "changes", "files", "terminal"])
   })
@@ -355,8 +357,8 @@ describe("closed tabs", () => {
     const l = mk(group(["preview"], "preview"), { closed: ["goal", "files", "details", "terminal"] })
     expect(closedTabs(l, ALL)).toEqual(["details", "files", "terminal", "goal"])
     expect(closedTabs(l, applicableTabs({}))).toEqual(["details", "goal"])
-    expect(closedTabs(defaultLayoutV2(), ALL)).toEqual(["results", "goal"])
-    expect(closedTabs(defaultLayoutV2(), CATALOG)).toEqual(["results", "goal", "structure", "artifact", "verify"])
+    expect(closedTabs(defaultLayoutV2(), ALL)).toEqual(["preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal"])
+    expect(closedTabs(defaultLayoutV2(), CATALOG)).toEqual(["preview", "changes", "files", "terminal", "tasks", "plan", "results", "goal", "structure", "artifact", "verify"])
     // «Структура» is offered in «+» of every project chat, its structure on or off, and never in Hub
     expect(closedTabs(defaultLayoutV2(), applicableTabs({}))).toContain("structure")
     expect(closedTabs(defaultLayoutV2(), applicableTabs({ hasWorktree: true }))).toContain("structure")
@@ -372,7 +374,7 @@ describe("closed tabs", () => {
   })
 
   it("a tab added after a layout was saved starts closed in it, unless the layout already places it", () => {
-    const stored = (extra: Record<string, unknown>) => ({ v: 2, gen: 3, tree: { t: "g", tabs: ["files", "preview"] }, rails: [], parked: {}, closed: [], chatSide: "left", rev: 1, ...extra })
+    const stored = (extra: Record<string, unknown>) => ({ v: 2, gen: LAYOUT_GEN, tree: { t: "g", tabs: ["files", "preview"] }, rails: [], parked: {}, closed: [], chatSide: "left", rev: 1, ...extra })
     expect(sanitizeProjectLayoutV2(stored({}))!.closed).toEqual(["artifact", "verify"])
     expect(sanitizeProjectLayoutV2(stored({ tree: { t: "g", tabs: ["files", "artifact"] } }))!.closed).toEqual(["verify"])
     expect(sanitizeProjectLayoutV2(stored({ closed: ["artifact"] }))!.closed).toEqual(["artifact", "verify"])
@@ -382,7 +384,7 @@ describe("closed tabs", () => {
   it("`closed` is repaired when stored: no duplicates, no tabs that are in the tree or on a rail, no unknown ids", () => {
     const raw = {
       v: 2,
-      gen: 3,
+      gen: LAYOUT_GEN,
       tree: { t: "g", tabs: ["files", "preview"] },
       rails: [{ side: "left", tabs: ["terminal"] }],
       parked: {},
@@ -416,7 +418,7 @@ describe("the generation of a stored layout", () => {
   })
 
   it("a layout with no gen, or an older one, becomes the default; the side of the chat stays, rev goes up by one", () => {
-    for (const stored of [oldLayout(), oldLayout({ gen: 1 }), oldLayout({ gen: 2 }), oldLayout({ gen: 4 })]) {
+    for (const stored of [oldLayout(), oldLayout({ gen: 1 }), oldLayout({ gen: 2 }), oldLayout({ gen: 3 })]) {
       const out = sanitizeProjectLayoutV2(stored)!
       expect(out).toEqual({ ...defaultLayoutV2(), chatSide: "right", rev: 5 })
     }
@@ -431,7 +433,39 @@ describe("the generation of a stored layout", () => {
     expect(out.store.projects.q).toEqual(defaultLayoutV2())
   })
 
-  it("a generation-3 layout is untouched and not flagged", () => {
+  it("a generation-3 layout with seven open tabs is replaced by the new default once, keeping the chat side, rev + 1, and counted as old", () => {
+    const seven = ["details", "preview", "changes", "files", "terminal", "tasks", "plan"]
+    const gen3 = { v: 2, gen: 3, tree: { t: "g", tabs: seven, active: "files" }, rails: [], parked: {}, closed: ["results", "goal", "structure", "artifact", "verify"], chatSide: "right", rev: 6 }
+    const out = sanitizeProjectLayoutV2(gen3)!
+    expect(out).toEqual({ ...defaultLayoutV2(), chatSide: "right", rev: 7 })
+    expect(out.tree).toEqual(group(["details"], "details"))
+    expect(countOldGenLayouts({ v: 2, projects: { p: gen3, q: defaultLayoutV2() } })).toBe(1)
+    const parsed = parseDockStoreV2(JSON.stringify({ v: 2, projects: { p: gen3 } }))
+    expect(parsed.migrated).toBe(true)
+    // read again, the replaced layout is current: it is not replaced twice
+    const again = parseDockStoreV2(JSON.stringify(parsed.store))
+    expect(again.migrated).toBe(false)
+    expect(again.store.projects.p).toEqual(out)
+  })
+
+  it("a generation-4 layout where the owner opened files and preview is kept as stored (remembered per project)", () => {
+    const own = openClosedTab(openClosedTab(defaultLayoutV2(), "files", ALL), "preview", ALL)
+    expect(own.tree).toEqual(group(["details", "preview", "files"], "details"))
+    const stored = { ...own, chatSide: "right" as const, rev: 5 }
+    const out = parseDockStoreV2(JSON.stringify({ v: 2, projects: { p: stored } }))
+    expect(out.migrated).toBe(false)
+    expect(out.store.projects.p).toEqual(stored)
+    expect(countOldGenLayouts({ v: 2, projects: { p: stored } })).toBe(0)
+  })
+
+  it("openClosedTab on the default layout puts a deep-linked preview into the first group next to details", () => {
+    const out = openClosedTab(defaultLayoutV2(), "preview", ALL)
+    expect(out.tree).toMatchObject({ t: "g", tabs: ["details", "preview"] })
+    expect(out.closed).not.toContain("preview")
+    expect(out.closed).toContain("files")
+  })
+
+  it("a current-generation layout is untouched and not flagged", () => {
     const own: ProjectLayoutV2 = { ...closeTab(defaultLayoutV2(), "files", ALL), chatSide: "right", rev: 9 }
     const out = parseDockStoreV2(JSON.stringify({ v: 2, projects: { p: own } }))
     expect(out.migrated).toBe(false)
@@ -440,6 +474,7 @@ describe("the generation of a stored layout", () => {
 
   it("countOldGenLayouts counts the stored project layouts of another generation", () => {
     expect(countOldGenLayouts({ v: 2, projects: { a: oldLayout(), b: oldLayout({ gen: 2 }), c: defaultLayoutV2(), d: { v: 1 }, e: "x" } })).toBe(2)
+    expect(countOldGenLayouts({ v: 2, projects: { a: oldLayout({ gen: 3 }), c: defaultLayoutV2() } })).toBe(1)
     expect(countOldGenLayouts({ v: 2, projects: { c: defaultLayoutV2() } })).toBe(0)
     expect(countOldGenLayouts(null)).toBe(0)
     expect(countOldGenLayouts({ v: 2 })).toBe(0)
@@ -491,7 +526,7 @@ describe("parseDockStoreV2", () => {
     const good = defaultLayoutV2()
     const text = JSON.stringify({
       v: 2,
-      projects: { a: good, b: { v: 1 }, c: "x", d: { v: 2, gen: 3, tree: { t: "x" }, chatSide: "sideways", rev: -1 } },
+      projects: { a: good, b: { v: 1 }, c: "x", d: { v: 2, gen: LAYOUT_GEN, tree: { t: "x" }, chatSide: "sideways", rev: -1 } },
     })
     const { store, damaged } = parseDockStoreV2(text)
     expect(damaged).toBe(false)
@@ -516,7 +551,7 @@ describe("rails: a group folded to an icon strip and unfolded", () => {
   // Two groups: the tabs on top and terminal with tasks under them
   const base = () =>
     mk(split("col", [{ n: group(["preview", "changes", "files"], "preview"), size: 7 }, { n: group(["terminal", "tasks"], "terminal"), size: 3 }]), {
-      closed: ["details", ...DEFAULT_CLOSED],
+      closed: ["details", "results", "goal", "structure", "artifact", "verify"],
     })
   const lowerGroup = (l: ProjectLayoutV2) => (l.tree && l.tree.t === "s" ? l.tree.items[1].n : null)
 
@@ -620,8 +655,8 @@ describe("rails: a group folded to an icon strip and unfolded", () => {
   it("a reset brings every folded group back to the default arrangement", () => {
     const reset = reconcileTabs(resetLayoutV2(collapseGroup(base(), "terminal", "right")), WORKTREE)
     expect(reset.rails).toEqual([])
-    // The tabs that start closed stay closed; the plan does not apply without one
-    expect(treeTabs(reset.tree)).toEqual(["details", "preview", "changes", "files", "terminal", "tasks"])
+    // Only the session panel is open; every other tab is closed again
+    expect(treeTabs(reset.tree)).toEqual(["details"])
     expect(reset.closed).toEqual([...DEFAULT_CLOSED])
   })
 })
@@ -642,7 +677,7 @@ describe("rails in storage", () => {
   })
 
   it("a layout stored before rails existed reads as having none", () => {
-    const old = { v: 2, projects: { p: { v: 2, gen: 3, tree: { t: "g", tabs: ["details", "files"] }, parked: {}, chatSide: "left", rev: 4 } } }
+    const old = { v: 2, projects: { p: { v: 2, gen: LAYOUT_GEN, tree: { t: "g", tabs: ["details", "files"] }, parked: {}, chatSide: "left", rev: 4 } } }
     const { store } = parseDockStoreV2(JSON.stringify(old))
     expect(store.projects.p.rails).toEqual([])
     expect(store.projects.p.rev).toBe(4)
@@ -654,7 +689,7 @@ describe("rails in storage", () => {
       projects: {
         p: {
           v: 2,
-          gen: 3,
+          gen: LAYOUT_GEN,
           tree: { t: "g", tabs: ["details"] },
           parked: {},
           chatSide: "left",
@@ -677,7 +712,7 @@ describe("rails in storage", () => {
   })
 
   it("rails that are not an array are ignored", () => {
-    const out = sanitizeDockStoreV2({ v: 2, projects: { p: { v: 2, gen: 3, tree: null, rails: { a: 1 }, rev: 0 } } })!.projects.p
+    const out = sanitizeDockStoreV2({ v: 2, projects: { p: { v: 2, gen: LAYOUT_GEN, tree: null, rails: { a: 1 }, rev: 0 } } })!.projects.p
     expect(out.rails).toEqual([])
   })
 
