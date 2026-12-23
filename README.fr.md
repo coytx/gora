@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ Un agent qui a besoin d'une décision pose sa question et attend. Elle s'affiche
 
 <img src="docs/assets/readme/gif-phone.gif" alt="Le téléphone montre deux tâches en attente de décision ; toucher Répondre ouvre le chat" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Quatre écrans de téléphone : liste des projets, menu d'un projet, agents au travail et maquettes du site d'une boulangerie" width="100%">
+
+<sub>Le client Android repensé : projets, contenu d'un projet, agents au travail et maquettes. Son code source n'est pas encore dans <code>android/</code> et son interface est pour l'instant en russe.</sub>
+
 ### Une carte de votre code, dessinée à partir du code
 
 Gora analyse le projet et dessine les endpoints, services et tables, qui appelle qui, avec des diagrammes de séquence. Des extracteurs existent pour Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy et Zod. Les agents lisent la même carte.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="La carte du code dans la version actuelle : application, endpoints, tables, service externe et appels entre eux" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="La carte du code, la grille des processus et un diagramme de séquence du flux Orders" width="100%">
+
+### Schéma : dessiner les écrans avant de les coder
+
+À côté de la carte, l'onglet « Schéma » contient un canevas de design. Les agents y dessinent les écrans d'un projet : versions ordinateur et téléphone côte à côte, regroupées en sections et composées à partir du kit d'interface du projet. Les couleurs et les polices sont définies dans la marque du projet. Vous pouvez déplacer les éléments à la main, demander une modification à l'IA et approuver un écran avant qu'il ne devienne du code.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="À gauche, le chat d'un projet avec la question d'un agent ; à droite, la page de commande dessinée" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="Le canevas : calques, page de commande et paiement en versions ordinateur et téléphone, marque du projet avec ses couleurs et ses polices" width="100%">
 
 ### Aperçu et revue à côté du chat
 

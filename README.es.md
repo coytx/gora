@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ Un agente que necesita una decisión pregunta y espera. La pregunta aparece en e
 
 <img src="docs/assets/readme/gif-phone.gif" alt="El móvil muestra dos tareas a la espera de una decisión; al tocar Responder se abre el chat" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Cuatro pantallas de teléfono: lista de proyectos, menú de un proyecto, agentes trabajando y maquetas del sitio de una panadería" width="100%">
+
+<sub>El cliente de Android rediseñado: proyectos, todo lo que contiene un proyecto, agentes trabajando y maquetas. Su código fuente aún no está en <code>android/</code> y, por ahora, su interfaz está en ruso.</sub>
+
 ### Un mapa de tu código, dibujado a partir del código
 
 Gora analiza el proyecto y dibuja endpoints, servicios y tablas, quién llama a quién, con diagramas de secuencia. Hay extractores para Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy y Zod. Los agentes leen el mismo mapa.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="El mapa del código en la versión actual: aplicación, endpoints, tablas, un servicio externo y las llamadas entre ellos" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="El mapa del código, la cuadrícula de procesos y un diagrama de secuencia del flujo Orders" width="100%">
+
+### Esquema: primero se diseñan las pantallas, luego se programan
+
+Junto al mapa, la pestaña «Esquema» incluye un lienzo de diseño. Los agentes dibujan en él las pantallas del proyecto: las versiones de ordenador y de teléfono una al lado de la otra, agrupadas en secciones y montadas con el kit de interfaz del propio proyecto. Los colores y las fuentes están en la marca del proyecto. Puedes mover elementos a mano, pedir un cambio a la IA y aprobar una pantalla antes de que se convierta en código.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="A la izquierda, el chat de un proyecto con la pregunta de un agente; a la derecha, la página de pedidos dibujada" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="El lienzo: capas, página de pedidos y pago en tamaños de ordenador y teléfono, y la marca del proyecto con sus colores y fuentes" width="100%">
 
 ### Vista previa y revisión junto al chat
 

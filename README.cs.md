@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ Agent, který potřebuje rozhodnutí, se zeptá a čeká. Otázka se na telefonu
 
 <img src="docs/assets/readme/gif-phone.gif" alt="Telefon ukazuje dva úkoly čekající na rozhodnutí; klepnutím na Odpovědět se otevře chat" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Čtyři obrazovky telefonu: seznam projektů, menu projektu, pracující agenti a návrhy webu pekárny" width="100%">
+
+<sub>Přepracovaný klient pro Android: projekty, vše uvnitř projektu, pracující agenti a návrhy. Jeho zdrojový kód zatím není v <code>android/</code> a rozhraní je prozatím v ruštině.</sub>
+
 ### Mapa vašeho kódu, nakreslená z kódu
 
 Gora prohledá projekt a nakreslí endpointy, služby a tabulky, kdo koho volá, se sekvenčními diagramy. Extraktory existují pro Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy a Zod. Agenti čtou stejnou mapu.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="Mapa kódu v aktuální verzi: aplikace, endpointy, tabulky, externí služba a volání mezi nimi" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="Mapa kódu, mřížka procesů a sekvenční diagram toku Orders" width="100%">
+
+### Plán: nejdřív návrh obrazovek, potom kód
+
+Vedle mapy je na kartě „Plán“ plátno pro návrh. Agenti na něm kreslí obrazovky projektu: verze pro počítač a telefon vedle sebe, seskupené do sekcí a složené z UI kitu samotného projektu. Barvy a písma jsou uložené ve značce projektu. Prvky můžete posouvat ručně, požádat AI o úpravu a obrazovku schválit dřív, než se z ní stane kód.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="Vlevo chat projektu s otázkou agenta, vpravo nakreslená stránka objednávky" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="Návrhové plátno: vrstvy, stránka objednávky a dokončení nákupu pro počítač i telefon, značka projektu s barvami a písmy" width="100%">
 
 ### Náhled a revize vedle chatu
 

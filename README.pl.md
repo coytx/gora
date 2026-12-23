@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ Agent, który potrzebuje decyzji, pyta i czeka. Pytanie pojawia się na telefoni
 
 <img src="docs/assets/readme/gif-phone.gif" alt="Telefon pokazuje dwa zadania czekające na decyzję; dotknięcie Odpowiedz otwiera czat" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Cztery ekrany telefonu: lista projektów, menu projektu, pracujący agenci i makiety strony piekarni" width="100%">
+
+<sub>Przeprojektowany klient Android: projekty, zawartość projektu, pracujący agenci i makiety. Jego kodu źródłowego nie ma jeszcze w <code>android/</code>, a interfejs jest na razie po rosyjsku.</sub>
+
 ### Mapa Twojego kodu, narysowana z kodu
 
 Gora skanuje projekt i rysuje endpointy, usługi i tabele, kto kogo wywołuje, z diagramami sekwencji. Istnieją ekstraktory dla Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy i Zod. Agenci czytają tę samą mapę.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="Mapa kodu w bieżącej wersji: aplikacja, endpointy, tabele, usługa zewnętrzna i wywołania między nimi" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="Mapa kodu, siatka procesów i diagram sekwencji przepływu Orders" width="100%">
+
+### Schemat: najpierw projekt ekranów, potem kod
+
+Obok mapy karta „Schemat” zawiera płótno do projektowania. Agenci rysują na nim ekrany projektu: wersje na komputer i telefon obok siebie, pogrupowane w sekcje i złożone z zestawu UI samego projektu. Kolory i kroje pisma są zapisane w marce projektu. Możesz przesuwać elementy ręcznie, poprosić AI o zmianę i zatwierdzić ekran, zanim stanie się kodem.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="Po lewej czat projektu z pytaniem agenta, po prawej narysowana strona zamówienia" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="Płótno projektowe: warstwy, strona zamówienia i finalizacja w wersjach na komputer i telefon, marka projektu z kolorami i krojami pisma" width="100%">
 
 ### Podgląd i przegląd obok czatu
 

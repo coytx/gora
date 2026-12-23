@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ En agent som behöver ett beslut frågar och väntar. Frågan visas på telefone
 
 <img src="docs/assets/readme/gif-phone.gif" alt="Telefonen visar två uppgifter som väntar på beslut; ett tryck på Svara öppnar chatten" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Fyra telefonskärmar: projektlistan, ett projekts meny, agenter i arbete och skisserna till ett bageris webbplats" width="100%">
+
+<sub>Den omgjorda Android-klienten: projekt, allt i ett projekt, agenter i arbete och skisser. Källkoden finns ännu inte i <code>android/</code> och gränssnittet är tills vidare på ryska.</sub>
+
 ### En karta över din kod, ritad från koden
 
 Gora skannar projektet och ritar slutpunkter, tjänster och tabeller, vem som anropar vem, med sekvensdiagram. Det finns extraktorer för Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy och Zod. Agenterna läser samma karta.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="Kodkartan i den aktuella versionen: app, endpoints, tabeller, en extern tjänst och anropen mellan dem" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="Kodkartan, processrutnätet och ett sekvensdiagram över Orders-flödet" width="100%">
+
+### Ritning: skärmarna ritas innan de byggs
+
+Bredvid kartan har fliken ”Ritning” en designyta. Där ritar agenterna projektets skärmar: dator- och telefonversion sida vid sida, grupperade i sektioner och sammansatta av projektets eget UI-kit. Färger och typsnitt finns i projektets varumärke. Du kan flytta element för hand, be AI:n om en ändring och godkänna en skärm innan den blir kod.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="Till vänster en projektchatt med en agents fråga, till höger den ritade beställningssidan" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="Designytan: lager, beställningssida och kassa i dator- och telefonstorlek, projektets varumärke med färger och typsnitt" width="100%">
 
 ### Förhandsvisning och granskning bredvid chatten
 

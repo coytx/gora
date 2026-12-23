@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ npm run dev
 
 <img src="docs/assets/readme/gif-phone.gif" alt="Телефон показує два завдання, що чекають рішення; дотик до «Відповісти» відкриває чат" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Чотири екрани телефона: список проєктів, меню проєкту, агенти за роботою та макети сайту пекарні" width="100%">
+
+<sub>Оновлений клієнт для Android: проєкти, усе всередині проєкту, агенти за роботою та макети. Його вихідного коду в <code>android/</code> поки немає, а інтерфейс наразі російською.</sub>
+
 ### Мапа вашого коду, намальована з коду
 
 Gora сканує проєкт і малює ендпоїнти, сервіси й таблиці, хто кого викликає, із діаграмами послідовності. Є екстрактори для Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy і Zod. Агенти читають ту саму мапу.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="Карта коду в поточній версії: застосунок, ендпоінти, таблиці, зовнішній сервіс і виклики між ними" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="Мапа коду, сітка процесів і діаграма послідовності потоку Orders" width="100%">
+
+### Схема: спочатку дизайн екранів, потім код
+
+У вкладці «Схема» поруч із картою є полотно для дизайну. Агенти малюють на ньому екрани проєкту: версії для комп'ютера й телефона поруч, за секціями, з UI-кита самого проєкту. Кольори та шрифти зберігаються в бренді проєкту. Можна рухати елементи вручну, попросити ШІ про правку й схвалити екран до того, як він стане кодом.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="Ліворуч чат проєкту із запитанням агента, праворуч намальована сторінка замовлення" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="Полотно «Схеми»: шари, сторінка замовлення та оформлення для комп'ютера й телефона, бренд проєкту з кольорами та шрифтами" width="100%">
 
 ### Попередній перегляд і рев'ю поруч із чатом
 

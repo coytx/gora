@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ Een agent die een beslissing nodig heeft, vraagt en wacht. De vraag verschijnt o
 
 <img src="docs/assets/readme/gif-phone.gif" alt="De telefoon toont twee taken die op een beslissing wachten; tikken op Antwoorden opent de chat" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Vier telefoonschermen: projectenlijst, projectmenu, agents aan het werk en de mockups van een bakkerijsite" width="100%">
+
+<sub>De vernieuwde Android-client: projecten, alles binnen een project, agents aan het werk en mockups. De broncode staat nog niet in <code>android/</code> en de interface is voorlopig in het Russisch.</sub>
+
 ### Een kaart van je code, getekend uit de code
 
 Gora scant het project en tekent endpoints, services en tabellen, wie wie aanroept, met sequentiediagrammen. Er zijn extractors voor Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy en Zod. Agenten lezen dezelfde kaart.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="De codekaart in de huidige versie: app, endpoints, tabellen, een externe dienst en de aanroepen ertussen" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="De codekaart, het procesraster en een sequentiediagram van de Orders-flow" width="100%">
+
+### Blauwdruk: eerst de schermen ontwerpen, dan bouwen
+
+Naast de kaart bevat het tabblad ‘Blauwdruk’ een ontwerpcanvas. Agents tekenen daar de schermen van een project: desktop- en telefoonversie naast elkaar, gegroepeerd in secties en opgebouwd uit de UI-kit van het project zelf. Kleuren en lettertypen staan in het merk van het project. Je kunt elementen met de hand verplaatsen, de AI om een wijziging vragen en een scherm goedkeuren voordat het code wordt.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="Links een projectchat met de vraag van een agent, rechts de getekende bestelpagina" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="Het ontwerpcanvas: lagen, bestelpagina en afrekenen in desktop- en telefoonformaat, het projectmerk met kleuren en lettertypen" width="100%">
 
 ### Voorbeeld en review naast de chat
 

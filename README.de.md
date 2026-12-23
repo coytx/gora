@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ Ein Agent, der eine Entscheidung braucht, fragt und wartet. Die Frage erscheint 
 
 <img src="docs/assets/readme/gif-phone.gif" alt="Das Handy zeigt zwei Aufgaben, die auf eine Entscheidung warten; Antworten öffnet den Chat" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Vier Handybildschirme: Projektliste, Projektmenü, arbeitende Agenten und die Entwürfe einer Bäckerei-Website" width="100%">
+
+<sub>Der neu gestaltete Android-Client: Projekte, alles innerhalb eines Projekts, arbeitende Agenten und Entwürfe. Sein Quellcode liegt noch nicht in <code>android/</code>, und die Oberfläche ist vorerst auf Russisch.</sub>
+
 ### Eine Karte Ihres Codes, aus dem Code gezeichnet
 
 Gora scannt das Projekt und zeichnet Endpunkte, Dienste und Tabellen, wer wen aufruft, mit Sequenzdiagrammen. Extraktoren gibt es für Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy und Zod. Agenten lesen dieselbe Karte.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="Die Code-Karte der aktuellen Version: App, Endpunkte, Tabellen, ein externer Dienst und die Aufrufe dazwischen" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="Die Code-Karte, das Prozessraster und ein Sequenzdiagramm des Orders-Ablaufs" width="100%">
+
+### Bauplan: erst die Bildschirme entwerfen, dann bauen
+
+Der Tab „Bauplan“ enthält neben der Karte eine Design-Leinwand. Dort zeichnen Agenten die Bildschirme eines Projekts: Desktop- und Handyversion nebeneinander, in Abschnitte gruppiert und aus dem UI-Kit des Projekts zusammengesetzt. Farben und Schriften liegen in der Marke des Projekts. Sie können Elemente von Hand verschieben, die KI um eine Änderung bitten und einen Bildschirm freigeben, bevor daraus Code wird.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="Links ein Projektchat mit der Frage eines Agenten, rechts die gezeichnete Bestellseite" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="Die Design-Leinwand: Ebenen, Bestellseite und Kasse in Desktop- und Handygröße, die Projektmarke mit Farben und Schriften" width="100%">
 
 ### Vorschau und Review neben dem Chat
 

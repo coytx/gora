@@ -53,7 +53,7 @@ git clone https://github.com/coytx/gora.git && cd gora
 mkdir -p ~/gora-data/{profile,files,vault-staging,secrets}
 echo "GORA_PAIR_INTERNAL_SECRET=$(openssl rand -hex 32)" > ~/gora-data/secrets/gora-server.env
 chmod 600 ~/gora-data/secrets/gora-server.env
-GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.118 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
+GORA_IMAGE=ghcr.io/coytx/gora-server:0.0.121 GORA_UID=$(id -u) GORA_GID=$(id -g) GORA_DATA_DIR=$HOME/gora-data \
   docker compose -p gora -f deploy/installer/compose.universal.yml up -d
 ```
 
@@ -95,11 +95,25 @@ An agent that needs a decision asks and waits. The question shows up on the phon
 
 <img src="docs/assets/readme/gif-phone.gif" alt="The phone shows two tasks waiting for a decision; tapping Reply opens the chat" width="100%">
 
+<img src="docs/assets/readme/shot-phone.webp" alt="Four phone screens: the project list, a project's menu, agents at work, and the mockups of a bakery site" width="100%">
+
+<sub>The redesigned Android client: projects, everything inside a project, working agents and mockups. Its source is not in <code>android/</code> yet, and its interface is in Russian for now.</sub>
+
 ### A map of your code, drawn from the code
 
 Gora scans the project and draws endpoints, services and tables, who calls whom, with sequence diagrams. Extractors exist for Hono, Next.js, Fastify, Express, Flask, FastAPI, Drizzle, Prisma, SQLAlchemy and Zod. Agents read the same map.
 
+<img src="docs/assets/readme/shot-blueprint-map.webp" alt="The code map of the current version: app, endpoints, tables and an outside service with the calls between them" width="100%">
+
 <img src="docs/assets/readme/gif-structure.gif" alt="The code map, the process grid, and a sequence diagram of the Orders flow" width="100%">
+
+### Blueprint: screens are designed before they are built
+
+The Blueprint tab next to the map is a design canvas. Agents draw the screens of a project there: desktop and phone versions side by side, grouped into sections and put together from the project's own UI kit. Colours and fonts live in the project brand. You can move things by hand, ask the AI for a change, and approve a screen before it becomes code.
+
+<img src="docs/assets/readme/shot-blueprint-chat.webp" alt="A project chat with an agent's question on the left, the drawn order page in the Blueprint tab on the right" width="100%">
+
+<img src="docs/assets/readme/shot-blueprint-canvas.webp" alt="The Blueprint canvas: layers, the order page and checkout in desktop and phone sizes, the project brand with its colours and fonts" width="100%">
 
 ### Preview and review next to the chat
 
