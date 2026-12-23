@@ -1509,8 +1509,21 @@ export async function createProjectMcpServer(context: ProjectToolContext) {
     const result = await runCode({ code: args.code, tools: codeTools, timeoutMs: args.timeoutSeconds ? args.timeoutSeconds * 1000 : undefined, signal: (extra as { signal?: AbortSignal } | undefined)?.signal })
     return { content: [{ type: "text" as const, text: formatCodeResult(result) }], ...(result.ok ? {} : { isError: true as const }) }
   })
-  const tools = [...roleTools, ...fileTools, ...createServerMcpTools(tool, context), ...createSecretsMcpTools(tool, context), ...createTelegramMcpTools(tool, context), ...structureTool.structureMcpTools(tool, context, schemaRole), ...designTool.designMcpTools(tool, context, schemaRole), ...canvasTool.canvasMcpTools(tool, context, schemaRole), ...memory, code]
+  const tools = [...roleTools, ...fileTools, ...createServerMcpTools(tool, context), ...createSecretsMcpTools(tool, context), ...createTelegramMcpTools(tool, context), ...schemaMcpTools(tool, context, schemaRole), ...memory, code]
   return createSdkMcpServer({ name: PROJECT_MCP_SERVER_NAME, version: "1.0.0", tools })
+}
+
+type SchemaRole = ReturnType<typeof schemaToolRole>
+
+/** The «Схема» tools (map, design system, canvas) for the Claude engine: one list for a chat and for its Task children. */
+function schemaMcpTools(tool: Parameters<typeof structureTool.structureMcpTools>[0], context: ProjectToolContext, role: SchemaRole) {
+  return [...structureTool.structureMcpTools(tool, context, role), ...designTool.designMcpTools(tool, context, role), ...canvasTool.canvasMcpTools(tool, context, role)]
+}
+
+/** The same list for ACP engines, Codex and API models. */
+function schemaAcpTools(context: ProjectToolContext, role: SchemaRole): Record<string, any> {
+  const short = { short: context.compactTools === true }
+  return { ...structureTool.structureAcpTools(context, role), ...designTool.designAcpTools(context, role, short), ...canvasTool.canvasAcpTools(context, role, short) }
 }
 
 /**
@@ -1522,15 +1535,14 @@ export async function createChildDesignMcpServer(context: ProjectToolContext) {
   const role = schemaToolRole(context.chatId, getProjectToolRole(context.chatId))
   if (!role) return null
   const { createSdkMcpServer, tool } = await import("@anthropic-ai/claude-agent-sdk")
-  const tools = [...structureTool.structureMcpTools(tool, context, role), ...designTool.designMcpTools(tool, context, role), ...canvasTool.canvasMcpTools(tool, context, role)] as any[]
+  const tools = schemaMcpTools(tool, context, role) as any[]
   return tools.length ? createSdkMcpServer({ name: PROJECT_MCP_SERVER_NAME, version: "1.0.0", tools }) : null
 }
 
 /** The same tools for a child on an ACP engine, Codex or an API model. */
 export function createChildDesignAcpTools(context: ProjectToolContext): Record<string, any> {
   const role = schemaToolRole(context.chatId, getProjectToolRole(context.chatId))
-  const short = { short: context.compactTools === true }
-  return role ? { ...structureTool.structureAcpTools(context, role), ...designTool.designAcpTools(context, role, short), ...canvasTool.canvasAcpTools(context, role, short) } : {}
+  return role ? schemaAcpTools(context, role) : {}
 }
 
 /** AI SDK tools for ACP engines and Codex (wrap with `acpTools`). */
@@ -1557,7 +1569,7 @@ export function createProjectAcpTools(context: ProjectToolContext): Record<strin
   const memoryTools = createMemoryAcpTools()
   // Weak API agents get the short design action set
   const schemaRole = schemaToolRole(context.chatId, role)
-  const structureTools = { ...structureTool.structureAcpTools(context, schemaRole), ...designTool.designAcpTools(context, schemaRole, { short: context.compactTools === true }), ...canvasTool.canvasAcpTools(context, schemaRole, { short: context.compactTools === true }) }
+  const structureTools = schemaAcpTools(context, schemaRole)
   if (role === "orchestrator") {
     return {
       ...showImage,
