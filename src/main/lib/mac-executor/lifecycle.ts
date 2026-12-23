@@ -235,7 +235,7 @@ export class DesktopMacExecutor implements LocalExecutorControls {
       }
     }
     if (this.#options.registerNativeSurfaces !== false) {
-      this.#indicator = await startupStep("mac-executor.indicator", () => createNativeExecutorIndicator({ stop: id => this.stop(id), stopStanding: () => { void this.setStanding(null).catch(() => {}) }, pauseForVault: () => { void this.pauseForVault().catch(() => {}) }, resumeAfterVault: () => { void this.resumeAfterVault().catch(error => { this.#error = error instanceof Error ? error.message : tm("srvVault.lifecycle.restoreFailed"); this.#changed() }) } }))
+      this.#indicator = await startupStep("mac-executor.indicator", () => createNativeExecutorIndicator({ stop: id => this.stop(id), stopStanding: () => { void this.setStanding(null).catch(() => {}) }, pauseForVault: () => { void this.pauseForVault().catch(() => {}) }, resumeAfterVault: () => { void this.resumeAfterVault().catch(error => { this.#error = error instanceof Error ? error.message : tm("srvVault.lifecycle.restoreFailed"); this.#changed() }) }, open: place => { void this.#openWindow(place) } }))
       const disposeExecutorIpc = await startupStep("mac-executor.ipc", () => registerExecutorIpc(this, this.#options.getWindow))
       // The Preview panel's iPhone mode talks to the Simulator through its own owner-only door (no grant: the owner is the one acting).
       const disposeIosIpc = await startupStep("mac-executor.ios-ipc", async () => {
@@ -433,6 +433,16 @@ export class DesktopMacExecutor implements LocalExecutorControls {
   }
   /** Resolves when state.json reflects the latest summary (tests, shutdown). */
   whenPlainStateWritten(): Promise<void> { return this.#plainChain }
+  /** From the menu bar: the window comes up (made anew if it was closed), on the access settings when asked. */
+  async #openWindow(place: "window" | "settings"): Promise<void> {
+    const { app } = await import("electron")
+    if (!this.#options.getWindow()) app.emit("activate")
+    const window = this.#options.getWindow()
+    if (!window || window.isDestroyed()) return
+    if (window.isMinimized()) window.restore()
+    window.show(); app.focus({ steal: true })
+    if (place === "settings") window.webContents.send("executor:open-settings")
+  }
   stop(grantId?: string): void { this.#stopServices("owner-stop", grantId ? service => service.grantId === grantId : undefined); this.#authority.stop(grantId); this.#changed() }
   /** The terminal capability once connected (tests and the services panel read services from it). */
   get terminalCapability(): TerminalCapability | undefined { return this.#terminal }

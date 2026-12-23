@@ -9,6 +9,7 @@ import type { Scope } from "../../../shared/executor-protocol"
 import { translate, useT } from "../../lib/i18n"
 
 import { MacStatusPill } from "./mac-status"
+import { openMacAccessSettings } from "../status-bar/status-bar-actions"
 import { useExecutor, standingUntil, stopAllAccess } from "./executor-state"
 
 export { formatLeft, standingUntil, stopAllAccess, useExecutor } from "./executor-state"
@@ -53,6 +54,7 @@ export const permissionLabel = (permission: string): string => PERMISSION_KEYS[p
 export function MacExecutorSurface() {
   const t = useT()
   const { state, api } = useExecutor()
+  useEffect(() => api?.onOpenSettings?.(openMacAccessSettings), [api])
   if (!api) return null
   return <>
     {state.unresolvedCleanup?.length ? <aside className="fixed bottom-4 right-4 z-[270] max-w-md rounded-lg border border-hairline-strong bg-background p-4 text-foreground shadow-float"><strong className="text-body">{t("macDock.macExecutor.surface.cleanupTitle")}</strong><p className="my-2 text-body text-ink-secondary">{t("macDock.macExecutor.surface.cleanupBody")}</p>{state.unresolvedCleanup.map(work => <div key={`${work.grantId}:${work.workId}`} className="my-2 text-body"><p>{t(work.pending ? "macDock.macExecutor.surface.stopping" : "macDock.macExecutor.surface.unknownOutcome", { workId: work.workId })}</p>{!work.pending && <Button size="sm" variant="outline" onClick={() => void api.acknowledgeStoppedWork(work.grantId, work.workId)}>{t("macDock.macExecutor.surface.ack")}</Button>}</div>)}</aside> : null}

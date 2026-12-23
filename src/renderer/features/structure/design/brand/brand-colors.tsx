@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { Check, Loader2, Plus, Trash2, X } from "../../../../icons/gora"
+import { ColorPicker } from "../../../../components/ui/color-picker"
 import { useT } from "../../../../lib/i18n"
 import { cn } from "../../../../lib/utils"
 import type { DesignBrand } from "../../../../../shared/design"
@@ -29,13 +30,11 @@ export function brandColors(brand: Pick<DesignBrand, "tokens" | "palette" | "pal
 /** One colour in one theme: the picker and its hex. */
 function ColorInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   return (
-    <label className="flex items-center gap-1.5 text-meta text-muted-foreground">
+    <div className="flex items-center gap-1.5 text-meta text-muted-foreground">
       {label}
-      <span className="relative h-7 w-7 flex-shrink-0 overflow-hidden rounded-md border border-foreground/10" style={{ backgroundColor: HEX.test(value) ? value : undefined }}>
-        <input type="color" aria-label={label} value={HEX.test(value) ? value.toLowerCase() : "#000000"} onChange={(e) => onChange(e.target.value)} className="absolute -inset-2 h-12 w-12 cursor-pointer opacity-0" />
-      </span>
+      <ColorPicker size="sm" value={HEX.test(value) ? value : null} onChange={onChange} aria-label={label} />
       <input value={value} spellCheck={false} maxLength={7} aria-label={`${label} hex`} onChange={(e) => onChange(e.target.value.trim())} className="h-7 w-[84px] rounded-md bg-foreground/[0.06] px-2 text-meta tabular-nums text-foreground outline-none focus:ring-1 focus:ring-ring" />
-    </label>
+    </div>
   )
 }
 

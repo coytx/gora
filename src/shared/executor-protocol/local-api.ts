@@ -114,5 +114,7 @@ export interface MacExecutorBridge {
   acknowledgeStoppedWork(grantId: string, workId: string): Promise<{ ok: boolean }>
   runHandoff(id: string): Promise<unknown>
   finishHandoff(id: string): Promise<unknown>
+  /** «Настроить…» in the menu bar: show «Доступ ИИ к Mac». Absent in an older preload. */
+  onOpenSettings?(callback: () => void): () => void
   onState(callback: (state: ExecutorLocalState) => void): () => void
 }

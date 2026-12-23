@@ -24,7 +24,7 @@ describe("local executor Stop authority", () => {
     const local = new ExecutorLocalAuthority(grants), menu: any[] = []
     const indicator = new ExecutorIndicator({ update: (_label, entries) => menu.push(...entries), dispose() {} }, id => local.stop(id))
     indicator.update({ enabled: true, connection: "reconnecting", grants: local.grants(), requests: [], handoffs: [] })
-    menu.find(e => e.label === "Стоп task").click()
+    menu.find(e => e.label?.startsWith("Для задачи")).submenu.find((e: any) => e.label === "Выключить").click()
     expect(grants.getStatus(grant.grantId)).toMatchObject({ ok: false, code: "GRANT_REVOKED" }); await grants.whenIdle()
     expect(stopped).toHaveBeenCalledOnce(); grants.close()
   })

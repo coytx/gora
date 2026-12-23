@@ -23,6 +23,7 @@ Nothing yet.
 
 ### Changed
 - «New chat» is a «+» on the project's row and an entry of its menu instead of a row under the project.
+- Mac menu bar: Gora's own mark shows that the AI has access to the Mac (it was a bare dot), and the menu is short, with icons, the list of what is allowed in a submenu and a way to the settings.
 - «Structure» has four sections; the brand is a panel of the screens, the UI kit a page of the layers, and the server views share one menu. The header, the rail and the controls float over the canvas.
 - The canvas stays smooth with hundreds of boards: panning and zooming move finished layers, distant boards are drawn as one picture, and an agent's edit no longer redraws the editor. Large code maps draw flat and only what is in view.
 - The server does far less work under load: parsed boards are cached per file, database checkpoints run off the main thread and only when needed, the file index forgets vanished files, and agents are stopped from searching the whole storage.

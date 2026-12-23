@@ -20,6 +20,7 @@ export function createMacExecutorPreloadBridge(ipc: Pick<IpcRenderer, "invoke" |
     acknowledgeStoppedWork: (grantId, workId) => ipc.invoke("executor:acknowledge-stopped-work", { grantId, workId }),
     runHandoff: id => ipc.invoke("executor:run-handoff", id),
     finishHandoff: id => ipc.invoke("executor:finish-handoff", id),
+    onOpenSettings: callback => { const listener = () => callback(); ipc.on("executor:open-settings", listener); return () => { ipc.removeListener("executor:open-settings", listener) } },
     onState: callback => { const listener = (_event: unknown, state: ExecutorLocalState) => callback(state); ipc.on("executor:state", listener); return () => { ipc.removeListener("executor:state", listener) } },
   }
 }
