@@ -26,9 +26,19 @@
   --shadow-lift: 0 2px 5px rgb(var(--depth-ink) / 0.36), 0 18px 38px -6px rgb(var(--depth-ink) / 0.5);
 }
 
-.gora-depth[data-depth="on"] .gora-plane {
+/*
+ * Only while the planes move: a 3d transform gives every card a layer of its own, and a crowded map (hundreds of cards) that never moves
+ * its planes paid for hundreds of layers on every frame of a pan.
+ */
+.gora-depth[data-depth="on"]:not([data-depth-motion="still"]) .gora-plane {
   transform: translate3d(calc(var(--depth-x) * var(--plane-shift, 0)), calc(var(--depth-y) * var(--plane-shift, 0)), 0);
 }
+/* A crowded map is flat: no blurred shadow and no filter per card */
+.gora-depth[data-depth="on"][data-depth-motion="still"] .gora-plane { --plane-shadow: 0 0 #0000; }
+.gora-depth[data-depth="on"][data-depth-motion="still"] .gora-plane[data-lift="true"] { --plane-shadow: var(--shadow-lift); }
+/* The whole drawing is one layer while it is moved (graph-canvas.tsx); afterwards it is painted again, sharp at its scale */
+.gora-graph[data-moving="true"] .react-flow__viewport { will-change: transform; }
+.gora-graph[data-moving="true"] .react-flow__node { pointer-events: none !important; }
 /* Promoted only while the planes may move; the floor never does */
 .gora-depth[data-depth="on"][data-depth-motion="full"] .gora-plane:not([data-plane="floor"]),
 .gora-depth[data-depth="on"][data-depth-motion="lite"] .gora-plane:not([data-plane="floor"]) {
@@ -42,7 +52,7 @@
 .gora-plane[data-lift="true"] { --plane-shadow: var(--shadow-lift); }
 
 /* Atmosphere: what lies outside the system is a touch paler */
-.gora-depth[data-depth="on"] .gora-plane[data-plane="outside"] {
+.gora-depth[data-depth="on"]:not([data-depth-motion="still"]) .gora-plane[data-plane="outside"] {
   opacity: 0.9;
   filter: saturate(0.75);
 }

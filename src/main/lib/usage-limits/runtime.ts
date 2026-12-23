@@ -13,7 +13,7 @@ import { getRuntime } from "../../runtime"
 import { getActiveClaudeAccount } from "../claude/accounts"
 import { getSqlite, isDatabaseOpen } from "../db"
 import { isDemoMode } from "../demo"
-import { limitedText } from "./errors"
+import { isEngineAccessRefusal, limitedText } from "./errors"
 import { estimateUsageByProvider } from "./estimate"
 import { UsageLimitsService, type LimitsDescriptor, type LimitsUpdate } from "./service"
 import { describeConfiguredProviders, HttpStatusError } from "./sources"
@@ -173,6 +173,22 @@ function onRunStatus(payload: RunStatusChangedPayload): void {
   }
   const limit = parseLimitError(row.errorText, { now: Date.now() })
   if (limit) recordRunLimitError(row.provider, limit)
+  else if (isEngineAccessRefusal(row.errorText)) recordEngineAccessRefusal(row.provider)
+}
+
+/** How long an engine that refused the owner's account is left out of automatic selection. */
+export const ACCESS_REFUSAL_BLOCK_MS = 3_600_000
+
+/**
+ * A run of `providerId` was refused for the account (no subscription access, not logged in): the engine is marked
+ * unavailable for automatic selection for a while, the same way a run that stopped on a usage limit is. The next run
+ * that goes through (`clearBlock`) lifts it earlier.
+ */
+export function recordEngineAccessRefusal(providerId: string, now: number = Date.now()): void {
+  if (!service) return
+  const key = keyForProvider(providerId)
+  if (!key) return
+  service.record(key, { source: "error", blockedUntil: now + ACCESS_REFUSAL_BLOCK_MS })
 }
 
 /** A run of `providerId` stopped on the provider's limit. */

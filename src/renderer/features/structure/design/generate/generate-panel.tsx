@@ -9,6 +9,8 @@ import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { ArrowRight, Check, ChevronDown, ChevronRight, Eye, Loader2, Monitor, Smartphone, Sparkles, Trash2, X, RefreshCw, AlertTriangle } from "../../../../icons/gora"
 import type { ReactNode } from "react"
+import { cn } from "../../../../lib/utils"
+import { headerBtn, headerIcon } from "../../text-menu"
 import { useT } from "../../../../lib/i18n"
 import { trpc } from "../../../../lib/trpc"
 import { Button } from "../../../../components/ui/button"
@@ -244,11 +246,11 @@ export function GeneratePanel({ projectId, plugin, onClose }: { projectId: strin
 }
 
 /**
- * The entry on the «Экраны» surface and the panel, as two parts of one state: the entry sits on the map or the canvas, the panel is a
+ * The entry on the «Экраны» surface and the panel, as two parts of one state: the entry is an icon among the tools of the canvas, the panel is a
  * column BESIDE them (it never covers the board that just landed). Not attached to the project yet the entry reads «Подключить {name}»
  * and attaches on click; attached it reads «Сгенерировать» and opens the panel.
  */
-export function useDesignGenerate({ projectId, owner, onCanvas = false }: { projectId: string; owner: boolean; onCanvas?: boolean }): { entry: ReactNode; panel: ReactNode } {
+export function useDesignGenerate({ projectId, owner }: { projectId: string; owner: boolean }): { entry: ReactNode; panel: ReactNode } {
   const t = useT()
   const utils = trpc.useUtils()
   const providers = trpc.design.providerList.useQuery({ projectId }, { enabled: owner, retry: false, staleTime: 15_000 })
@@ -258,19 +260,17 @@ export function useDesignGenerate({ projectId, owner, onCanvas = false }: { proj
   if (!owner || list.length === 0) return { entry: null, panel: null }
   const current = list.find((p) => p.attached)
   const target = current ?? list[0]!
-  const pill = "flex h-7 items-center gap-1.5 rounded-md bg-background/95 px-2 text-meta text-foreground shadow-sm ring-1 ring-border hover:bg-background"
+  const word = current ? t("structure.designGen.open") : t("structure.designGen.attach", { name: target.name })
   const entry = open ? null : (
-    <div className={`absolute top-2 z-20 ${onCanvas ? "right-12" : "right-2"}`} data-gen-entry>
-      {current
-        ? <button type="button" className={pill} onClick={() => setOpen(true)} data-gen-open><Sparkles aria-hidden="true" className="h-3.5 w-3.5" />{t("structure.designGen.open")}</button>
-        : <button type="button" className={pill} disabled={attach.isPending} onClick={() => attach.mutate({ projectId, pluginId: target.pluginId })} data-gen-attach><Mark icon={target.iconDataUrl} name={target.name} />{t("structure.designGen.attach", { name: target.name })}</button>}
-    </div>
+    <button type="button" title={word} aria-label={word} className={cn(headerBtn, "w-7")} disabled={attach.isPending} onClick={() => (current ? setOpen(true) : attach.mutate({ projectId, pluginId: target.pluginId }))} {...(current ? { "data-gen-open": "" } : { "data-gen-attach": "" })}>
+      {current ? <Sparkles {...headerIcon} /> : <Mark icon={target.iconDataUrl} name={target.name} />}
+    </button>
   )
   return { entry, panel: open && current ? <GeneratePanel projectId={projectId} plugin={current} onClose={() => setOpen(false)} /> : null }
 }
 
 /** The entry and the panel together, for a host that has no column of its own for the panel. */
-export function DesignGenerate(props: { projectId: string; owner: boolean; onCanvas?: boolean }) {
+export function DesignGenerate(props: { projectId: string; owner: boolean }) {
   const { entry, panel } = useDesignGenerate(props)
   return <>{entry}{panel}</>
 }

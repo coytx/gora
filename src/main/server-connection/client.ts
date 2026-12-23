@@ -35,7 +35,7 @@ import type { Unsubscribable } from "@trpc/server/observable"
 import superjson from "superjson"
 import WebSocketImpl from "ws"
 import { SERVER_PROTOCOL_VERSION, type ServerHealth } from "../../shared/server-protocol"
-import { HEAVY_SERVER_PATHS, WS_CLOSE_SERVICE_RESTART, WS_MUTATION_PATHS } from "../../shared/server-transport-paths"
+import { HEAVY_SERVER_PATHS, WS_CLOSE_SERVICE_RESTART, WS_MUTATION_PATHS, isLargeQuery } from "../../shared/server-transport-paths"
 
 export const PROTOCOL_VERSION_HEADER = "x-gora-protocol-version"
 export const HEALTH_TIMEOUT_MS = 8_000
@@ -306,9 +306,14 @@ export function createServerClient(options: ServerClientOptions): ServerClient {
           op.type === "subscription" || (WS_MUTATION_PATHS.has(op.path) && wsClient.connection?.state === "open"),
         true: wsLink({ client: wsClient, transformer: superjson }),
         false: splitLink({
-          condition: (op) => HEAVY_SERVER_PATHS.has(op.path),
-          true: httpLink({ ...httpOptions }),
-          false: httpBatchStreamLink({ ...httpOptions, maxItems: 12 }),
+          // a query whose input does not fit a URL goes as a POST of its own
+          condition: isLargeQuery,
+          true: httpLink({ ...httpOptions, methodOverride: "POST" }),
+          false: splitLink({
+            condition: (op) => HEAVY_SERVER_PATHS.has(op.path),
+            true: httpLink({ ...httpOptions }),
+            false: httpBatchStreamLink({ ...httpOptions, maxItems: 12 }),
+          }),
         }),
       }),
     ],

@@ -1,4 +1,5 @@
 import sodium from "libsodium-wrappers-sumo"
+import { preparePwhash, takePwhash } from "./pwhash-instance"
 import { fail } from "../../../shared/vault/errors"
 import {
   checkHeader,
@@ -48,18 +49,18 @@ export class VaultCrypto {
   ): Promise<VaultCrypto> {
     await sodium.ready
     if (sodium.sodium_version_string() !== "1.0.22") fail("VAULT_E_UNAVAILABLE")
+    await preparePwhash()
     return new VaultCrypto(options.allowTestProfile === true)
   }
   benchmarkMiB(): number {
+    // in pieces: WebAssembly memory only grows, and one piece of 64 MiB left the app 128 MB heavier until it was closed
+    const rounds = 32
     const key = this.random(32),
-      nonce = this.random(24),
-      plain = new Uint8Array(64 * 1024 * 1024)
+      plain = new Uint8Array(1024 * 1024)
     try {
       const start = performance.now()
-      const ct = this.encrypt(plain, new Uint8Array(), nonce, key)
-      const elapsed = performance.now() - start
-      this.zero(ct)
-      return 64 / (elapsed / 1000)
+      for (let i = 0; i < rounds; i++) this.zero(this.encrypt(plain, new Uint8Array(), this.random(24), key))
+      return rounds / ((performance.now() - start) / 1000)
     } finally {
       this.zero(key, plain)
     }
@@ -203,7 +204,7 @@ export class VaultCrypto {
     this.profile(p, legacyUnlock)
     const pass = utf8(password.normalize("NFC"))
     try {
-      return sodium.crypto_pwhash(
+      return takePwhash(sodium).crypto_pwhash(
         32,
         pass,
         salt,

@@ -64,7 +64,7 @@ export class ComponentRegistry implements ComponentCalls {
   readonly defs: CompDef[] = []
   private readonly byVariant = new Map<string, { def: CompDef; variant: Variant }>()
 
-  constructor(private readonly doc: Pick<CanvasDocument, "boards" | "variables">, private readonly options: { media?: (src: string) => string | null | undefined; nodeIds: boolean; warnings: string[] }) {
+  constructor(private readonly doc: Pick<CanvasDocument, "boards" | "variables">, private readonly options: { media?: (src: string) => string | null | undefined; fonts?: readonly string[]; nodeIds: boolean; warnings: string[] }) {
     const nodes = new Map<string, CanvasNode>()
     const all: CanvasNode[] = []
     for (const b of doc.boards) for (const n of b.nodes) { if (!nodes.has(n.id)) nodes.set(n.id, n); all.push(n) }
@@ -82,7 +82,7 @@ export class ComponentRegistry implements ComponentCalls {
   private build(root: CanvasNode, parts: CanvasNode[], name: string): CompDef | null {
     const variants: Variant[] = []
     for (const part of parts) {
-      const r = renderNodeRoot(this.doc, part.id, { media: this.options.media })
+      const r = renderNodeRoot(this.doc, part.id, { media: this.options.media, fonts: this.options.fonts })
       if (!r) continue
       const byId = new Map(flattenResolved(r.resolved).map((e) => [e.n.id, e.n]))
       variants.push({ id: part.id, props: variantPropsOf(part), tree: r.tree, byId, sig: sigOf(r.tree, true), slots: [] })

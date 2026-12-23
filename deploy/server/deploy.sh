@@ -25,11 +25,13 @@
 #   deploy/server/deploy.sh [<commit-ish>]      # build + deploy (defaults to HEAD)
 #   deploy/server/deploy.sh --rollback          # recreate from the recorded rollback tag
 #   deploy/server/deploy.sh --build-only [<c>]  # build + ship the image, do not switch
+#   deploy/server/deploy.sh --switch [<c>]      # switch to the image an earlier --build-only made (a restart only)
 #
 # Env knobs:
 #   GORA_GRACE    drain grace seconds   (default 150: a running tool call gets 30 s, then the task commits and stops)
 #   GORA_NO_DRAIN=1  skip the server's drain mode (wait for idle only, the old behaviour)
 #   GORA_KEEP     newest tags to keep   (default 1, plus the rollback tag)
+#   GORA_CUT_BACKGROUND=1  switch although helpers of idle chats still work in the background
 #   GORA_WEDGED   comma-sep run ids to ignore in the gate (known-stuck runs; default none)
 #   GORA_ROOT     data root on the host     (default /srv/gora: profile, files, secrets, runtime, build, backup)
 #   GORA_CHECKOUT the server checkout       (default $GORA_ROOT/files/workspaces/gora)
@@ -120,9 +122,15 @@ drain_tasks_settled(){
   if ! n=$(auth_header | curl -fsS -m 20 -G -H @- --data-urlencode "input=$ign" "$DRAIN_URL/projectOrchestrator.drainStatus" 2>/dev/null \
       | python3 -c 'import sys,json
 d=json.load(sys.stdin)["result"]["data"]["json"]
-print(len(d.get("tasks",[])))' 2>/dev/null); then
+print(len(d.get("tasks",[])), len(d.get("backgroundChats",[])))' 2>/dev/null); then
     return 0
   fi
+  # Helpers of a chat whose turn is over have no run row: a switch in that pause kills them in the middle of their work
+  if [ "${n#* }" != 0 ] && [ "${GORA_CUT_BACKGROUND:-0}" != 1 ]; then
+    log "gate: ${n#* } chat(s) with helpers still working in the background (GORA_CUT_BACKGROUND=1 switches anyway; they go on by a new turn)"
+    idle_polls=0; return 1
+  fi
+  n=${n% *}
   if [ "$n" = 0 ]; then idle_polls=$((idle_polls+1)); else idle_polls=0; fi
   [ "$idle_polls" -ge 2 ]
 }
@@ -252,6 +260,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --rollback)   MODE=rollback ;;
     --build-only) MODE=build-only ;;
+    --switch)     MODE=switch ;;
     -h|--help)    sed -n '2,/^set -euo pipefail/{/^set/d;p}' "$0"; exit 0 ;;
     -*)           die "unknown flag $1" ;;
     *)            COMMIT="$1" ;;
@@ -278,6 +287,16 @@ VERSION=$("$DEV" node -p "require('./package.json').version")
 TAG="${VERSION}-${SHA}"
 CTX="$BUILD_ROOT/$TAG"
 log "deploying commit $SHA as gora-server:$TAG"
+
+if [ "$MODE" = switch ]; then
+  rsh "docker image inspect gora-server:$TAG >/dev/null 2>&1" || die "gora-server:$TAG is not built yet (run --build-only first)"
+  install_backup
+  drain_gate
+  if [ "${GORA_SKIP_BACKUP:-0}" = 1 ]; then log "data backup skipped (GORA_SKIP_BACKUP=1)"; else backup_data; fi
+  switch_tag "$TAG" deploy
+  log "done: gora-server:$TAG"
+  exit 0
+fi
 
 log "bundling server in the dev container (scripts/build-server.mjs)"
 "$DEV" node scripts/build-server.mjs

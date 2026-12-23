@@ -247,7 +247,8 @@ export class AgentProcessSupervisor {
       const active = activity?.active ?? false
       const lastActivity = activity ? Math.max(activity.lastActivityAt, 0) : 0
       const orphanClock = this.firstSeen.get(key) ?? now
-      const idleMs = Math.max(0, now - (lastActivity > 0 ? lastActivity : orphanClock))
+      // ...and never longer than the group lives: a browser started a moment ago in a quiet project (a picture of the canvas) is not idle
+      const idleMs = Math.max(0, Math.min(now - (lastActivity > 0 ? lastActivity : orphanClock), now - startedAt))
       const inServerTree = procs.some((proc) => tree.has(proc.pid))
       const cmdProc = procs.find((proc) => classifyGroup([proc.cmd], false) === "dev-server") ?? leader
       const isManaged = procs.some((proc) => managed.has(proc.pid))

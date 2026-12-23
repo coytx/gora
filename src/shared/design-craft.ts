@@ -73,13 +73,14 @@ export const CRAFT_FILES: readonly CraftFile[] = [
     id: "anti-patterns",
     title: "Anti-patterns",
     rules: [
-      "No default purple-blue gradient hero, no glass cards stacked on gradients; no gradient or glow tokens in a brand.",
+      "No default purple-blue gradient hero, no glass cards stacked on gradients: light and depth come from a picture and one lamp of its colour, not from an effect on every card.",
       "No default indigo or violet accent, default font stack or grey-plus-one-blue palette without a reason from this project; a brand's rationale names a detail only this project has.",
       "No emoji as icons; use one consistent icon set.",
       "No filler copy (lorem ipsum, 'Welcome to...'); write real, specific text.",
       "No invented numbers, logos or testimonials; leave a marked gap instead.",
       "Do not make every block a rounded card with a shadow; vary structure.",
       "Do not centre everything; align to one clear grid.",
+      "Flat boxes are not covers: a page that sells or tells (a landing, a media front page, a shop, a game) needs real or generated pictures, depth and one very large thing.",
     ],
     sources: ["open-design craft/anti-ai-slop.md (Apache-2.0, adapted upstream from an MIT source)"],
   },
@@ -87,8 +88,8 @@ export const CRAFT_FILES: readonly CraftFile[] = [
     id: "motion",
     title: "Motion",
     rules: [
-      "Motion explains a change; it is never decoration.",
-      "Durations are 150-300ms; use ease-out for entering, ease-in for leaving.",
+      "In a tool, motion explains a change and is never decoration; on a page that sells or tells one directed scene (a reveal, a slow camera move, parallax of planes) may carry the story.",
+      "In a tool durations are 150-300ms (a directed scene 600-1200ms); use ease-out for entering, ease-in for leaving.",
       "Animate only transform and opacity.",
       "Never animate layout properties such as width, height or top.",
       "Stagger lists by at most 50ms per item and 5 items.",
@@ -120,15 +121,16 @@ export const DESIGN_ORCHESTRATOR_ORDER = `Order: study the project -> (a project
 - A project with a UI: extract (then refresh) shows its real brand (adopt:true writes drafts); improve it (basedOn extracted), do not replace it with an unrelated one; if you replace it, say why in the rationale. No colour in the code and no reference: stop and ask, never invent colours.
 - Then ONE set_brand: OKLch palette for light and dark, fonts, type scale, spacing, radii, mood, a one-sentence summary, 3-5 observable rules, and rationale {why, projectDetail (only this project has it), sources (what you studied), basedOn: new | extracted | owner-reference}.
 - The owner asks for a change in words: edit with set_brand, do not replace. The owner asks for a new brand: set_brand with replace:true, clearly different from the old one (it goes to the history).
-- Blocked or warned: a default indigo or violet accent, gradient or glow tokens, the default font stack, grey plus one blue, a rationale that fits any product.
+- Blocked or warned: a default indigo or violet accent, the default font stack, grey plus one blue, a rationale that fits any product.
+- prohibitions come from THIS product, not from habit: do not write "no gradients, no glow, no pictures" into a brand whose pages have to sell, tell or impress; say how pictures look instead (subject, light, palette, texture) in directionRules.
 - Every screen needs the five states (ready, loading, empty, error, edge) or a stated reason why not; every action is bound to a request or marked local with a reason.`
 
 // i18n-ignore: instructions for the model
-export const DESIGN_EXECUTOR_ORDER = `Order: design claim -> design get (your screen) -> markup -> refresh -> check (fix blocking violations: you cannot report done with them for a claimed screen) -> self-critique on five axes (intent, hierarchy, execution, specifics, restraint; score 1-5, redo anything below 3) -> attach_shot -> release.
+export const DESIGN_EXECUTOR_ORDER = `Order: design claim -> design get (your screen) -> markup -> refresh -> check (fix blocking violations: you cannot report done with them for a claimed screen) -> self-critique on five axes (intent, hierarchy, execution, specifics, restraint in a tool, impact on a page that sells; score 1-5, redo anything below 3) -> attach_shot -> release.
 attach_shot: one picture per state from preview_screenshot (key, state, viewport phone|tablet|desktop, theme light|dark, path). Colours, sizes and spacing only through tokens.`
 
 // i18n-ignore: instructions for the model
-export const DESIGN_CANVAS_ORDER = `Screens on the canvas: first \`canvas get {format:skill}\`. Order: users, jobs and flows -> screen list and navigation -> ONE key screen from the kit -> shot, critique the picture -> other screens -> states -> check 0 errors, critic, status=review.`
+export const DESIGN_CANVAS_ORDER = `Screens on the canvas: first \`canvas get {format:skill}\`. Order: users, jobs and flows, why they stay (canvas plan) -> screen list and navigation, at most 5 places -> elements in the UI kit, looked at beside each other -> ONE key screen, large and phone (a tool: from the kit; a page that sells or tells: its picture and first screen) -> shot, critique the picture as the customer -> other screens -> states -> check 0 errors, critic, status=review.`
 
 // i18n-ignore: instructions for the model
 export function buildDesignGuide(role: CraftRole): string {

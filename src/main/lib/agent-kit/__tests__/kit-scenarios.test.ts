@@ -388,7 +388,9 @@ describe.skipIf(!process.versions.electron)("API agent kit scenarios (real chat 
     expect(lastText.length).toBeLessThan(32_000 * 3)
     // No result without its call on the wire: every tool message follows an assistant message with tool_calls.
     last.messages.forEach((m: any, i: number) => { if (m.role === "tool") expect(last.messages[i - 1].role === "assistant" || last.messages[i - 1].role === "tool").toBe(true) })
-    expect(saved().metadata.compactions).toBeGreaterThanOrEqual(1)
+    // (its list still has an open item: a model that stops right after a condensing is asked once whether it is done)
+    const answers = (JSON.parse((db.getSqlite().prepare("SELECT messages FROM sub_chats WHERE id='sub-workspace'").get() as { messages: string }).messages) as any[]).filter((m) => m.role === "assistant")
+    expect(Math.max(...answers.map((m) => m.metadata?.compactions ?? 0))).toBeGreaterThanOrEqual(1)
     expect(JSON.stringify(events)).toContain("compactions")
   }, 120_000)
 
@@ -594,6 +596,85 @@ describe.skipIf(!process.versions.electron)("API agent kit scenarios (real chat 
     expect(JSON.stringify(events)).toContain("backup/model")
     expect(message.metadata.model).toBe("backup/model")
   })
+
+  it("S33 a router that states no window: a model known to take a million is not condensed every twenty steps", async () => {
+    let step = 0
+    fakes.script = [(body: any) => {
+      if (body.stream !== true) return completion("NOTES")
+      return step++ < 40 ? (calls(["Bash", { command: `head -c 9000 /dev/zero | tr '\\0' 'x'; echo step-${step}` }]) as any)() : sse([[{ role: "assistant", content: "Done." }], [{}, "stop"]])
+    }]
+    const { finished } = await run({ model: "deepseek-v4.1-flash-preview" })
+    expect(finished.status).toBe("completed")
+    expect(fakes.requests.filter((r) => r.body.stream !== true)).toHaveLength(0)
+    expect(saved().metadata.compactions).toBeUndefined()
+  }, 120_000)
+
+  it("S34 a model that stops right after the conversation was condensed goes on by itself, from the same notes, and is asked once", async () => {
+    const { setOwnerWindow } = await import("../window")
+    setOwnerWindow("openai:fixture", 40_000)
+    try {
+      let steps = 0
+      let condensed = 0
+      let stopped = false
+      fakes.script = [(body: any) => {
+        if (body.stream !== true) { condensed++; return completion("NOTES: the parser is ported, the tests are still to be run.") }
+        if (condensed && !stopped) { stopped = true; return sse([[{ role: "assistant", content: "So far the parser is ported." }], [{}, "stop"]]) }
+        if (stopped) return JSON.stringify(body.messages).includes("tests-ran") ? sse([[{ role: "assistant", content: "Tests are green, all done." }], [{}, "stop"]]) : (calls(["Bash", { command: "echo tests-ran" }]) as any)()
+        return (calls(["Bash", { command: `head -c 9000 /dev/zero | tr '\\0' 'x'; echo step-${steps++}` }]) as any)()
+      }]
+      const { finished } = await run({ prompt: "BRIEF: port the parser and run the tests" })
+      expect(finished.status).toBe("completed")
+      const streams = fakes.requests.filter((r) => r.body.stream === true)
+      const nudged = streams.filter((r) => JSON.stringify(r.body.messages).includes("The conversation was condensed a moment ago"))
+      expect(nudged).toHaveLength(2)
+      const first = JSON.stringify(nudged[0]!.body.messages)
+      // it goes on from what it had: the brief, the notes and its own last words, condensed as they were
+      for (const part of ["BRIEF: port the parser", "NOTES: the parser is ported", "So far the parser is ported."]) expect(first).toContain(part)
+      expect(condensed).toBe(1)
+      expect(partsOf(saved(), "text").map((x: any) => x.text).join("")).toContain("Tests are green")
+      expect(partsOf(saved(), "tool-Bash")).toHaveLength(1)
+    } finally { setOwnerWindow("openai:fixture", null) }
+  }, 120_000)
+
+  it("S35 an answer cut at the output limit is gone on with, with room for a long one; a model that is always cut is not asked for ever", async () => {
+    const cut = (text: string): Reply => () => sse([[{ role: "assistant", content: text }], [{}, "length"]]) as Response
+    script(cut("The first half of the"), say(" report, and its end."))
+    const { finished } = await run()
+    expect(finished.status).toBe("completed")
+    expect(fakes.requests).toHaveLength(2)
+    expect(fakes.requests[0]!.body.max_tokens ?? fakes.requests[0]!.body.max_completion_tokens).toBeUndefined()
+    expect(fakes.requests[1]!.body.max_tokens ?? fakes.requests[1]!.body.max_completion_tokens).toBe(32_000)
+    expect(JSON.stringify(fakes.requests[1]!.body.messages)).toContain("cut off at the output limit")
+    fakes.requests = []
+    script(cut("again and again"))
+    await run({ prompt: "once more" })
+    expect(fakes.requests).toHaveLength(5)
+  })
+
+  it("S36 a request refused as too long is condensed to the limit the endpoint names and made again; the owner sees no error, the next turn knows", async () => {
+    const { hostedWindow } = await import("../window")
+    let steps = 0
+    let refused = 0
+    fakes.script = [(body: any) => {
+      if (body.stream !== true) return completion("NOTES: twelve files read.")
+      const size = JSON.stringify(body.messages).length / 3
+      if (size > 45_000) { refused++; return new Response(JSON.stringify({ error: { message: `This model's maximum context length is 45000 tokens. However, your messages resulted in ${Math.round(size)} tokens.`, code: "context_length_exceeded" } }), { status: 400, headers: { "content-type": "application/json" } }) }
+      return steps++ < 24 ? (calls(["Bash", { command: `head -c 9000 /dev/zero | tr '\\0' 'x'; echo step-${steps}` }]) as any)() : sse([[{ role: "assistant", content: "Read them all." }], [{}, "stop"]])
+    }]
+    const { finished, events } = await run({ prompt: "BRIEF: read the files", model: "some/unknown-model" })
+    expect(finished.status).toBe("completed")
+    expect(refused).toBe(1)
+    expect(events.filter((e: any) => e.type === "error")).toEqual([])
+    expect(partsOf(saved(), "text").map((x: any) => x.text).join("")).toContain("Read them all.")
+    expect(hostedWindow("openai:fixture", "some/unknown-model", null).size).toBeLessThanOrEqual(45_000)
+    // a refusal that condensing does not help is told
+    fakes.requests = []
+    fakes.script = [() => new Response(JSON.stringify({ error: { message: "maximum context length is 45000 tokens. However, you requested 90000 tokens", code: "context_length_exceeded" } }), { status: 400, headers: { "content-type": "application/json" } })]
+    const again = await run({ prompt: "and now", model: "some/unknown-model" })
+    expect(again.finished.status).toBe("failed")
+    expect(again.events.filter((e: any) => e.type === "error")).toHaveLength(1)
+    expect(fakes.requests.length).toBeLessThanOrEqual(4)
+  }, 120_000)
 
   it("S27 without a fallback named, or when the failure is not a usage limit, the turn fails as before", async () => {
     script(statusOf(429, { error: { message: "You exceeded your current quota", type: "insufficient_quota" } }))

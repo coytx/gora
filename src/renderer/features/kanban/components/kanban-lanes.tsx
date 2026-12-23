@@ -6,11 +6,11 @@ import { ProjectIcon } from "../../../components/ui/project-icon"
 import type { KanbanCardData } from "./kanban-card"
 import { renderCard, STATUS_DOT, STATUS_TITLE_KEY, type KanbanCardHandlers } from "./kanban-column"
 import { useIncrementalList } from "../lib/use-incremental"
-import { BOARD_STATUSES, buildLanes, NO_PROJECT_LANE, SUBAGENT_LANE, type Lane } from "../lib/group-by-project"
+import { boardStatuses, buildLanes, NO_PROJECT_LANE, SUBAGENT_LANE, type Lane } from "../lib/group-by-project"
 
 /** Cards a lane shows per column before «Ещё N». */
 const PER_CELL = 3
-const GRID = "grid grid-cols-[188px_repeat(4,minmax(150px,1fr))] gap-3"
+const gridOf = (columns: number) => cn("grid gap-3", columns > 4 ? "grid-cols-[188px_repeat(5,minmax(150px,1fr))]" : "grid-cols-[188px_repeat(4,minmax(150px,1fr))]")
 
 interface KanbanLanesProps extends KanbanCardHandlers {
   cards: KanbanCardData[]
@@ -39,6 +39,7 @@ function LaneCounts({ lane }: { lane: KanbanLane }) {
   if (lane.counts["needs-input"] > 0) items.push(["text-wait", t("shell.board.lane.waiting", { n: lane.counts["needs-input"] })])
   if (lane.counts["in-progress"] > 0) items.push(["", t("shell.board.lane.working", { n: lane.counts["in-progress"] })])
   if (lane.counts.draft > 0) items.push(["", t("shell.board.lane.drafts", { n: lane.counts.draft })])
+  if (lane.counts.unfinished > 0) items.push(["", t("shell.board.lane.unfinished", { n: lane.counts.unfinished })])
   if (lane.counts.done > 0) items.push(["", t("shell.board.lane.done", { n: lane.counts.done })])
   return (
     <div className="mt-1 flex flex-col gap-0.5 text-[12px] tabular-nums text-muted-foreground">
@@ -63,12 +64,12 @@ function LaneCell({ list, all, handlers }: { list: KanbanCardData[]; all: boolea
   )
 }
 
-const LaneRow = memo(function LaneRow({ lane, name, handlers, onFold }: { lane: KanbanLane; name: string; handlers: KanbanCardHandlers; onFold?: () => void }) {
+const LaneRow = memo(function LaneRow({ lane, name, statuses, handlers, onFold }: { lane: KanbanLane; name: string; statuses: ReturnType<typeof boardStatuses>; handlers: KanbanCardHandlers; onFold?: () => void }) {
   const t = useT()
   const [all, setAll] = useState(false)
-  const hidden = BOARD_STATUSES.reduce((sum, status) => sum + Math.max(0, lane.cards[status].length - PER_CELL), 0)
+  const hidden = statuses.reduce((sum, status) => sum + Math.max(0, lane.cards[status].length - PER_CELL), 0)
   return (
-    <div className={GRID}>
+    <div className={gridOf(statuses.length)}>
       <div className="min-w-0 pt-2 pr-1">
         <LaneLabel lane={lane} name={name} />
         <LaneCounts lane={lane} />
@@ -83,7 +84,7 @@ const LaneRow = memo(function LaneRow({ lane, name, handlers, onFold }: { lane: 
           </button>
         )}
       </div>
-      {BOARD_STATUSES.map((status) => {
+      {statuses.map((status) => {
         return <LaneCell key={status} list={lane.cards[status]} all={all} handlers={handlers} />
       })}
     </div>
@@ -107,7 +108,7 @@ function FoldedLane({ lane, name, onOpen }: { lane: KanbanLane; name: string; on
   )
 }
 
-/** «По проектам»: one swimlane per project, the four status columns aligned across all of them. */
+/** «По проектам»: one swimlane per project, the status columns aligned across all of them. */
 export const KanbanLanes = memo(function KanbanLanes({ cards, doneNote, ...handlers }: KanbanLanesProps) {
   const t = useT()
   const lanes = useMemo(() => buildLanes(cards), [cards])
@@ -120,17 +121,18 @@ export const KanbanLanes = memo(function KanbanLanes({ cards, doneNote, ...handl
       return next
     })
   const totals = useMemo(() => {
-    const sum = { draft: 0, "in-progress": 0, "needs-input": 0, done: 0 }
+    const sum = { draft: 0, "in-progress": 0, "needs-input": 0, unfinished: 0, done: 0 }
     for (const card of cards) sum[card.status]++
     return sum
   }, [cards])
+  const statuses = boardStatuses(totals.unfinished)
 
   return (
     <div className="h-full overflow-auto">
-      <div className="mx-auto min-w-[800px] max-w-6xl px-4 pb-8">
-        <div className={cn(GRID, "sticky top-0 z-10 bg-background py-2")}>
+      <div className={cn("mx-auto max-w-6xl px-4 pb-8", statuses.length > 4 ? "min-w-[1000px]" : "min-w-[800px]")}>
+        <div className={cn(gridOf(statuses.length), "sticky top-0 z-10 bg-background py-2")}>
           <div />
-          {BOARD_STATUSES.map((status) => (
+          {statuses.map((status) => (
             <div key={status} className="min-w-0">
               <div className="flex items-center gap-2 px-1">
                 <span className={cn("h-2 w-2 flex-shrink-0 rounded-full", STATUS_DOT[status])} />
@@ -146,7 +148,7 @@ export const KanbanLanes = memo(function KanbanLanes({ cards, doneNote, ...handl
           {lanes.map((lane) => {
             const name = lane.key === NO_PROJECT_LANE ? t("shell.board.noProject") : lane.name || t("shell.board.card.localProject")
             if (lane.folded && !opened.has(lane.key)) return <FoldedLane key={lane.key} lane={lane} name={name} onOpen={() => toggle(lane.key)} />
-            return <LaneRow key={lane.key} lane={lane} name={name} handlers={handlers} onFold={lane.folded ? () => toggle(lane.key) : undefined} />
+            return <LaneRow key={lane.key} lane={lane} name={name} statuses={statuses} handlers={handlers} onFold={lane.folded ? () => toggle(lane.key) : undefined} />
           })}
         </div>
       </div>

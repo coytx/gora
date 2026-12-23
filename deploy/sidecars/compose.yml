@@ -38,6 +38,20 @@ services:
       - "127.0.0.1:8123:8000"
     networks: [gora]
 
+  # Russian recognition (GigaAM v3, CPU): ~0.3 s a phrase; whisper in gora-speech stays for other languages and as the fallback.
+  gora-gigaam:
+    profiles: ["voice", "asr"]
+    image: gora-gigaam:local
+    build:
+      context: ../gigaam
+    container_name: gora-gigaam
+    restart: unless-stopped
+    environment:
+      GIGAAM_THREADS: "6"
+    volumes:
+      - /srv/gora/speech/gigaam:/models
+    networks: [gora]
+
   gora-omnivoice:
     profiles: ["voice", "tts"]
     image: gora-omnivoice:local

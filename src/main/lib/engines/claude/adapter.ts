@@ -16,6 +16,7 @@ import path from "path"
 import { z } from "zod"
 import { setConnectionMethod } from "../../analytics"
 import { getRuntime } from "../../../runtime"
+import type { Logger } from "../../log"
 import { createTransformer, type UIMessageChunk } from "../../claude"
 import { createClaudeLaunch, getClaudeQuery } from "../../claude/launch"
 import { claudeModelReasoning } from "../../claude/models"
@@ -50,7 +51,8 @@ import { waitForAttempt } from "../../voice/pronunciation-log"
 import { replaceSubChatMessagesCas } from "../../workspace-intelligence/sub-chat-messages"
 import { childQuestionScope, clearPendingApprovals, createCanUseTool, createChildCanUseTool } from "./approvals"
 import { getProjectToolRole, taskReportedInRun, taskWaitsForBackgroundJob } from "../../project-orchestrator/tools"
-import { awaitClaudeTailWake, backgroundFollowUpPrompt, hasLiveClaudeTail, notifyBackgroundFollowUpStarted, noteBackgroundExit, taskTailWaitMs, watchClaudeTail, type BackgroundTaskNotice, type ClaudeStreamTail } from "./background-tail"
+import { awaitClaudeTailWake, backgroundFollowUpPrompt, hasAnyLiveClaudeTail, hasLiveClaudeTail, notifyBackgroundFollowUpStarted, noteBackgroundExit, taskTailWaitMs, watchClaudeTail, type BackgroundTaskNotice, type ClaudeStreamTail } from "./background-tail"
+import { closeOpenBackground, forgetOpenBackground, noteOpenBackground, restartFollowUpPrompt, takeOpenBackgrounds } from "./background-open"
 import { claudeThinkingOptions, prepareIsolatedConfigDir } from "./config"
 import { resolveClaudeTurnMcpServers } from "./mcp"
 import { buildClaudePrompt } from "./prompt"
@@ -126,7 +128,20 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
   const state = createClaudeAccumulator()
   const mark = createLatencyMarks(log, startedAt)
   // The sink only refuses chunks once the run is closed, which cannot happen while the engine runs.
-  const emit = (chunk: UIMessageChunk) => { mark(chunk); return run.sink.emit(chunk) }
+  // Where the first seconds of a turn go, in one line (spoken turns only: there every second is heard as silence).
+  const stage = { voice: false, query: 0, ready: 0, word: 0 }
+  const emit = (chunk: UIMessageChunk) => {
+    mark(chunk)
+    if (stage.voice && !stage.word) {
+      const type = (chunk as { type?: string }).type
+      if (type === "start" && !stage.ready) stage.ready = Date.now()
+      else if (type === "text-delta") {
+        stage.word = Date.now()
+        console.log(`[voice] claude sub=${input.subChatId.slice(-8)} prepare=${stage.query - startedAt}ms engine-ready=${(stage.ready || stage.word) - stage.query}ms first-word=${stage.word - (stage.ready || stage.query)}ms`)
+      }
+    }
+    return run.sink.emit(chunk)
+  }
   const failed = (errorText: string): RunOutcome => ({ status: "failed", errorText })
   const hubChat = scope.hub || scope.document
   const historyEnabled = input.historyEnabled === true
@@ -181,6 +196,7 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
 
     // ── Environment / config ───────────────────────────────────────────────
     const configDir = await prepareIsolatedConfigDir(input.subChatId)
+    if (!hasAnyLiveClaudeTail(input.subChatId)) forgetOpenBackground(input.subChatId)
     const launch = createClaudeLaunch({
       cwd: scope.cwd,
       mode: input.mode,
@@ -219,6 +235,7 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
       agentToolsetGuide: hubChat ? "" : agentToolsetGuideFor({ chatId: input.chatId, subChatId: input.subChatId }),
       previewGuide: scope.agent ? "" : previewGuideForChat(input.chatId, "claude-code"),
       routingGuide: routingGuideForChat(input.chatId),
+      helpers: input.enableTasks !== false,
     })
     // The chat's level → the CLI's --effort, on the levels of the model this turn runs. «Ультракод» →
     // the CLI's ultracode where it really runs for that model (workflows on + xhigh), else the level
@@ -233,7 +250,8 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
       capability: custom ? null : claudeModelReasoning(input.model),
       quick: prompt.voiceHubTurn || isLockedTurn(input.deviceContext),
     })
-    const fanout = effort.fanout
+    // The fan-out guide asks for helpers, so it goes with them.
+    const fanout = input.enableTasks === false ? false : effort.fanout
     // A spoken turn keeps thinking off unless the client asked for a budget itself.
     const thinkingBudget = input.maxThinkingTokens ?? (prompt.voiceHubTurn ? undefined : effort.thinkingBudget)
     log.debug(`effort=${effort.effort ?? "default"}${effort.ultracodeAtLevel ? "+ultracode" : ""}${fanout ? " fanout" : ""}${thinkingBudget !== undefined ? ` thinking=${thinkingBudget || "off"}` : ""}`)
@@ -243,6 +261,9 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
     if (hubChat && input.deviceContext?.pronunciation?.id) {
       await waitForAttempt(input.deviceContext.pronunciation.id, isLessonSubChat(getSqlite(), input.subChatId) ? 3000 : 1000)
     }
+
+    // Native Task/Agent are always off: helpers are Gora's own server, so «Помощники» off takes it out of the turn.
+    if (input.enableTasks === false) delete mcp.mcpServers[MANAGED_SUBAGENT_MCP_SERVER_NAME]
 
     const stderrLines: string[] = []
     const queryOptions = {
@@ -300,6 +321,8 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
     }
 
     // ── Stream ─────────────────────────────────────────────────────────────
+    stage.voice = prompt.voiceHubTurn
+    stage.query = Date.now()
     const streamed = await streamClaudeTurn({
       query: claudeQuery,
       queryOptions,
@@ -385,17 +408,22 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
     log.debug(`end reason=ok n=${state.chunkCount} last=${state.lastChunkType} t=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
     if (tail && !aborted) {
       // The turn is over; its process lives on for the background work. Whatever it reports becomes a follow-up turn.
+      const tasks = [...tail.liveTasks].map(([id, task]) => ({ id, ...(task.description ? { description: task.description } : {}) }))
+      if (tasks.length > 0) {
+        noteOpenBackground({ runId: run.runId, subChatId: input.subChatId, chatId: input.chatId, cwd: scope.cwd, target, input: followUpOptions(input), tasks, at: Date.now() })
+      }
       void watchClaudeTail({
         ...tail,
+        onClosed: (reason) => { if (reason === "over") closeOpenBackground(input.subChatId, run.runId) },
         subChatId: input.subChatId,
         sessionId: state.metadata.sessionId ?? null,
         stop: endProcess,
-        onWake: (notices) => startBackgroundFollowUp(turn, target, notices),
+        onWake: (notices) => startBackgroundFollowUp({ input, cwd: scope.cwd, log }, target, notices),
         log,
       })
       tail = null
     }
-    if (reported && !aborted) startBackgroundFollowUp(turn, target, reported)
+    if (reported && !aborted) startBackgroundFollowUp({ input, cwd: scope.cwd, log }, target, reported)
     return {
       status: aborted ? "cancelled" : "completed",
       providerSessionId: state.metadata.sessionId ?? null,
@@ -415,13 +443,58 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
   }
 }
 
+type FollowUpInput = Pick<ClaudeTurnInput, "subChatId" | "chatId" | "mode"> & Partial<ClaudeTurnInput>
+
+/** The engine options a follow-up turn takes over from the turn it follows. */
+function followUpOptions(input: FollowUpInput): Partial<ClaudeTurnInput> {
+  return {
+    mode: input.mode,
+    ...(input.projectPath && { projectPath: input.projectPath }),
+    ...(input.model && { model: input.model }),
+    ...(input.effort && { effort: input.effort }),
+    ...(input.reasoning && { reasoning: input.reasoning }),
+    ...(input.maxThinkingTokens !== undefined && { maxThinkingTokens: input.maxThinkingTokens }),
+    ...(input.historyEnabled !== undefined && { historyEnabled: input.historyEnabled }),
+    ...(input.enableTasks !== undefined && { enableTasks: input.enableTasks }),
+    ...(input.documentContext && { documentContext: input.documentContext }),
+  }
+}
+
+/**
+ * At the start of the server: chats whose background work the restart cut get one turn that says so and goes on
+ * (background-open.ts). Project tasks are left to their own recovery. Returns how many chats were woken.
+ */
+export function resumeCutBackgroundWork(log: Logger): number {
+  let woken = 0
+  for (const open of takeOpenBackgrounds()) {
+    try {
+      const row = getSqlite()
+        .prepare("SELECT c.archived_at AS archivedAt, c.deleted_at AS deletedAt FROM sub_chats s JOIN chats c ON c.id = s.chat_id WHERE s.id = ? AND c.id = ?")
+        .get(open.subChatId, open.chatId) as { archivedAt: number | null; deletedAt: number | null } | undefined
+      if (!row || row.archivedAt !== null || row.deletedAt !== null || open.target === "project-task") continue
+      startBackgroundFollowUp(
+        { input: { ...(open.input as Partial<ClaudeTurnInput>), subChatId: open.subChatId, chatId: open.chatId, mode: open.input.mode as ClaudeTurnInput["mode"] }, cwd: open.cwd, log, prompt: restartFollowUpPrompt(open) },
+        // The CLI itself settles the cut tasks in the resumed session: no notices of ours beside them
+        open.target, [],
+      )
+      woken += 1
+    } catch (error) {
+      log.warn("cut background work was not resumed:", error instanceof Error ? error.message : error)
+    }
+  }
+  if (woken) log.info(`background work cut by the restart: ${woken} chat(s) go on`)
+  return woken
+}
+
 /**
  * Background work of an ended turn reported back (background-tail.ts): start an ordinary turn of the
  * same chat that tells the model. It waits for the chat to be free — it never interrupts a turn the
  * owner or the orchestrator started meanwhile — and runs as the ended turn did (engine options, target).
  */
-function startBackgroundFollowUp(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTurn>, target: RunTarget, notices: BackgroundTaskNotice[]): void {
-  const { input, scope, log } = turn
+function startBackgroundFollowUp(
+  turn: { input: FollowUpInput; cwd: string; log: Logger; prompt?: string }, target: RunTarget, notices: BackgroundTaskNotice[],
+): void {
+  const { input, cwd, log } = turn
   const registry = getRunRegistry()
   void (async () => {
     // Another run may take the chat between the check and the start (the owner's message): the start
@@ -435,17 +508,9 @@ function startBackgroundFollowUp(turn: EngineTurn<ClaudeTurnInput, PreparedClaud
         started = await startEngineRun(claudeAdapter, {
           subChatId: input.subChatId,
           chatId: input.chatId,
-          prompt: backgroundFollowUpPrompt(notices),
-          cwd: scope.cwd,
-          mode: input.mode,
-          ...(input.projectPath && { projectPath: input.projectPath }),
-          ...(input.model && { model: input.model }),
-          ...(input.effort && { effort: input.effort }),
-          ...(input.reasoning && { reasoning: input.reasoning }),
-          ...(input.maxThinkingTokens !== undefined && { maxThinkingTokens: input.maxThinkingTokens }),
-          ...(input.historyEnabled !== undefined && { historyEnabled: input.historyEnabled }),
-          ...(input.enableTasks !== undefined && { enableTasks: input.enableTasks }),
-          ...(input.documentContext && { documentContext: input.documentContext }),
+          prompt: turn.prompt ?? backgroundFollowUpPrompt(notices),
+          cwd,
+          ...followUpOptions(input),
           backgroundWake: true,
           ...(notices.length > 0 && { backgroundTasks: notices }),
         }, { target, onlyIfIdle: true })

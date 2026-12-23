@@ -14,7 +14,7 @@ export interface Point { x: number; y: number }
 /** screen = view.{x,y} + world * zoom */
 export interface View { x: number; y: number; zoom: number }
 
-export const ZOOM_MIN = 0.1
+export const ZOOM_MIN = 0.03
 export const ZOOM_MAX = 4
 export const clampZoom = (z: number): number => Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z))
 

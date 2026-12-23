@@ -6,6 +6,7 @@ import { assertRegisteredWorktree, secureFs } from "./security";
 import { applyNumstatToFiles } from "./utils/apply-numstat";
 import {
 	parseGitLog,
+	parseDiffNumstat,
 	parseGitStatus,
 	parseNameStatus,
 } from "./utils/parse-status";
@@ -273,54 +274,54 @@ interface BranchComparison {
 	behind: number;
 }
 
+/** Everything here follows from the two commit ids, so it is read again only when one of them moves. */
+const comparisons = new Map<string, BranchComparison>();
+
 async function getBranchComparison(
 	git: ReturnType<typeof simpleGit>,
 	defaultBranch: string,
 ): Promise<BranchComparison> {
-	let commits: GitChangesStatus["commits"] = [];
-	let againstBase: ChangedFile[] = [];
-	let ahead = 0;
-	let behind = 0;
-
 	try {
-		const tracking = await git.raw([
-			"rev-list",
-			"--left-right",
-			"--count",
-			`origin/${defaultBranch}...HEAD`,
+		const [base, head] = (
+			await git.raw(["rev-parse", `origin/${defaultBranch}^{commit}`, "HEAD^{commit}"])
+		).trim().split("\n");
+		const key = `${base} ${head}`;
+		const hit = comparisons.get(key);
+		if (hit) return hit;
+
+		const [tracking, logOutput] = await Promise.all([
+			git.raw(["rev-list", "--left-right", "--count", `${base}...${head}`]),
+			git.raw(["log", `${base}..${head}`, "--format=%H|%h|%s|%b|%an|%aI"]),
 		]);
 		const [behindStr, aheadStr] = tracking.trim().split(/\s+/);
-		behind = Number.parseInt(behindStr || "0", 10);
-		ahead = Number.parseInt(aheadStr || "0", 10);
+		const behind = Number.parseInt(behindStr || "0", 10);
+		const ahead = Number.parseInt(aheadStr || "0", 10);
 
-		const logOutput = await git.raw([
-			"log",
-			`origin/${defaultBranch}..HEAD`,
-			"--format=%H|%h|%s|%b|%an|%aI",
-		]);
-		commits = parseGitLog(logOutput);
-
+		let againstBase: ChangedFile[] = [];
 		if (ahead > 0) {
-			const nameStatus = await git.raw([
-				"diff",
-				"--name-status",
-				`origin/${defaultBranch}...HEAD`,
+			const [nameStatus, numstat] = await Promise.all([
+				git.raw(["diff", "--name-status", `${base}...${head}`]),
+				git.raw(["diff", "--numstat", `${base}...${head}`]),
 			]);
 			againstBase = parseNameStatus(nameStatus);
-
-			await applyNumstatToFiles(git, againstBase, [
-				"diff",
-				"--numstat",
-				`origin/${defaultBranch}...HEAD`,
-			]);
+			const stats = parseDiffNumstat(numstat);
+			for (const file of againstBase) Object.assign(file, stats.get(file.path));
 		}
-	} catch {}
 
-	return { commits, againstBase, ahead, behind };
+		const result = { commits: parseGitLog(logOutput), againstBase, ahead, behind };
+		if (comparisons.size >= 50) comparisons.clear();
+		comparisons.set(key, result);
+		return result;
+	} catch {
+		return { commits: [], againstBase: [], ahead: 0, behind: 0 };
+	}
 }
 
 /** Max file size for line counting (1 MiB) - skip larger files to avoid OOM */
 const MAX_LINE_COUNT_SIZE = 1 * 1024 * 1024;
+
+/** Line counts of untracked files, so an unchanged file is not read again on every status. */
+const lineCounts = new Map<string, { stamp: string; lines: number }>();
 
 async function applyUntrackedLineCount(
 	worktreePath: string,
@@ -331,9 +332,16 @@ async function applyUntrackedLineCount(
 			const stats = await secureFs.stat(worktreePath, file.path);
 			if (stats.size > MAX_LINE_COUNT_SIZE) continue;
 
-			const content = await secureFs.readFile(worktreePath, file.path);
-			const lineCount = content.split("\n").length;
-			file.additions = lineCount;
+			const key = `${worktreePath}\0${file.path}`;
+			const stamp = `${stats.mtimeMs}:${stats.size}`;
+			let known = lineCounts.get(key);
+			if (known?.stamp !== stamp) {
+				const content = await secureFs.readFile(worktreePath, file.path);
+				known = { stamp, lines: content.split("\n").length };
+				if (lineCounts.size >= 5_000) lineCounts.clear();
+				lineCounts.set(key, known);
+			}
+			file.additions = known.lines;
 			file.deletions = 0;
 		} catch {
 			// Skip files that fail validation or reading

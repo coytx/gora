@@ -49,6 +49,16 @@ describe("guard: the session's own memory and tool results", () => {
     expect(tool("Grep", { pattern: "x", path: results })).toBeNull()
     expect(tool("Write", { file_path: join(results, "toolu_2.txt") })).toContain(GUARD_PREFIX)
   })
+  it("allows the session's own plan files, before the plans folder exists too, and nothing else through them", () => {
+    const plan = join(own, "plans", "toasty-watching-wand.md")
+    for (const name of ["Write", "Read", "Edit"]) expect(tool(name, { file_path: plan })).toBeNull()
+    expect(tool("Bash", { command: `cat ${plan}` })).toBeNull()
+    expect(tool("Write", { file_path: join(own, "plans", "x.json") })).toContain(GUARD_PREFIX)
+    expect(tool("Write", { file_path: join(own, "plans", "a", "x.md") })).toContain(GUARD_PREFIX)
+    expect(tool("Read", { file_path: join(own, "plans", "..", ".claude.json") })).toContain(GUARD_PREFIX)
+    expect(tool("Write", { file_path: join(sessions, "sub-other", "plans", "x.md") })).toContain(GUARD_PREFIX)
+    expect(tool("Bash", { command: `cat ${plan} ${join(own, ".claude.json")}` })).toContain(GUARD_PREFIX)
+  })
   it("keeps everything else in the session dir closed", () => {
     expect(tool("Read", { file_path: join(own, ".claude.json") })).toContain(GUARD_PREFIX)
     expect(tool("Write", { file_path: join(own, "settings.json") })).toContain(GUARD_PREFIX)

@@ -9,6 +9,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { getQueryKey } from "@trpc/react-query"
 import { trpc, trpcClient } from "@/lib/trpc"
 import { useT } from "../../../lib/i18n"
+import { isWebBuild } from "../../../lib/utils/platform"
 import {
   ContextMenu,
   ContextMenuContent,
@@ -1103,9 +1104,11 @@ export const FilesTab = memo(forwardRef<FilesTabHandle, FilesTabProps>(function 
             )}
             {filtering && <ContextMenuItem onClick={menuAction("reveal-tree")}>{t("shell.filesTab.revealInTree")}</ContextMenuItem>}
             <ContextMenuItem onClick={menuAction("mention")}>{t("shell.filesTab.addToChat")}</ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onClick={menuAction("open-editor")}>{t("shell.filesTab.openIn", { editor: editorLabel })}</ContextMenuItem>
-            <ContextMenuItem onClick={menuAction("reveal-finder")}>{t("shell.filesTab.reveal")}</ContextMenuItem>
+            {!isWebBuild() && <>
+              <ContextMenuSeparator />
+              <ContextMenuItem onClick={menuAction("open-editor")}>{t("shell.filesTab.openIn", { editor: editorLabel })}</ContextMenuItem>
+              <ContextMenuItem onClick={menuAction("reveal-finder")}>{t("shell.filesTab.reveal")}</ContextMenuItem>
+            </>}
             <ContextMenuSeparator />
             <ContextMenuItem onClick={menuAction("copy-path")}>{t("shell.filesTab.copyPath")}</ContextMenuItem>
             <ContextMenuItem onClick={menuAction("copy-relative")}>{t("shell.filesTab.copyRelativePath")}</ContextMenuItem>

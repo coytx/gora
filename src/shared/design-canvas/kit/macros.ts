@@ -30,6 +30,7 @@ const STATES = ["disabled", "loading", "pressed", "selected", "focus", "error"] 
 // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
 const RU = {
   button: "Кнопка", // i18n-ignore
+  send: "Отправить", // i18n-ignore
   title: "Заголовок", // i18n-ignore
   field: "Поле", // i18n-ignore
   tabs: "home:Главная,search:Поиск,user:Профиль", // i18n-ignore
@@ -74,15 +75,21 @@ const BUTTON_SIZES: Record<string, { h: number; padX: number; font: number; r: s
   m: { h: 48, padX: 20, font: 16, r: "l", icon: 20 },
   l: { h: 56, padX: 24, font: 17, r: "l", icon: 22 },
 }
+/** The same sizes for a mouse, on a page of 900 px and wider (the flag `web`, set by itself there). */
+const BUTTON_SIZES_WEB: typeof BUTTON_SIZES = {
+  s: { h: 32, padX: 12, font: 13, r: "s", icon: 16 },
+  m: { h: 36, padX: 16, font: 14, r: "m", icon: 16 },
+  l: { h: 44, padX: 20, font: 16, r: "m", icon: 18 },
+}
 /** Opacity of a state; a pressed element is a notch darker (its own colour is kept), a disabled one is faded. */
 const STATE_OPACITY: Record<string, number> = { disabled: 0.4, loading: 0.85, pressed: 0.82 }
 
 const button: Macro = {
-  reads: ["_", "label", "title", "kind", "size", "icon", "wide", "state", ...STATES],
+  reads: ["_", "label", "title", "kind", "size", "icon", "wide", "web", "state", ...STATES],
   build(a) {
     const kind = pick(BUTTON_KINDS, a.get("kind"), "primary")
     if (!kind) return bad("kind", a.get("kind"), BUTTON_KINDS)
-    const size = pick(BUTTON_SIZES, a.get("size"), "m")
+    const size = pick(a.has("web") ? BUTTON_SIZES_WEB : BUTTON_SIZES, a.get("size"), "m")
     if (!size) return bad("size", a.get("size"), BUTTON_SIZES)
     const { fill, fg, stroke } = kind.value
     const sz = size.value
@@ -102,38 +109,38 @@ const button: Macro = {
 }
 
 const iconButton: Macro = {
-  reads: ["icon", "kind", "size", "state", ...STATES],
+  reads: ["icon", "kind", "size", "web", "state", ...STATES],
   build(a) {
     const ic = a.get("icon")
     if (!ic) return { error: "IconButton needs icon=<name>" }
     const kinds: Record<string, { fill: string; fg: string }> = { ghost: { fill: "none", fg: "$fg" }, soft: { fill: "$surface2", fg: "$fg" }, primary: { fill: "$accent", fg: "$accentFg" }, danger: { fill: "$danger", fg: "$accentFg" } }
     const kind = pick(kinds, a.get("kind"), "ghost")
     if (!kind) return bad("kind", a.get("kind"), kinds)
-    const s = dim(a.get("size"), 44)
+    const s = dim(a.get("size"), a.has("web") ? 36 : 44)
     const st = a.state()
     const op = st && STATE_OPACITY[st] !== undefined ? ` op=${STATE_OPACITY[st]}` : ""
-    return { scene: node(`row n=${ic} ${s}x${s} jc=center ai=center r=full fill=${kind.value.fill} role=button${op}`, icon(ic, s >= 40 ? 24 : 20, kind.value.fg)) }
+    return { scene: node(`row n=${ic} ${s}x${s} jc=center ai=center r=${a.has("web") ? "m" : "full"} fill=${kind.value.fill} role=button${op}`, icon(ic, s >= 40 ? 24 : a.has("web") ? 18 : 20, kind.value.fg)) }
   },
 }
 
 // ---- fields ----
 const input: Macro = {
-  reads: ["label", "value", "placeholder", "hint", "error", "icon", "trail", "state", ...STATES],
+  reads: ["label", "value", "placeholder", "hint", "error", "icon", "trail", "web", "state", ...STATES],
   build(a) {
     const st = a.state() ?? (a.get("error") ? "error" : undefined)
     const stroke = st === "error" ? "$danger/1.5/in" : st === "focus" ? "$accent/2/in" : "$border/1/in"
     const value = a.get("value") ?? a.get("_")
     const ic = a.get("icon"), trail = a.get("trail")
     const hint = a.get("error") ?? a.get("hint")
-    const label = a.get("label")
+    const label = a.get("label"), web = a.has("web")
     return {
       scene: node(
         "col n=Input gap=6",
         label && text(label, "t=label c=$fg"),
         node(
-          `row n=Field ai=center gap=8 pad=0,14 h=48 r=l fill=${st === "disabled" ? "$surface2" : "$bg"} stroke=${stroke} role=input${st === "disabled" ? " op=0.6" : ""}`,
-          ic && icon(ic, 20, "$muted"),
-          text(value ?? a.get("placeholder") ?? RU.placeholder, `t=body c=${value !== undefined ? "$fg" : "$muted"} w=fill`),
+          `row n=Field ai=center gap=8 pad=0,${web ? 12 : 14} h=${web ? 40 : 48} r=${web ? "m" : "l"} fill=${st === "disabled" ? "$surface2" : "$bg"} stroke=${stroke} role=input${st === "disabled" ? " op=0.6" : ""}`,
+          ic && icon(ic, web ? 16 : 20, "$muted"),
+          text(value ?? a.get("placeholder") ?? RU.placeholder, `t=body${web ? " size=14" : ""} c=${value !== undefined ? "$fg" : "$muted"} w=fill`),
           trail && icon(trail, 20, "$muted"),
         ),
         hint && text(hint, `t=cap c=${st === "error" ? "$danger" : "$muted"}`),
@@ -143,23 +150,23 @@ const input: Macro = {
 }
 
 const search: Macro = {
-  reads: ["_", "placeholder", "value", "focus"],
+  reads: ["_", "placeholder", "value", "focus", "web"],
   build(a) {
-    const value = a.get("value")
-    return { scene: node(`row n=Search ai=center gap=8 pad=0,14 h=44 r=full fill=$surface2 role=input${a.has("focus") ? " stroke=$accent/2/in" : ""}`, icon("search", 20, "$muted"), text(value ?? a.get("_") ?? a.get("placeholder") ?? RU.search, `t=body c=${value ? "$fg" : "$muted"} w=fill`)) }
+    const value = a.get("value"), web = a.has("web")
+    return { scene: node(`row n=Search ai=center gap=8 pad=0,${web ? 12 : 14} h=${web ? 36 : 44} r=${web ? "m" : "full"} fill=$surface2 role=input${a.has("focus") ? " stroke=$accent/2/in" : ""}`, icon("search", web ? 16 : 20, "$muted"), text(value ?? a.get("_") ?? a.get("placeholder") ?? RU.search, `t=body${web ? " size=14" : ""} c=${value ? "$fg" : "$muted"} w=fill`)) }
   },
 }
 
 // ---- small things ----
 const chip: Macro = {
-  reads: ["_", "label", "on", "icon", "count", "selected", "disabled"],
+  reads: ["_", "label", "on", "icon", "count", "selected", "disabled", "web"],
   build(a) {
     const on = a.has("on") || a.has("selected")
     const fg = on ? "$accentFg" : "$fg"
     const ic = a.get("icon"), count = a.get("count")
     return {
       scene: node(
-        `row n=Chip w=hug jc=center ai=center gap=6 pad=0,14 h=36 r=full ${on ? "fill=$accent" : "fill=$surface stroke=$border/1/in"} role=chip${a.has("disabled") ? " op=0.4" : ""}`,
+        `row n=Chip w=hug jc=center ai=center gap=6 pad=0,${a.has("web") ? 12 : 14} h=${a.has("web") ? 32 : 36} r=full ${on ? "fill=$accent" : "fill=$surface stroke=$border/1/in"} role=chip${a.has("disabled") ? " op=0.4" : ""}`,
         ic && icon(ic, 16, fg),
         text(a.get("_") ?? a.get("label") ?? RU.chip, `t=label c=${fg}${on ? " weight=600" : ""}`, "auto=wh"),
         count && text(count, `t=cap size=13 c=${on ? "$accentFg/0.8" : "$muted"}`, "auto=wh"),
@@ -220,22 +227,22 @@ const statusDot: Macro = {
 /** The switch is a 46x28 track inside a 52x44 touch box (the box is the pressable). */
 const switchKnob = (on: boolean): string => node("row n=SwitchHit 52x44 jc=center ai=center role=switch", node(`row n=Switch 46x28 ai=center pad=2 r=full fill=${on ? "$accent" : "$border"} jc=${on ? "end" : "start"}`, "ellipse 24x24 fill=#ffffff shadow=soft"))
 const listRow: Macro = {
-  reads: ["_", "title", "sub", "meta", "value", "badge", "icon", "avatar", "chev", "switch", "kind", "line", "state", ...STATES],
+  reads: ["web", "_", "title", "sub", "meta", "value", "badge", "icon", "avatar", "chev", "switch", "kind", "line", "state", ...STATES],
   build(a) {
     const kinds = ["plain", "card"]
     const kind = a.get("kind") ?? "plain"
     if (!kinds.includes(kind)) return bad("kind", kind, { plain: 1, card: 1 })
     const st = a.state()
     const ic = a.get("icon"), av = a.get("avatar"), meta = a.get("meta") ?? a.get("value"), badgeText = a.get("badge")
-    const sw = a.get("switch")
+    const sw = a.get("switch"), web = a.has("web")
     const bg = st === "selected" ? "$accentSoft" : st === "pressed" ? "$surface2" : kind === "card" ? "$bg" : "none"
     const frame = kind === "card" ? `r=l stroke=$border/1/in` : a.has("line") ? "stroke=$border/1/in sides=0,0,1,0" : ""
     return {
       scene: node(
-        `row n=ListRow ai=center gap=12 pad=10,16 minh=56 w=fill fill=${bg}${frame ? ` ${frame}` : ""} role=link${st === "disabled" ? " op=0.4" : ""}`,
-        ic && node("row n=Lead 40x40 jc=center ai=center r=l fill=$surface2", icon(ic, 22, st === "selected" ? "$accent" : "$fg")),
-        av && `comp Avatar ${q(av)} size=40`,
-        node("col n=Text gap=2 w=fill", text(a.get("_") ?? a.get("title") ?? RU.title, "t=body weight=500 c=$fg"), a.get("sub") && text(a.get("sub")!, "t=sub")),
+        `row n=ListRow ai=center gap=12 pad=${web ? "8,12" : "10,16"} minh=${web ? 44 : 56} w=fill fill=${bg}${frame ? ` ${frame}` : ""} role=link${st === "disabled" ? " op=0.4" : ""}`,
+        ic && node(`row n=Lead ${web ? "32x32" : "40x40"} jc=center ai=center r=${web ? "m" : "l"} fill=$surface2`, icon(ic, web ? 18 : 22, st === "selected" ? "$accent" : "$fg")),
+        av && `comp Avatar ${q(av)} size=${web ? 32 : 40}`,
+        node("col n=Text gap=2 w=fill", text(a.get("_") ?? a.get("title") ?? RU.title, `t=body${web ? " size=14" : ""} weight=500 c=$fg`), a.get("sub") && text(a.get("sub")!, "t=sub")),
         meta && text(meta, "t=sub", "auto=wh"),
         badgeText && `comp Badge ${q(badgeText)}`,
         a.has("chev") && icon("chevron-right", 20, "$muted"),
@@ -247,16 +254,16 @@ const listRow: Macro = {
 }
 
 const sectionHeader: Macro = {
-  reads: ["_", "title", "action", "count"],
+  reads: ["_", "title", "action", "count", "web"],
   build(a) {
     const count = a.get("count")
     return {
       scene: node(
-        `row n=SectionHeader ai=center gap=8 pad=${a.get("action") ? "8,16,0,16" : "16,16,8,16"} w=fill`,
+        `row n=SectionHeader ai=center gap=8 pad=${a.has("web") ? "0" : a.get("action") ? "8,16,0,16" : "16,16,8,16"} w=fill`,
         text(a.get("_") ?? a.get("title") ?? RU.title, "t=h", "auto=wh"),
         count && text(count, "t=sub", "auto=wh"),
         node("row n=Fill w=fill h=1"),
-        a.get("action") && node("row n=Action h=44 minw=44 jc=end ai=center role=link", text(a.get("action")!, "t=label c=$accent", "auto=wh")),
+        a.get("action") && node(`row n=Action h=${a.has("web") ? 32 : 44} minw=44 jc=end ai=center role=link`, text(a.get("action")!, "t=label c=$accent", "auto=wh")),
       ),
     }
   },
@@ -302,7 +309,7 @@ const tabBar: Macro = {
   build(a) {
     const items = list(a.get("items") ?? a.get("tabs") ?? RU.tabs, ",")
     const active = Number(a.get("active") ?? "0")
-    const labels = a.get("labels") ?? "active"
+    const labels = a.get("labels") ?? "all"
     if (!["active", "all", "none"].includes(labels)) return bad("labels", labels, { active: 1, all: 1, none: 1 })
     return {
       scene: node(
@@ -326,15 +333,88 @@ const tabBar: Macro = {
 }
 
 const segmented: Macro = {
-  reads: ["items", "active"],
+  reads: ["items", "active", "hug", "web"],
   build(a) {
     const items = list(a.get("items"), ",")
     const active = Number(a.get("active") ?? "0")
     if (!items.length) return { error: "Segmented needs items=A,B,C" }
+    const web = a.has("web")
+    const w = web || a.has("hug") ? "hug" : "fill"
+    // the parts take a press over the full height of the track; what is seen of the picked one is a pill inside it, concentric with the track
+    const d = web ? { h: 36, in: 30, inset: 3, padX: 14, r: "m", ri: "s", font: 14 } : { h: 44, in: 36, inset: 4, padX: w === "hug" ? 16 : 4, r: "l", ri: "m", font: 0 }
     return {
       scene: node(
-        "row n=Segmented w=fill h=48 pad=2 gap=2 r=l fill=$surface2",
-        ...items.map((it, i) => node(`row n=Seg-${i + 1} w=fill h=44 jc=center ai=center r=m role=tab${i === active ? " fill=$bg shadow=soft" : ""}`, text(it, `t=label c=${i === active ? "$fg" : "$muted"}${i === active ? " weight=600" : ""}`, "auto=wh"))),
+        `row n=Segmented w=${w} h=${d.h} pad=0,${d.inset} r=${d.r} fill=$surface2`,
+        ...items.map((it, i) => {
+          const on = i === active
+          return node(
+            `row n=Seg-${i + 1} w=${w} h=${d.h} jc=center ai=center role=tab`,
+            node(`row n=Pill w=${w} h=${d.in} pad=0,${d.padX} jc=center ai=center r=${d.ri}${on ? " fill=$raised shadow=soft" : ""}`, text(it, `t=label${d.font ? ` size=${d.font}` : ""} c=${on ? "$fg" : "$fg/0.68"} weight=500 lines=1`, "auto=wh")),
+          )
+        }),
+      ),
+    }
+  },
+}
+
+/** Sections of a page: words on a hairline, the current one underlined. For three to seven sections of one page on the web; two or three modes of one list are a Segmented. */
+const tabs: Macro = {
+  reads: ["items", "active", "web"],
+  build(a) {
+    const items = list(a.get("items"), ",")
+    const active = Number(a.get("active") ?? "0")
+    const h = a.has("web") ? 40 : 48
+    if (!items.length) return { error: "Tabs needs items=A,B:12,C" }
+    return {
+      scene: node(
+        `row n=Tabs w=fill h=${h} gap=24 ai=end stroke=$border/1/in sides=0,0,1,0`,
+        ...items.map((it, i) => {
+          const on = i === active
+          const m = /^(.*):(\d+)$/.exec(it)
+          return node(
+            `row n=Tab-${i + 1} w=hug h=${h} minw=44 gap=8 jc=center ai=center role=tab${on ? " stroke=$fg/2/in sides=0,0,2,0" : ""}`,
+            text(m ? m[1]! : it, `t=label size=${a.has("web") ? 14 : 16} c=${on ? "$fg" : "$muted"}${on ? " weight=600" : ""}`, "auto=wh"),
+            m && text(m[2]!, "t=cap c=$muted", "auto=wh"),
+          )
+        }),
+      ),
+    }
+  },
+}
+
+/** A field people post with (a reply, a comment, a post, a ticket): the words, what is attached to them, a link's preview, the tools and the button. */
+const editor: Macro = {
+  reads: ["_", "placeholder", "value", "who", "tools", "action", "image", "files", "link", "count", "focus", "error", "web"],
+  build(a) {
+    const web = a.has("web")
+    const value = a.get("value")
+    const tools = list(a.get("tools") ?? "image,link,paperclip,at-sign", ",")
+    const files = list(a.get("files"), ",")
+    const image = a.get("image"), link = a.get("link"), error = a.get("error")
+    const [title, host] = (link ?? "").split("|")
+    const hit = web ? 32 : 44
+    return {
+      scene: node(
+        `col n=Editor w=fill r=l fill=$raised stroke=${error ? "$danger/1.5/in" : a.has("focus") ? "$accent/2/in" : "$border/1/in"} role=input`,
+        node(
+          "row n=Body w=fill gap=12 pad=14,14,6,14 ai=start",
+          a.get("who") && `comp Avatar ${q(a.get("who")!)} size=32`,
+          node(
+            `col n=Content w=fill gap=10 minh=${value ? 32 : 56} pad=5,0`,
+            text(value ?? a.get("_") ?? a.get("placeholder") ?? RU.placeholder, `t=body${web ? " size=14" : ""} c=${value ? "$fg" : "$muted"} w=fill`),
+            image && `rect n=Image w=fill h=180 r=m fill=img:${image}/cover`,
+            link && node("row n=Link w=fill gap=10 pad=10,12 ai=center r=m fill=$surface", icon("link", 16, "$muted"), node("col w=fill gap=2", text(title!, "t=label c=$fg lines=1 w=fill"), host && text(host, "t=cap c=$muted")), icon("x", 16, "$muted")),
+            files.length > 0 && node("row n=Files w=fill gap=8 wrap", ...files.map((f) => node("row n=File gap=6 pad=0,10 h=32 ai=center r=m fill=$surface", icon(/\.(png|jpe?g|webp|gif)$/i.test(f) ? "image" : "file-text", 16, "$muted"), text(f, "t=cap size=13 c=$fg", "auto=wh"), icon("x", 14, "$muted")))),
+          ),
+        ),
+        node(
+          `row n=Tools w=fill gap=${web ? 2 : 0} pad=6,8,8,${a.get("who") ? 50 : 8} ai=center`,
+          ...tools.map((t) => node(`row n=${t} ${hit}x${hit} jc=center ai=center r=m role=button`, icon(t, web ? 18 : 22, "$muted"))),
+          node("row n=Space w=fill h=1"),
+          (error || a.get("count")) && text(error ?? a.get("count")!, `t=cap c=${error ? "$danger" : "$muted"}`, "auto=wh"),
+          "row n=Gap w=8 h=1",
+          `comp Button ${q(a.get("action") ?? RU.send)}${web ? " web" : " size=s"}`,
+        ),
       ),
     }
   },
@@ -520,7 +600,7 @@ const screen: Macro = {
 export const MACROS: Readonly<Record<string, Macro>> = {
   button, iconbutton: iconButton, input, search, chip, badge, avatar, divider, statusdot: statusDot,
   listrow: listRow, settingrow: { ...listRow, reads: [...listRow.reads], build: (a) => listRow.build(withDefault(a, "chev")) },
-  sectionheader: sectionHeader, card, section, appbar: appBar, tabbar: tabBar, segmented, sheet, dialog, fab, toast,
+  sectionheader: sectionHeader, card, section, appbar: appBar, tabbar: tabBar, segmented, tabs, editor, sheet, dialog, fab, toast,
   bubble, toolstep: toolStep, composer, questioncard: questionCard, emptystate: emptyState, banner, skeleton, screen,
 }
 
@@ -531,7 +611,7 @@ function withDefault(a: MacroArgs, flag: string): MacroArgs {
 }
 
 /** Names of the kit macros as written (for hints and the catalog). */
-export const MACRO_NAMES: readonly string[] = ["Button", "IconButton", "Input", "Search", "Chip", "Badge", "Avatar", "Divider", "StatusDot", "ListRow", "SettingRow", "SectionHeader", "Card", "Section", "AppBar", "TabBar", "Segmented", "Sheet", "Dialog", "Fab", "Toast", "Bubble", "ToolStep", "Composer", "QuestionCard", "EmptyState", "Banner", "Skeleton", "Screen"]
+export const MACRO_NAMES: readonly string[] = ["Button", "IconButton", "Input", "Search", "Chip", "Badge", "Avatar", "Divider", "StatusDot", "ListRow", "SettingRow", "SectionHeader", "Card", "Section", "AppBar", "TabBar", "Segmented", "Tabs", "Editor", "Sheet", "Dialog", "Fab", "Toast", "Bubble", "ToolStep", "Composer", "QuestionCard", "EmptyState", "Banner", "Skeleton", "Screen"]
 
 export function makeArgs(kvs: ReadonlyArray<[string, string]>, flags: Set<string>, parent: SceneParent | null): MacroArgs {
   const kv = new Map<string, string>()

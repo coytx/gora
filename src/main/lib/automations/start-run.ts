@@ -7,8 +7,9 @@
  *    settings route it.
  *  - Project: a chat of the project (a new one per run, or the automation's
  *    one chat) and a headless durable turn (`startEngineTurn`, as project
- *    tasks run), on the engine `chooseAutomationEngine` picks: the wished one,
- *    or the next usable one when it is at its usage limit.
+ *    tasks run), on the engine `chooseAutomationEngine` picks: the wished one
+ *    exactly (refused when it cannot take work), or with none wished the
+ *    settings default, moved to the next usable one at its usage limit.
  *
  * A chat that is in a turn is never taken over: the answer is "busy".
  */

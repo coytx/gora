@@ -7,8 +7,9 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { approveStage, revokeStage } from "../../design/approval"
-import { buildDesignSnapshot } from "../../design/snapshot"
-import { readDesignModel } from "../../design/store"
+import { revAnswer } from "../../design/read-cache"
+import { snapshotOf } from "../../design/snapshot"
+import { readDesignModel, readDesignModelShared } from "../../design/store"
 import { mergeRouters, publicProcedure, router } from "../index"
 import { designCanvasRouter } from "./design-canvas"
 import { designProviderRouter } from "./design-provider"
@@ -21,10 +22,10 @@ import { ownerProcedure, projectId, projectOf, requireEnabled, stage, storeError
 
 const designCoreRouter = router({
   /** The design of the project's main copy: counts, stage statuses (approved / proposed), claims, gaps. No file text. */
-  get: publicProcedure.input(z.object({ projectId }).strict()).query(async ({ ctx, input }) => {
+  get: publicProcedure.input(z.object({ projectId, revOnly: z.boolean().optional() }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     try {
-      return (await buildDesignSnapshot({ projectId: input.projectId, root: project.path })).snapshot
+      return revAnswer(snapshotOf(await readDesignModelShared(project.path), input.projectId, Date.now()), input.revOnly)
     } catch (error) {
       return storeError(error)
     }

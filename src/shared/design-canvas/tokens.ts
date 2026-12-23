@@ -6,8 +6,8 @@ export interface CanvasTokens {
 }
 
 export const DEFAULT_TOKENS: CanvasTokens = {
-  light: { bg: "#ffffff", fg: "#16181d", muted: "#6b7280", surface: "#f3f4f6", border: "#d9dce3", accent: "#0034ff", accentFg: "#ffffff", danger: "#d92d20", surface2: "#e8eaee", success: "#12805c", warning: "#b45309", accentSoft: "#e6ecff", overlay: "#0f111799" },
-  dark: { bg: "#141518", fg: "#f2f3f5", muted: "#9aa0aa", surface: "#1f2126", border: "#33363d", accent: "#5c7cff", accentFg: "#ffffff", danger: "#ff6b60", surface2: "#2a2d34", success: "#3ecf9a", warning: "#f5a742", accentSoft: "#222c52", overlay: "#000000a6" },
+  light: { bg: "#ffffff", fg: "#16181d", muted: "#6b7280", surface: "#f3f4f6", border: "#d9dce3", accent: "#0034ff", accentFg: "#ffffff", danger: "#d92d20", raised: "#ffffff", surface2: "#e8eaee", success: "#12805c", warning: "#b45309", accentSoft: "#e6ecff", overlay: "#0f111799" },
+  dark: { bg: "#141518", fg: "#f2f3f5", muted: "#9aa0aa", surface: "#1f2126", border: "#33363d", accent: "#5c7cff", accentFg: "#ffffff", danger: "#ff6b60", raised: "#3d414b", surface2: "#2a2d34", success: "#3ecf9a", warning: "#f5a742", accentSoft: "#222c52", overlay: "#000000a6" },
 }
 export const DEFAULT_TOKEN_KEYS: readonly string[] = Object.keys(DEFAULT_TOKENS.light)
 

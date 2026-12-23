@@ -23,7 +23,7 @@ import { createHookSession, wrapToolsWithHooks } from "../gora-plugins/hooks/ses
 import { quietNoticeChunks } from "../gora-plugins/hooks/turn"
 import { tm } from "../i18n"
 import { agentKitEnabled } from "../agent-kit/flag"
-import { guardTools, readFilterFor } from "../agent-kit/guard"
+import { addGuardedCodeTool, guardTools, readFilterFor } from "../agent-kit/guard"
 import { kitSystemGuides } from "../agent-kit/prompt"
 import { killShellsOf } from "../agent-kit/background-bash"
 import { childManagedTools, limitToolsToAgent, loadPluginTools, mcpFailureNote, type PluginTools } from "../agent-kit/toolbox"
@@ -35,6 +35,7 @@ import { isReasoningLevel, type ReasoningSelection } from "../../../shared/model
 import { getOpenAICompatibleProvider } from "./config"
 import { isLocalBaseUrl, probeModelContextSize, probeOpenAICompatibleContextSize } from "./context-size"
 import { compatibleError, compatibleReasoningOptions, historyTokenBudget, promptReserveTokens } from "./runtime"
+import { hostedWindow } from "../agent-kit/window"
 import { streamCompatibleTurn } from "./stream"
 import { createWorkspaceTools, workspaceAccess, workspaceGuide } from "./workspace-tools"
 import { serviceJobAcpTools, serviceJobGuide } from "../service-jobs/tools"
@@ -198,6 +199,8 @@ async function runChild(turn: ChildTurn, holder: { plugins?: PluginTools }): Pro
       return typeof result === "string" ? `${result}\n\n${note}` : { result, messageFromMainAgent: note }
     }
   }
+  // Code Mode over the helper's tools (wrapped above); not for lean, chat-only or plan helpers.
+  if (!lean && !chatOnly && input.mode !== "plan") addGuardedCodeTool(tools, { mode: input.mode, chatId: input.managedParent?.chatId ?? input.runId, subChatId: input.managedParent?.subChatId ?? "", cwd: input.cwd }, turn.signal)
   let failed = false
   let lastError: unknown
   let streamError: string | undefined
@@ -205,7 +208,9 @@ async function runChild(turn: ChildTurn, holder: { plugins?: PluginTools }): Pro
   const kitGuide = kit && !lean && !chatOnly ? await kitSystemGuides({ cwd: input.cwd, workspaceTurn: true }) : ""
   const system = lean ? `${childSystemPrompt(input.agentName, "", Boolean(tools.ask_main))}\n\n${leanSystemPrompt({ access, cwd: input.cwd, plan: input.mode === "plan" && access === "plan", delegates: false })}` : childSystemPrompt(input.agentName, [workspaceGuide(access, input.cwd, { child: true }), plugins?.guide, mcpFailureNote(plugins?.failedServers ?? []), kitGuide, await serviceJobGuide(input.managedParent, input.cwd)].filter(Boolean).join("\n\n"), Boolean(tools.ask_main))
   // The window the child's long job must fit: the server's own size, else what a turn of this endpoint may replay.
-  const contextSize = kit ? (await probeOpenAICompatibleContextSize(provider).catch(() => null)) ?? (!isLocalBaseUrl(provider.baseUrl) ? await probeModelContextSize(provider, model).catch(() => null) : null) : null
+  const propsSize = kit ? await probeOpenAICompatibleContextSize(provider).catch(() => null) : null
+  const window = kit && propsSize === null && !isLocalBaseUrl(provider.baseUrl) ? hostedWindow(provider.id, model, await probeModelContextSize(provider, model).catch(() => null)) : null
+  const contextSize = propsSize ?? window?.size ?? null
   const reserveTokens = kit ? promptReserveTokens(system, tools) : 0
   const historyBudget = kit ? historyTokenBudget(contextSize, reserveTokens, { local: isLocalBaseUrl(provider.baseUrl), realContext: true }) : 0
   const open = (messages: any[]) => streamCompatibleTurn({
@@ -230,7 +235,7 @@ async function runChild(turn: ChildTurn, holder: { plugins?: PluginTools }): Pro
       lastText = (Array.isArray(responseMessage?.parts) ? responseMessage.parts : []).filter((part: any) => part?.type === "text").map((part: any) => part.text).join("")
     },
     maxSteps: CHILD_MAX_STEPS,
-    kit: kit ? { maxSteps: lean ? Math.min(CHILD_MAX_STEPS, LEAN_MAX_STEPS) : CHILD_MAX_STEPS, compaction: { windowTokens: contextSize ? (plan.local ? Math.min(contextSize, historyBudget + reserveTokens + 4_096) : contextSize) : historyBudget + reserveTokens + 4_096, reserveTokens } } : undefined,
+    kit: kit ? { maxSteps: lean ? Math.min(CHILD_MAX_STEPS, LEAN_MAX_STEPS) : CHILD_MAX_STEPS, compaction: { windowTokens: contextSize ? (plan.local ? Math.min(contextSize, historyBudget + reserveTokens + 4_096) : window?.working ?? contextSize) : historyBudget + reserveTokens + 4_096, reserveTokens, hosted: !plan.local } } : undefined,
   })
   const pump = async (reader: ReturnType<typeof open>) => {
     try {

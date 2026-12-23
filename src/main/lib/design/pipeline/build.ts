@@ -20,7 +20,7 @@ import { ensureScan, type ScanRoots, type ScanServiceDeps } from "../scan/servic
 import type { LoadedDesign } from "../store"
 import { screenApprovals } from "./approved"
 import { baseTaskKey, planBuild, screenKeyOf, type BuildPlan, type EndpointState, type PlanBaseFacts, type PlanEndpoint, type PlanScreenFacts } from "./plan"
-import { codegenFactsFor } from "../codegen/facts"
+import { codegenFactsFor, type CodegenRun } from "../codegen/facts"
 import { screensFoundInCode } from "./status"
 import type { ImpactTaskEntry } from "./impact"
 import { loadDesignTasks, loadPipelineState, notesOf, registerDesignTask } from "./state"
@@ -60,6 +60,8 @@ export interface BuildDeps {
   server?: StructureBuildDeps
   /** Whether `.gora/design` is committed in the project's main copy (tasks start from the committed branch). */
   commitState?: (projectPath: string, files: number) => Promise<"yes" | "no" | "unknown">
+  /** Commit the generated files. Default: `commitGenerated`. */
+  commitFiles?: (projectPath: string, paths: readonly string[]) => Promise<Set<string> | null>
 }
 
 const normPath = (p: string): string => p.trim().replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/^\/+/, "")
@@ -97,13 +99,34 @@ async function defaultOrchestratorChat(projectId: string): Promise<string | null
 export async function gitCommitState(projectPath: string, files: number): Promise<"yes" | "no" | "unknown"> {
   try {
     const run = (args: string[]) => execFileAsync("git", ["-C", projectPath, ...args], { timeout: 10_000, maxBuffer: 1 << 20 }).then((r) => r.stdout)
-    const dirty = (await run(["status", "--porcelain", "--untracked-files=all", "--", ".gora/design"])).trim()
+    // codegen/ is what plan_build itself writes and commits (and the acceptance report): no screen or frame lives there
+    const dirty = (await run(["status", "--porcelain", "--untracked-files=all", "--", ".gora/design", ":(exclude).gora/design/codegen"])).trim()
     if (dirty) return "no"
     if (files > 0 && !(await run(["ls-files", "--", ".gora/design"])).trim()) return "no"
     return "yes"
   } catch {
     return "unknown"
   }
+}
+
+/**
+ * Commits the generated files, and nothing else, so that a task's worktree has them. Returns which of `paths` git now holds; null when the
+ * folder is not a repository (tasks then work in the folder itself).
+ */
+export async function commitGenerated(projectPath: string, paths: readonly string[]): Promise<Set<string> | null> {
+  const run = (args: string[]) => execFileAsync("git", ["-C", projectPath, "--literal-pathspecs", ...args], { timeout: 60_000, maxBuffer: 1 << 22 }).then((r) => r.stdout)
+  const list = async (args: string[]) => (await run(args)).split("\0").filter(Boolean)
+  try { await run(["rev-parse", "--is-inside-work-tree"]) } catch { return null }
+  if (paths.length === 0) return new Set()
+  // ignored files are left out on purpose: the caller sees they are not held
+  const fresh = await list(["ls-files", "-z", "--others", "--exclude-standard", "--", ...paths])
+  if (fresh.length) await run(["add", "--", ...fresh])
+  const changed = await list(["diff", "HEAD", "--name-only", "--relative", "--no-renames", "-z", "--", ...paths])
+  if (changed.length) {
+    const { identityArgs } = await import("../../project-orchestrator/git")
+    await run([...(await identityArgs(projectPath)), "commit", "-m", "design: code generated from the approved mockups", "--", ...changed]) // i18n-ignore: commit message, stored in the repository
+  }
+  return new Set(await list(["ls-tree", "-r", "--name-only", "-z", "HEAD", "--", ...paths]))
 }
 
 // ---- the server plan's tasks (structure/plan-build.ts) ----
@@ -244,13 +267,18 @@ export async function runPlanBuild(input: RunBuildInput, deps: BuildDeps = {}): 
   for (const g of new Set([...groups.values()].map((g) => g.key))) lookups.push(want(g))
   lookups.push(want(baseTaskKey(stages.brand.hash)))
   // the code the approved frames generate (canvas): its hash is part of each screen task's key
-  const cg = await codegenFactsFor(input.root, loaded.screens.map((s) => s.key), { write: false }).catch(() => ({ facts: new Map(), written: [], warnings: [] as string[] }))
+  // read from the main copy, like the files the tasks will start from
+  const routes = new Map(loaded.screens.map((s) => [s.key, s.route]))
+  const routeOf = (key: string): string | null => routes.get(key) ?? null
+  const none: CodegenRun = { facts: new Map(), written: [], conflicts: [], warnings: [], mockups: new Map() }
+  const cg = await codegenFactsFor(input.projectPath, loaded.screens.map((s) => s.key), { write: false, routeOf }).catch(() => none)
   for (const screen of loaded.screens) lookups.push(want(screenKeyOf(screen, cg.facts.get(screen.key)?.hash)))
   await Promise.all(lookups)
 
   const approvalOf = screenApprovals(loaded, approvals)
   const pipeline = loadPipelineState(projectId, deps.sqlite)
-  const screens: PlanScreenFacts[] = loaded.screens.map((screen) => ({
+  const screenFacts = (): PlanScreenFacts[] => loaded.screens.map((screen) => ({
+    ...(cg.mockups.get(screen.key) ? { mockup: cg.mockups.get(screen.key)! } : {}),
     screen, approval: approvalOf.get(screen.key) ?? "unapproved", built: found.has(screen.key), scopePaths: scopeOf(screen),
     endpoints: endpointsOf(screen, view, groups, taskByKey), ...(cg.facts.get(screen.key) ? { codegen: cg.facts.get(screen.key)! } : {}), ...(taskByKey(screenKeyOf(screen, cg.facts.get(screen.key)?.hash)) ? { existingTaskId: taskByKey(screenKeyOf(screen, cg.facts.get(screen.key)?.hash))!.id } : {}),
     notes: notesOf(pipeline, screen.key).filter((n) => n.kind !== "accepted").map((n) => n.text),
@@ -260,18 +288,38 @@ export async function runPlanBuild(input: RunBuildInput, deps: BuildDeps = {}): 
   if (base) base.existingTaskId = taskByKey(baseKey)?.id
   const designCommitted = await (deps.commitState ?? gitCommitState)(input.projectPath, loaded.files.length)
 
-  const plan = planBuild({
+  const makePlan = () => planBuild({
     projectKind: kind,
     brand: { present: !!loaded.brand, approved: stages.brand.status === "approved" && stages.brand.files > 0 },
     uxEverApproved: !!approvals.ux,
-    base, screens, only: input.only, designCommitted, create: input.create, withServer: input.withServer !== false,
+    base, screens: screenFacts(), only: input.only, designCommitted, create: input.create, withServer: input.withServer !== false,
   })
-  plan.view.warnings.unshift(...scanWarnings)
-  if (input.create && !plan.view.blocked && plan.screens.some((t) => t.screen && cg.facts.has(t.screen))) {
-    // the tasks start from the main copy: the generated files are written there and must be committed for a task to see them
-    const wrote = await codegenFactsFor(input.root, plan.screens.map((t) => t.screenKey), { write: true }).catch(() => null)
-    if (wrote && wrote.written.length) plan.view.warnings.push(`Generated ${wrote.written.length} files from the frames (src/, public/, .gora/design/codegen): commit them so the tasks see them.`) // i18n-ignore: model-facing
+  let plan = makePlan()
+  const notes: string[] = []
+  if (!plan.view.blocked && plan.screens.some((t) => !t.taskId && cg.facts.has(t.screenKey))) {
+    if (!input.create) notes.push("Creating the tasks writes the code of the approved mockups into the project and commits those files.") // i18n-ignore: model-facing
+    else {
+      // the tasks start from the main copy's branch: the generated files are written there and committed before any task exists
+      try {
+        const wrote = await codegenFactsFor(input.projectPath, plan.screens.map((t) => t.screenKey), { write: true, routeOf })
+        const held = await (deps.commitFiles ?? commitGenerated)(input.projectPath, wrote.written)
+        if (held) {
+          const lost = [...wrote.written.filter((p) => p.startsWith("src/")), ...[...wrote.facts.values()].map((f) => f.viewPath)].find((p) => !held.has(p))
+          if (lost) throw new Error(`git does not hold ${lost}`)
+          // a brief must not point at a picture the task cannot open
+          for (const f of wrote.facts.values()) for (const v of f.views) if (v.pngPath && !held.has(v.pngPath)) f.text = f.text.replace(`, picture ${v.pngPath}`, "")
+        }
+        for (const [key, f] of wrote.facts) cg.facts.set(key, f)
+        plan = makePlan()
+        if (held && wrote.written.length) notes.push(`Committed the code generated from the approved mockups (${wrote.written.length} files).`) // i18n-ignore: model-facing
+        for (const path of wrote.conflicts) notes.push(`${path} was changed by hand and was not generated again.`) // i18n-ignore: model-facing
+      } catch (error) {
+        const message = `The code generated from the mockups could not be committed, so no task was made: a task would not see it. Commit src, public and .gora/design/codegen, then plan again. (${error instanceof Error ? error.message.slice(0, 200) : "unknown error"})` // i18n-ignore: model-facing
+        return { ...plan.view, dryRun: true, blocked: { code: "code-uncommitted", message }, tasks: [], counts: { base: 0, screens: 0, server: 0, skipped: plan.view.skipped.length }, warnings: [...scanWarnings, ...plan.view.warnings] }
+      }
+    }
   }
+  plan.view.warnings = [...scanWarnings, ...plan.view.warnings, ...notes]
 
   if (!input.create || plan.view.blocked) return { ...plan.view, dryRun: true }
   return { ...plan.view, dryRun: false, ...(await createTasks(input, plan, groups, deps, chat)) }

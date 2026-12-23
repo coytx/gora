@@ -321,6 +321,7 @@ export const settingsAgents = {
     args: "Аргументы",
     argsHint: "Через пробел",
     authorize: "Авторизоваться",
+    signInDesktop: "Вход — из приложения на компьютере",
     builtinGroup: "Встроенные · все агенты",
     builtinSubtitle: "Браузер и интерфейс · встроены в Gora",
     builtinBadge: "Встроен",

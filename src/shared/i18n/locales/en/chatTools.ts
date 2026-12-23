@@ -524,6 +524,7 @@ export const chatTools: Messages<typeof source> = {
     question: "Question",
     multi: "Several options",
     single: "One option",
+    own: "Your own answer",
     skipAll: "Skip all",
     sending: "Sending",
     answer: "Answer",

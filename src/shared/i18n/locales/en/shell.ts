@@ -566,6 +566,7 @@ export const shell: Messages<typeof source> = {
       draft: "Drafts",
       inProgress: "In progress",
       needsInput: "Needs an answer",
+      unfinished: "Not finished",
       done: "Done",
     },
     questions: { title: "Questions for you", openMain: "Open the main chat" },
@@ -589,6 +590,7 @@ export const shell: Messages<typeof source> = {
       working: "In progress {n}",
       waiting: "Waiting {n}",
       done: "Done {n}",
+      unfinished: "Not finished {n}",
       drafts: "Drafts {n}",
       unfold: "Show project: {name}",
       fold: "Fold",
@@ -628,6 +630,7 @@ export const shell: Messages<typeof source> = {
     },
     card: {
       newChat: "New chat",
+      outcome: { failed: "Failed", cancelled: "Cancelled", stalled: "Stalled" },
       localProject: "Local project",
       pin: "Pin chat",
       unpin: "Unpin chat",

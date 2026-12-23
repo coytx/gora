@@ -1,5 +1,6 @@
 "use client"
 
+import { isWebBuild } from "../../../lib/utils/platform"
 import { SettingsCollectionFrame, CollectionDetail, CollectionEmpty, CollectionListEmpty, CollectionGroup, CollectionItem, CollectionList, findCollectionItem, isCollectionSelectionReady, useCollectionGuard, useGuardedCollectionSelection, useSettingsDraft, collectionRuntimeAccess, SettingsRuntimeBoundary, type CollectionSelection } from "../../../features/settings/settings-collection"
 import { SettingsGroup, SettingsRow, SettingsSection, SettingsStatus } from "../../../features/settings/settings-layout"
 import { useRuntimeTarget } from "../../../lib/runtime-target"
@@ -183,7 +184,9 @@ function McpServerDetail({
       badge={!isEditable ? t("settingsAgents.mcp.readOnly") : undefined}
       description={<>{provider === "codex" ? "Codex" : "Claude Code"} · {scopeLabel}{server.serverInfo?.version ? t("settingsAgents.mcp.versionSuffix", { version: server.serverInfo.version }) : ""}</>}
       actions={<>
-        {needsAuth && onAuth && <Button size="sm" onClick={onAuth}>{isConnected ? t("settingsAgents.mcp.reconnect") : t("settingsAgents.mcp.authorize")}</Button>}
+        {needsAuth && onAuth && (isWebBuild() && provider !== "codex"
+          ? <span className="text-meta text-muted-foreground">{t("settingsAgents.mcp.signInDesktop")}</span>
+          : <Button size="sm" onClick={onAuth}>{isConnected ? t("settingsAgents.mcp.reconnect") : t("settingsAgents.mcp.authorize")}</Button>)}
         {onLogout && <IconAction label={t("settingsAgents.mcp.signOut")} onClick={onLogout}><LogOut className="h-4 w-4" /></IconAction>}
         {isEditable && onDelete && (unified
           ? <IconAction label={t("settingsAgents.mcp.deleteServer")} danger onClick={onDelete}><Trash2 aria-hidden="true" className="h-4 w-4" /></IconAction>

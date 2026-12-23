@@ -56,6 +56,8 @@ export interface SynthesizeStream {
   /** Set for raw PCM. */
   sampleRate?: number
   chunks: AsyncIterable<Uint8Array>
+  /** Some or all of it was spoken by a stand-in voice: not worth caching under the asked one. */
+  fellBack?: () => boolean
 }
 
 export const pcmType = (rate: number) => `audio/L16;rate=${rate};channels=1`

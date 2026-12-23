@@ -4,7 +4,7 @@
  * the idempotency keys, and which screens are skipped and why.
  */
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
@@ -14,8 +14,8 @@ import { memoryKv } from "../../structure/__tests__/memory-kv"
 import { buildTaskSpec, planBuildGroups } from "../../structure/plan-build"
 import { approveStage } from "../approval"
 import { loadClaims } from "../profile-store"
-import { gitCommitState, runPlanBuild, serverGroupsOf, type BuildDeps, type DesignTaskSpec, type ExistingTask } from "../pipeline/build"
-import { sectionOfRoute } from "../pipeline/plan"
+import { commitGenerated, gitCommitState, runPlanBuild, serverGroupsOf, type BuildDeps, type DesignTaskSpec, type ExistingTask } from "../pipeline/build"
+import { planBuild, sectionOfRoute, type PlanScreenFacts } from "../pipeline/plan"
 import { loadDesignTasks } from "../pipeline/state"
 import { readDesignModel, writeDesignFile } from "../store"
 import { brandFixture, canon, cleanupRoots, componentFixture, screenFixture, tempRoot } from "./helpers"
@@ -471,7 +471,38 @@ describe("creating the tasks", () => {
   })
 })
 
+describe("mockups approved apart from screens", () => {
+  it("says which mockup is not used and which screen still needs its own approval", () => {
+    const facts = (slug: string, approval: "approved" | "unapproved", mockup: "approved" | "unapproved") => ({
+      screen: { key: `screen:web/${slug}`, route: `/${slug}`, purpose: "", regions: [], states: [], data: [], actions: [] }, approval, mockup, built: false, scopePaths: ["a.tsx"], endpoints: [], notes: [],
+    }) as unknown as PlanScreenFacts
+    const plan = planBuild({ projectKind: "new", brand: { present: true, approved: true }, uxEverApproved: true, base: null, screens: [facts("a", "approved", "unapproved"), facts("b", "unapproved", "approved")], designCommitted: "yes", create: false, withServer: true })
+    expect(plan.view.warnings).toEqual([expect.stringMatching(/^screen:web\/b is approved as a mockup/), expect.stringMatching(/^screen:web\/a has a mockup that is not approved/)])
+  })
+})
+
 describe("is .gora/design committed (what a task starts from)", () => {
+  it("commits only the generated files, and what codegen writes does not count as an uncommitted design", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "cg-commit-"))
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args]).toString()
+    git("init", "-q")
+    mkdirSync(join(repo, ".gora/design/codegen"), { recursive: true })
+    mkdirSync(join(repo, "src"))
+    writeFileSync(join(repo, ".gora/design/brand.json"), "{}")
+    writeFileSync(join(repo, ".gitignore"), "ignored.png\n")
+    git("add", "-A")
+    git("commit", "-qm", "design")
+    writeFileSync(join(repo, "src/view.tsx"), "x")
+    writeFileSync(join(repo, "src/owner.txt"), "mine")
+    writeFileSync(join(repo, "ignored.png"), "p")
+    writeFileSync(join(repo, ".gora/design/codegen/manifest.json"), "{}")
+    expect(await gitCommitState(repo, 1)).toBe("yes")
+    const held = await commitGenerated(repo, ["src/view.tsx", "ignored.png", ".gora/design/codegen/manifest.json"])
+    expect([...held!].sort()).toEqual([".gora/design/codegen/manifest.json", "src/view.tsx"])
+    expect(git("status", "--porcelain")).toBe("?? src/owner.txt\n")
+    expect(await commitGenerated(mkdtempSync(join(tmpdir(), "cg-plain-")), ["a"])).toBeNull()
+  })
+
   const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "pipe" })
 
   it("says no for untracked or modified files, yes once committed, unknown outside a repository", async () => {

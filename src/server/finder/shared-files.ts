@@ -401,7 +401,8 @@ export function createSharedFileIndex(options: {
       if (used.has(record.id)) continue
       if (!inScope(record)) { next.push(record); continue }
       if (record.state === "present" && skipped(record)) { next.push(record); continue }
-      const after = { ...record, state: "missing" as const }; next.push(after); if (record.state !== "missing") changes.push({ before: record, after, kind: "missing" })
+      if (record.state === "missing") { next.push(record); continue }
+      const after = { ...record, state: "missing" as const }; next.push(after); changes.push({ before: record, after, kind: "missing" })
     }
     if (changes.length) await options.onChange?.(changes, next)
     records = next

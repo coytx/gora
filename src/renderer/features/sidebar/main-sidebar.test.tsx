@@ -26,6 +26,7 @@ vi.mock("../settings/settings-editing", async (importOriginal) => ({ ...(await i
 const openChat = vi.fn()
 const openProject = vi.fn()
 const newChat = vi.fn()
+const chatsOf = vi.fn((_id: string): { mainChatId: string | null; chats: { id: string; name: string | null; waiting: boolean }[] } => ({ mainChatId: null, chats: [] }))
 const pinProject = vi.fn()
 const renameProject = vi.fn(async () => {})
 const archiveProject = vi.fn()
@@ -33,7 +34,7 @@ const restoreProject = vi.fn()
 const openNewProjectDialog = vi.hoisted(() => vi.fn())
 vi.mock("../../components/new-project-dialog", () => ({ openNewProjectDialog }))
 const model: { current: SidebarModel } = { current: { projects: [], archivedProjects: [], openProjectId: null, chats: [], moreCount: 0 } }
-vi.mock("./use-sidebar-projects", () => ({ useSidebarProjects: () => ({ ...model.current, openChat, openProject, newChat, pinProject, renameProject, archiveProject, restoreProject, order: { sort: "activity", ids: [] }, setSort: vi.fn(), reorder: vi.fn(), lockDialog: null }) }))
+vi.mock("./use-sidebar-projects", () => ({ useSidebarProjects: () => ({ ...model.current, openChat, openProject, newChat, chatsOf, pinProject, renameProject, archiveProject, restoreProject, order: { sort: "activity", ids: [] }, setSort: vi.fn(), reorder: vi.fn(), lockDialog: null }) }))
 
 let root: Root
 let host: HTMLDivElement
@@ -80,7 +81,7 @@ const proj = (id: string, name: string, waiting: boolean, chatNames: string[] = 
 const menuItems = () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
 const menuItem = (label: string) => menuItems().find((item) => item.textContent === label)!
 const rightClick = (el: Element) => act(async () => { el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
-const PROJECT_MENU = ["shell.mainSidebar.pin", "shell.mainSidebar.projectSettings", "shell.mainSidebar.renameProject", "macDock.projects.menu.archive", "shell.mainSidebar.allSettings"]
+const PROJECT_MENU = ["macDock.projects.menu.newChat", "shell.mainSidebar.pin", "shell.mainSidebar.projectSettings", "shell.mainSidebar.renameProject", "macDock.projects.menu.archive", "shell.mainSidebar.allSettings"]
 const rowIds = () => Array.from(host.querySelectorAll(".gora-sb-row")).map((b) => b.getAttribute("data-id"))
 const modeButton = (mode: string) => host.querySelector(`.gora-sb-mode [data-mode="${mode}"]`) as HTMLButtonElement
 const miniButton = (mode: string) => host.querySelector(`.gora-sb-mini [data-mode="${mode}"]`) as HTMLButtonElement
@@ -183,8 +184,8 @@ describe("MainSidebar projects", () => {
     expect(row("project:p1").querySelector(".gora-sb-dot:not(.gora-sb-dot-corner)")).not.toBeNull()
     expect(row("project:p2").querySelector(".gora-sb-dot")).toBeNull()
     const chats = Array.from(host.querySelectorAll(".gora-sb-sub .gora-sb-chat")).map((b) => b.textContent)
-    // No row for the main chat: «Новый чат», the other chats, «Ещё N»
-    expect(chats).toEqual(["shell.subChats.newChat", "Цены оптом", "Форма заявки", 'shell.mainSidebar.moreChats:{"count":3}'])
+    // No row for the main chat and none for «Новый чат» (it is the «+» of the project's row): the other chats, «Ещё N»
+    expect(chats).toEqual(["Цены оптом", "Форма заявки", 'shell.mainSidebar.moreChats:{"count":3}'])
     // Another chat is open: its thin row reads active, the project row does not
     expect(row("project:p1").getAttribute("aria-current")).toBeNull()
     expect(host.querySelector('[data-active-chat="true"]')?.textContent).toBe("Цены оптом")
@@ -213,9 +214,15 @@ describe("MainSidebar projects", () => {
     await mount()
     await click(row("project:p2"))
     expect(openProject).toHaveBeenCalledWith("p2")
-    await click(host.querySelector(".gora-sb-new")!)
-    expect(newChat).toHaveBeenCalledWith("p1")
-    await click(host.querySelectorAll(".gora-sb-sub .gora-sb-chat")[1]!)
+    // «+» at the end of a project's row starts a chat in that very project, open or not
+    const plus = (id: string) => row(id).parentElement!.querySelector(".gora-sb-new")!
+    await click(plus("project:p1"))
+    expect(newChat).toHaveBeenLastCalledWith("p1")
+    await click(plus("project:p2"))
+    expect(newChat).toHaveBeenLastCalledWith("p2")
+    expect(plus("project:p1").parentElement!.hasAttribute("data-open")).toBe(true)
+    expect(plus("project:p2").parentElement!.hasAttribute("data-open")).toBe(false)
+    await click(host.querySelectorAll(".gora-sb-sub .gora-sb-chat")[0]!)
     expect(openChat).toHaveBeenCalledWith("c2")
     await click(host.querySelector(".gora-sb-more")!)
     expect(appStore.get(chatSwitcherOpenAtom)).toBe(true)
@@ -334,8 +341,8 @@ describe("MainSidebar Space / Code", () => {
     appStore.set(rootViewAtom, "workspace")
     await mount()
     await rightClick(row("project:p1"))
-    expect(menuItems()[0]!.textContent).toBe("shell.mainSidebar.unpin")
-    await click(menuItems()[0]!)
+    expect(menuItems()[1]!.textContent).toBe("shell.mainSidebar.unpin")
+    await click(menuItems()[1]!)
     expect(pinProject).toHaveBeenCalledWith("p1", false)
   })
 
@@ -669,6 +676,78 @@ describe("MainSidebar fold and icons", () => {
     expect(row("project:p1").querySelector(".gora-sb-dot-corner")).not.toBeNull()
     await act(async () => row("projects").focus())
     expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain("shell.mainSidebar.allProjects")
+  })
+
+  describe("a project's chats beside its icon", () => {
+    const card = () => document.body.querySelector<HTMLElement>(".gora-rail-chats")
+    const pointer = (el: Element, type: string, pointerType = "mouse") => act(async () => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true })
+      Object.defineProperty(event, "pointerType", { value: pointerType })
+      el.dispatchEvent(event)
+    })
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const folded = async () => {
+      model.current = { projects: [proj("p1", "Catalog", false), proj("p2", "Contour", false)], archivedProjects: [], openProjectId: "p1", chats: [], moreCount: 0 }
+      chatsOf.mockImplementation((id) => ({ mainChatId: `${id}-main`, chats: id === "p1" ? [{ id: "c2", name: "Цены оптом", waiting: true }, { id: "c3", name: null, waiting: false }] : [] }))
+      appStore.set(rootViewAtom, "workspace")
+      appStore.set(mainSidebarFoldedAtom, true)
+      appStore.set(selectedAgentChatIdAtom, "c2")
+      await mount()
+    }
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+
+    it("the pointer on the icon opens the card, leaving closes it, and it takes no focus", async () => {
+      await folded()
+      // One of its chats is open: on the rail the icon stands for it
+      expect(row("project:p1").getAttribute("aria-current")).toBe("page")
+      const icon = row("project:p1").parentElement!
+      await pointer(icon, "pointerover")
+      expect(card()).toBeNull()
+      await wait(160)
+      expect(Array.from(card()!.querySelectorAll(".gora-rail-item")).map((item) => item.textContent)).toEqual(["Catalog", "Цены оптом", "shell.subChats.untitled"])
+      expect(card()!.querySelector("[aria-current]")?.textContent).toBe("Цены оптом")
+      expect(card()!.contains(document.activeElement)).toBe(false)
+      await pointer(icon, "pointerout")
+      await wait(400)
+      expect(card()).toBeNull()
+    })
+
+    it("opens a chat, the main chat and a new chat of that project", async () => {
+      await folded()
+      const open = async (id: string) => { await pointer(row(id).parentElement!, "pointerover"); await wait(160) }
+      await open("project:p1")
+      await click(card()!.querySelectorAll(".gora-rail-item")[2]!)
+      expect(openChat).toHaveBeenCalledWith("c3")
+      expect(card()).toBeNull()
+      await pointer(row("project:p1").parentElement!, "pointerout")
+      await open("project:p2")
+      await click(card()!.querySelector(".gora-rail-new")!)
+      expect(newChat).toHaveBeenCalledWith("p2")
+      await pointer(row("project:p2").parentElement!, "pointerout")
+      await open("project:p2")
+      await click(card()!.querySelector(".gora-rail-name")!)
+      expect(openProject).toHaveBeenCalledWith("p2")
+    })
+
+    it("a finger: the first tap opens the project, a tap on the open one shows its chats", async () => {
+      await folded()
+      const tap = async (id: string) => { await pointer(row(id), "pointerdown", "touch"); await click(row(id)) }
+      await tap("project:p2")
+      expect(openProject).toHaveBeenCalledWith("p2")
+      expect(card()).toBeNull()
+      openProject.mockReset()
+      await tap("project:p1")
+      expect(openProject).not.toHaveBeenCalled()
+      expect(card()).not.toBeNull()
+    })
+
+    it("→ on the icon opens the card with the focus in it", async () => {
+      await folded()
+      await act(async () => { row("project:p1").focus(); row("project:p1").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })) })
+      await wait(20)
+      expect(card()!.contains(document.activeElement)).toBe(true)
+    })
   })
 
   it("remembers the fold: the toggle flips the stored state", async () => {

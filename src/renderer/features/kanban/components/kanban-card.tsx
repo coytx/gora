@@ -32,6 +32,8 @@ export interface KanbanCardData {
   branch: string | null
   mode: "plan" | "agent"
   status: SubChatStatus
+  /** The chat's task did not finish: failed, cancelled or stalled. */
+  outcome?: "failed" | "cancelled" | "stalled"
   hasUnseenChanges: boolean
   hasPendingPlan: boolean
   hasPendingQuestion: boolean
@@ -196,6 +198,11 @@ export const KanbanCard = memo(function KanbanCard({
 
         {/* Second row: project/branch + stats + time */}
         <div className="flex items-center gap-2 text-meta text-muted-foreground/60 min-w-0">
+          {card.outcome && (
+            <span className={cn("flex-shrink-0", card.outcome === "failed" ? "text-red-600 dark:text-red-400" : card.outcome === "stalled" ? "text-wait" : "text-muted-foreground")}>
+              {t(`shell.board.card.outcome.${card.outcome}`)}
+            </span>
+          )}
           {card.project && <ProjectIcon project={card.project} className="h-3.5 w-3.5" />}
           <span className="truncate flex-1 min-w-0">{displayText}</span>
           <div className="flex items-center gap-2 flex-shrink-0">

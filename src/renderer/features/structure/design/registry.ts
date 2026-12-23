@@ -1,9 +1,7 @@
 import type { ComponentType } from "react"
 import type { InterfaceMode } from "../layers-model"
-import { brandMode } from "./brand"
 import { buildMode } from "./build"
 import { linksMode } from "./links"
-import { DesignListMode } from "./list-mode"
 import { screensMode } from "./screens"
 
 /** The modes of the interface and links layers that a view can be registered for. */
@@ -37,12 +35,8 @@ export interface DesignModeEntry {
   detail?: ComponentType<DesignModeDetailProps>
 }
 
-/**
- * What each mode shows out of the box: one folder per mode (brand, screens, links, build), each exporting its entry. A
- * mode whose folder is not filled in yet shows the design list; the list mode itself has no entry and always shows it.
- */
+/** What each mode shows: one folder per mode (screens, links, build), each exporting its entry. */
 const BUILT_IN: ReadonlyArray<readonly [DesignModeId, DesignModeEntry]> = [
-  ["brand", brandMode],
   ["screens", screensMode],
   ["layout", buildMode],
   ["links", linksMode],
@@ -59,7 +53,7 @@ export function getDesignMode(id: DesignModeId): DesignModeEntry | undefined {
 }
 
 export function resolveDesignModeView(id: DesignModeId): ComponentType<DesignModeViewProps> {
-  return modes.get(id)?.component ?? DesignListMode
+  return (modes.get(id) ?? screensMode).component
 }
 
 /** Forgets what a test registered and puts the folders' entries back. */

@@ -6,4 +6,4 @@
  * two merge without a conflict. Rotating the key means shipping a build that
  * carries the new key before releases signed with it are published.
  */
-export const RELEASE_PUBLIC_KEY_BASE64 = "deZsqcJtXE9cv0NwBkoPdsluArdCy9ZoezCW77N/ZlU="
+export const RELEASE_PUBLIC_KEY_BASE64 = "6G3Mq4ppZJVVzuz0qZ12SJwnvN7JETY+LdvklirHSY8="

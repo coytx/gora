@@ -1,14 +1,17 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useSetAtom } from "jotai"
+import { useCallback, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { Loader2, Sparkle, Wrench } from "../../../../icons/gora"
 import { useT } from "../../../../lib/i18n"
 import { trpc } from "../../../../lib/trpc"
 import { cn } from "../../../../lib/utils"
 import { sendMessageToChat } from "../../../results/use-result-actions"
-import { STRUCTURE_POLL, structurePollOptions } from "../../structure-poll"
+import { useDesignSnapshot } from "../../use-design-snapshot"
 import type { DesignModeViewProps } from "../registry"
+import { looseScreens, ScreenMockup, useCanvasLibrary } from "../canvas/board-thumb"
+import { canvasFocusAtom } from "../canvas/canvas-focus"
 import { BuildCard } from "./build-card"
 import { BuildMissingDialog } from "./build-missing-dialog"
 import { buildMissingButton, buildRows, filterOptions, visibleRows, type BuildFilter } from "./build-model"
@@ -23,19 +26,34 @@ const PAGE = 36
  * with «Собрать недостающее» (the dry run first) and «Принять» on each card. The strip over the grid filters by status and says
  * how many screens are accepted. All facts come from `design.get` (`pipeline`, `overview`); picking a card opens its panel.
  */
-export function BuildView({ projectId, chatId, selectedKey, onSelectKey }: DesignModeViewProps) {
+export function BuildView({ projectId, chatId, selectedKey, onSelectKey, onOpenMode }: DesignModeViewProps) {
   const t = useT()
   const owner = useIsOwner()
-  const design = trpc.design.get.useQuery({ projectId }, structurePollOptions(STRUCTURE_POLL.get))
+  const design = useDesignSnapshot(projectId)
   const [filter, setFilter] = useState<BuildFilter>("all")
   const [pages, setPages] = useState(1)
   const [dialog, setDialog] = useState(false)
+  const library = useCanvasLibrary(projectId)
+  const setFocus = useSetAtom(canvasFocusAtom)
+  const openMockup = useCallback((board: string) => { setFocus({ projectId, board }); onOpenMode("screens") }, [projectId, setFocus, onOpenMode])
   const data = design.data
   const rows = useMemo(() => (data ? buildRows(data.overview.screens, data.pipeline) : []), [data])
   const options = useMemo(() => filterOptions(rows), [rows])
   const shown = useMemo(() => visibleRows(rows, filter), [rows, filter])
   const names = useMemo(() => new Map(rows.map((r) => [r.key, r.name] as const)), [rows])
   const findings = useMemo(() => ({ findings: data?.overview.findings ?? [], total: data?.overview.findingsTotal ?? { block: 0, warn: 0, hint: 0 }, cap: data?.overview.findingsCap ?? 0 }), [data])
+
+  const loose = useMemo(() => (library && data ? looseScreens(library.doc.boards, rows) : []), [library, data, rows])
+  const mockups = library && loose.length > 0 ? (
+    <div className="grid min-w-0 gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,264px),1fr))]" data-testid="build-loose">
+      {loose.map((s) => (
+        <div key={s.boards[0]!.header.id} className="flex min-w-0 flex-col gap-2 rounded-lg border border-foreground/[0.1] p-2.5" data-testid="build-loose-card">
+          <ScreenMockup projectId={projectId} boards={s.boards} library={library} title={t("structure.designBuild.mockup")} onOpen={openMockup} />
+          <p className="flex min-w-0 items-baseline gap-2"><span className="min-w-0 flex-1 truncate text-body font-medium text-foreground">{s.name}</span><span className="flex-shrink-0 text-meta text-muted-foreground">{t("structure.designBuild.status.planned")}</span></p>
+        </div>
+      ))}
+    </div>
+  ) : null
 
   if (!data) {
     return (
@@ -49,6 +67,7 @@ export function BuildView({ projectId, chatId, selectedKey, onSelectKey }: Desig
       </div>
     )
   }
+  if (rows.length === 0 && mockups) return <div className="flex min-h-0 min-w-0 flex-col gap-3 p-1" data-testid="build-view"><style>{library!.fontCss}</style>{mockups}</div>
   if (rows.length === 0) {
     const ask = async () => {
       if (!chatId) return
@@ -73,6 +92,7 @@ export function BuildView({ projectId, chatId, selectedKey, onSelectKey }: Desig
   const visible = shown.slice(0, pages * PAGE)
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-3 p-1" data-testid="build-view">
+      {library ? <style>{library.fontCss}</style> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2" data-testid="build-toolbar">
         <div className="flex min-w-0 flex-wrap items-center gap-1" role="group" aria-label={t("structure.designBuild.filter.label")}>
           {options.map((o) => (
@@ -106,12 +126,13 @@ export function BuildView({ projectId, chatId, selectedKey, onSelectKey }: Desig
         <p className="py-8 text-center text-body text-muted-foreground" data-testid="build-filter-empty">{t("structure.designBuild.filter.empty")}</p>
       ) : (
         <div className="grid min-w-0 gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,264px),1fr))]" data-testid="build-grid">
-          {visible.map((row) => <BuildCard key={row.key} projectId={projectId} row={row} findings={findings} owner={owner} selected={selectedKey === row.key} onSelect={onSelectKey} />)}
+          {visible.map((row) => <BuildCard key={row.key} projectId={projectId} row={row} findings={findings} owner={owner} selected={selectedKey === row.key} onSelect={onSelectKey} library={library} onOpenMockup={openMockup} />)}
         </div>
       )}
       {shown.length > visible.length ? (
         <button type="button" onClick={() => setPages(pages + 1)} className="mx-auto flex h-8 items-center rounded-md bg-foreground/[0.06] px-3 text-meta text-foreground hover:bg-foreground/[0.1]" data-testid="build-more">{t("structure.designBuild.more", { count: shown.length - visible.length })}</button>
       ) : null}
+      {filter === "all" ? mockups : null}
       <BuildMissingDialog projectId={projectId} open={dialog} onOpenChange={setDialog} names={names} />
     </div>
   )

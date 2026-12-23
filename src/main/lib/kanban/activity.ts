@@ -7,16 +7,36 @@
  * Working: the chat of every active run; a child (subagent) run also marks the chat of its root parent run; a task chat
  * whose project task is queued, running or stalled; the orchestrator chat of a task that is queued or running.
  * Needs input: a task chat whose task waits for an answer (`needs_input`).
+ * Unfinished: a task chat whose task failed, was cancelled or has stalled, so the board does not show it as done.
  */
 import { getSqlite } from "../db"
-import { durableWaitings, isOwnJobWait } from "../project-orchestrator/attention-marks"
+import { dismissedTaskIds, durableWaitings, isOwnJobWait } from "../project-orchestrator/attention-marks"
 import { getRunRegistry } from "../runs/registry"
 
 type Sqlite = ReturnType<typeof getSqlite>
 
+export type TaskOutcome = "failed" | "cancelled" | "stalled"
+
 export interface KanbanActivity {
   working: string[]
   needsInput: string[]
+  /** Task chats that did not finish; absent when there are none. */
+  unfinished?: Array<{ chatId: string; outcome: TaskOutcome }>
+}
+
+/**
+ * Tasks that ended without finishing: cancelled, or failed with no turn of their chat completing afterwards (the
+ * stored status stays `failed` when the chat is continued by hand; same second-bucket rule as execution-state).
+ */
+export function endedUnfinishedTasks(sqlite: Sqlite): Array<{ id: string; taskChatId: string; status: "failed" | "cancelled" }> {
+  return sqlite
+    .prepare(
+      `SELECT t.id AS id, t.task_chat_id AS taskChatId, t.status AS status FROM project_tasks t
+       WHERE t.status = 'cancelled' OR (t.status = 'failed' AND NOT EXISTS (
+         SELECT 1 FROM runs r WHERE r.chat_id = t.task_chat_id AND r.parent_run_id IS NULL AND r.status = 'completed'
+           AND r.accepted_at >= (COALESCE(t.finished_at, t.updated_at) + 1) * 1000))`,
+    )
+    .all() as Array<{ id: string; taskChatId: string; status: "failed" | "cancelled" }>
 }
 
 export interface ActivityRun {
@@ -60,6 +80,7 @@ function rootChatOf(run: ActivityRun, byId: Map<string, ActivityRun>, deps: Acti
 export function computeKanbanActivity(deps: ActivityDeps = defaultActivityDeps): KanbanActivity {
   const working = new Set<string>()
   const needsInput = new Set<string>()
+  const unfinished: NonNullable<KanbanActivity["unfinished"]> = []
 
   let runs: ActivityRun[] = []
   try {
@@ -117,12 +138,17 @@ export function computeKanbanActivity(deps: ActivityDeps = defaultActivityDeps):
       if (row.status === "needs_input" && !waitsForMain && !ownJob.has(row.id)) needsInput.add(row.taskChatId)
       else working.add(row.taskChatId)
       if (row.status === "queued" || row.status === "running") working.add(row.orchestratorChatId)
+      if (row.status === "stalled") unfinished.push({ chatId: row.taskChatId, outcome: "stalled" })
     }
+    const ended = endedUnfinishedTasks(deps.sqlite())
+    // A task the owner dismissed is his decision: it is not held up on the board (auto-archive takes it as usual)
+    const dismissed = dismissedTaskIds(ended.map((task) => task.id), deps.sqlite())
+    for (const task of ended) if (!dismissed.has(task.id)) unfinished.push({ chatId: task.taskChatId, outcome: task.status })
   } catch (error) {
     console.warn("[kanban] activity: tasks not read:", error)
   }
 
   // A chat that waits for an answer is not «in progress» too.
   for (const id of needsInput) working.delete(id)
-  return { working: [...working], needsInput: [...needsInput] }
+  return { working: [...working], needsInput: [...needsInput], ...(unfinished.length ? { unfinished } : {}) }
 }

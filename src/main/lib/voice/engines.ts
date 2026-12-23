@@ -210,11 +210,42 @@ export async function synthesizeWith(engine: TtsEngine, keys: VoiceKeys, setting
   }
 }
 
+/*
+ * The guard of «Живой голос»: a stuck or far-behind sidecar (after days of uptime it took minutes per clause,
+ * then sent no audio at all behind a 200) must not leave the reply silent. It is then skipped for a while.
+ */
+const EMOTIVE_LEAD_MS = 6_000
+const EMOTIVE_SICK_MS = 5 * 60_000
+/** Russian speech, to guess a sentence's audio length before there is any audio. */
+const SPOKEN_CHARS_PER_SEC = 14
+let emotiveSickUntil = 0
+let emotiveAudioAt = 0
+
+function emotiveSick(): boolean {
+  if (!emotiveSickUntil) return false
+  if (Date.now() < emotiveSickUntil) return true
+  emotiveSickUntil = 0
+  console.log("[voice] emotive engine: trying it again")
+  return false
+}
+
+function markEmotiveSick(reason: string): void {
+  if (!emotiveSickUntil) console.log(`[voice] emotive engine unhealthy (${reason}): Piper for the next ${EMOTIVE_SICK_MS / 60_000} min`)
+  emotiveSickUntil = Date.now() + EMOTIVE_SICK_MS
+}
+
+/** Test hook. */
+export function resetEmotiveHealth(): void {
+  emotiveSickUntil = 0
+  emotiveAudioAt = 0
+}
+
 /**
  * «Живой голос» (OmniVoice sidecar). Streams each sentence's PCM as it is produced. The owner wants
  * the WHOLE reply in this voice, so there is NO "fell behind" switch to Piper — sentences stream back
  * to back, and a slow voice (e.g. a user clone) simply pauses between sentences rather than changing
- * voice. Piper is used only on a HARD failure (sidecar error or request timeout), finishing the rest
+ * voice. Piper is used only on a HARD failure (sidecar error, or no audio within about 3× the
+ * sentence's length — see the guard above), finishing the rest
  * of the reply so the user is never left with silence. num_step is 8 (≈ real time for built-in
  * voice-design on this CPU), nudged to 12 when the playback buffer already has > 2 s of headroom.
  */
@@ -232,8 +263,10 @@ async function synthesizeEmotive(keys: VoiceKeys, settings: VoiceSettings, reque
   const segs = parseSaySegments(request.text).flatMap((s) => splitSentences(s.text).map((text): { text: string; emotion: EmotiveEmotion } => ({ text, emotion: s.emotion })))
   // Speak a short lead clause of the first sentence first (synthesised at a low num_step) so first
   // sound lands under ~1 s; the rest follows sentence by sentence with the same seed+instruct.
+  let hasLead = false
   if (segs.length) {
     const [lead, rest] = firstClauseSplit(segs[0]!.text)
+    hasLead = Boolean(rest)
     if (rest) segs.splice(0, 1, { text: lead, emotion: segs[0]!.emotion }, { text: rest, emotion: segs[0]!.emotion })
   }
   const sampleRate = 24_000
@@ -244,8 +277,12 @@ async function synthesizeEmotive(keys: VoiceKeys, settings: VoiceSettings, reque
     return stream.chunks
   }
 
+  const skipped = emotiveSick()
+  let usedPiper = skipped
+
   async function* run(): AsyncIterable<Uint8Array> {
     if (!segs.length) return
+    if (skipped) { yield* await piperChunks(piperText(segs)); return }
     let playbackStart = 0
     let deliveredAudioSec = 0
     for (let i = 0; i < segs.length; i++) {
@@ -259,23 +296,60 @@ async function synthesizeEmotive(keys: VoiceKeys, settings: VoiceSettings, reque
       let segBytes = 0
       const hardFail = async function* (reason: string): AsyncIterable<Uint8Array> {
         // Finish the whole remaining reply in Piper so the user is never left with silence.
+        usedPiper = true
         console.log(`[voice] emotive sentence ${i + 1} hard-failed (${reason}), finishing ${segs.length - i}/${segs.length} in Piper`)
         for await (const c of await piperChunks(piperText(segs.slice(i)))) yield c
       }
+      // Another reply found the engine stuck meanwhile.
+      if (i > 0 && emotiveSick()) { t.done(); usedPiper = true; yield* await piperChunks(piperText(segs.slice(i))); return }
+      const guard = new AbortController()
+      const limitMs = i === 0 && hasLead ? EMOTIVE_LEAD_MS : Math.max(EMOTIVE_LEAD_MS, (3_000 * seg.text.length) / SPOKEN_CHARS_PER_SEC)
+      let waitedMs = 0
+      // Only the time spent waiting for the engine counts, not the time the client takes to read.
+      const awaitEngine = async <T>(step: () => Promise<T>): Promise<T> => {
+        let armed = Date.now()
+        let timer: ReturnType<typeof setTimeout>
+        const check = () => {
+          // Requests queue behind each other on the sidecar: while it still produces audio for one, the others' clock restarts.
+          const left = emotiveAudioAt > armed ? emotiveAudioAt + limitMs - Date.now() : 0
+          if (left > 0) { armed = emotiveAudioAt; timer = setTimeout(check, left) }
+          else guard.abort(new Error(`too slow, over ${Math.round(limitMs / 1000)} s`))
+        }
+        timer = setTimeout(check, Math.max(limitMs, (3_000 * segBytes) / 2 / sampleRate) - waitedMs)
+        try {
+          return await step()
+        } finally {
+          clearTimeout(timer)
+          waitedMs += Date.now() - armed
+        }
+      }
       try {
-        const res = await fetchImpl(`${base}/synthesize`, {
+        const res = await awaitEngine(() => fetchImpl(`${base}/synthesize`, {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text: seg.text, emotion: seg.emotion, language: "ru", num_step: numStep, ...voiceDescriptor }), signal: t.signal,
-        })
+          body: JSON.stringify({ text: seg.text, emotion: seg.emotion, language: "ru", num_step: numStep, ...voiceDescriptor }), signal: AbortSignal.any([t.signal, guard.signal]),
+        }))
         if (!res.ok) { for await (const c of hardFail(String(res.status))) yield c; return }
-        for await (const chunk of alignPcm16(bodyChunks(res, () => {}))) {
-          if (playbackStart === 0) playbackStart = Date.now()
-          segBytes += chunk.length
-          yield chunk
+        const body = alignPcm16(bodyChunks(res, () => {}))[Symbol.asyncIterator]()
+        try {
+          for (let next = await awaitEngine(() => body.next()); !next.done; next = await awaitEngine(() => body.next())) {
+            emotiveAudioAt = Date.now()
+            if (playbackStart === 0) playbackStart = emotiveAudioAt
+            segBytes += next.value.length
+            yield next.value
+          }
+        } finally {
+          await body.return?.()
         }
         deliveredAudioSec += segBytes / 2 / sampleRate
       } catch (err) {
         if (signal?.aborted) throw err
+        // Too slow: the rest goes to Piper, this sentence from its start (a repeated beginning beats a cut one).
+        if (guard.signal.aborted) {
+          const reason = (guard.signal.reason as Error).message
+          markEmotiveSick(reason)
+          for await (const c of hardFail(reason)) yield c
+          return
+        }
         // A hard failure part-way through a sentence: if nothing streamed yet, recover the rest in Piper.
         if (segBytes === 0) { for await (const c of hardFail(err instanceof Error ? err.message : String(err))) yield c; return }
         throw err
@@ -285,5 +359,5 @@ async function synthesizeEmotive(keys: VoiceKeys, settings: VoiceSettings, reque
     }
   }
 
-  return { engine: "emotive", model: "omnivoice", voice: request.voice || DEFAULT_VOICES.emotive, contentType: pcmType(sampleRate), sampleRate, chunks: run() }
+  return { engine: skipped ? "local" : "emotive", model: skipped ? "piper" : "omnivoice", voice: request.voice || DEFAULT_VOICES.emotive, contentType: pcmType(sampleRate), sampleRate, chunks: run(), fellBack: () => usedPiper }
 }

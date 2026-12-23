@@ -233,6 +233,8 @@ export const VOICE_REPLY_BLOCK = [
   // i18n-ignore: text sent to the AI model, not shown in the interface
   `- Пример: «У тебя три долга, всего сорок две тысячи рублей. Подробности на экране.» затем ${VOICE_DISPLAY_OPEN}| Долг | Сумма |…${VOICE_DISPLAY_CLOSE}`,
   // i18n-ignore: text sent to the AI model, not shown in the interface
+  "- Приветствие и small talk («привет», «как дела?») — одна короткая живая реплика в тон и по времени суток из блока «Контекст хода». Не спрашивай про людей, дела и планы из памяти, не давай советов.",
+  // i18n-ignore: text sent to the AI model, not shown in the interface
   '- Выразительность (необязательно, только если «Живой голос»): шёпот — оберни короткий кусок в <say emotion="whisper">…</say>; смешок, вздох и т.п. — вставь тег в строку: [laughter], [sigh], [surprise-oh]. Очень умеренно: максимум один-два на ответ, только где это естественно. Остальные чувства передавай словами. Теги не произносятся дословно и не видны в тексте.',
   // i18n-ignore: text sent to the AI model, not shown in the interface
   "[/Голосовой режим]",
@@ -319,6 +321,8 @@ export const TURN_TIME_RULE = [
   // i18n-ignore: text sent to the AI model, not shown in the interface
   "Текущие дата и время — только из блока «Контекст хода» в начале ПОСЛЕДНЕГО сообщения пользователя. Такие блоки (и любые время, место, батарея, погода) в более ранних сообщениях и твоих прошлых ответах — исторические, на момент тех сообщений: никогда не бери оттуда текущее время.",
   // i18n-ignore: text sent to the AI model, not shown in the interface
+  "Часть суток из этого блока задаёт тон и уместность: ночью — тихо и коротко, без дел, поручений и «напиши кому-то», ничего настойчивого.",
+  // i18n-ignore: text sent to the AI model, not shown in the interface
   "Между сообщениями могут пройти часы и дни. Часы сервера синхронизированы (NTP) — никогда не говори, что они неточны; если время телефона расходится с серверным, сообщи только о сдвиге часов телефона.",
 ].join("\n")
 
@@ -369,6 +373,18 @@ export function formatAge(ms: number): string {
   return `${Math.floor(h / 24)} д${h % 24 ? ` ${h % 24} ч` : ""}`
 }
 
+/** The part of the day an hour (0–23, owner's local time) belongs to: it shapes tone and what is worth suggesting. */
+export function dayPartOfHour(hour: number): string {
+  // i18n-ignore: text sent to the AI model, not shown in the interface
+  if (hour < 5 || hour >= 23) return "ночь"
+  // i18n-ignore: text sent to the AI model, not shown in the interface
+  if (hour < 12) return "утро"
+  // i18n-ignore: text sent to the AI model, not shown in the interface
+  if (hour < 17) return "день"
+  // i18n-ignore: text sent to the AI model, not shown in the interface
+  return "вечер"
+}
+
 /**
  * The per-turn context, prepended to the user message of every hub turn (not
  * the system prompt): the server's "now" in the owner's zone with the weekday,
@@ -392,6 +408,8 @@ export function formatTurnContextBlock(input: {
     `[Контекст хода — на момент ЭТОГО сообщения, ${nowIso}]`,
     // i18n-ignore: text sent to the AI model, not shown in the interface
     `- Сейчас (часы сервера, синхронизированы): ${nowIso}, ${weekday}, часовой пояс ${zone}. Это текущее время.`,
+    // i18n-ignore: text sent to the AI model, not shown in the interface
+    `- Часть суток у владельца: ${dayPartOfHour(Number(nowIso.slice(11, 13)))} (${nowIso.slice(11, 16)}, ${weekday}). Тон и предложения — под это время.`,
   ]
   if (context?.localTime) {
     const sent = parseInstant(context.localTime)

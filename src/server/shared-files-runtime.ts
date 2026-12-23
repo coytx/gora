@@ -27,7 +27,10 @@ export const SHARED_FILES_IGNORED_DIRECTORIES = [
  * server held every record in memory, so a pass over them needed more heap than the process is allowed.
  * `GORA_SHARED_FILES_IGNORE_PATHS` (comma-separated, same syntax) adds to the list.
  */
-export const SHARED_FILES_INDEX_IGNORED_PATHS = ["workspaces/xrom/chromium-src", "**/.claude/worktrees"]
+export const SHARED_FILES_INDEX_IGNORED_PATHS = ["**/chromium-src", "**/.claude/worktrees", "**/.worktrees"]
+
+/** Records of vanished files kept so that a file moved between two passes is recognised; the older ones are only weight. */
+export const MISSING_RECORDS_KEPT = 20_000
 
 export function sharedFilesIgnoredPaths(env: NodeJS.ProcessEnv = process.env): string[] {
   const extra = (env.GORA_SHARED_FILES_IGNORE_PATHS ?? "").split(",").map((part) => part.trim()).filter(Boolean)
@@ -35,6 +38,7 @@ export function sharedFilesIgnoredPaths(env: NodeJS.ProcessEnv = process.env): s
 }
 
 type IndexRow = {
+  row_id: number
   id: string; root_id: string; relative_path: string; state: string; identity: string
   size: number; sha256: string; version: string; stat_token: string | null
 }
@@ -45,11 +49,12 @@ type IndexRow = {
  * fsynced in full on every change — 300 MB for ~560k files.) The legacy JSON
  * is imported once and left in place, untouched, for rollback.
  */
-async function openIndexStore(directory: string, ignore: { names: readonly string[]; paths: readonly string[] }, purgeDelayMs = 30_000) {
+async function openIndexStore(directory: string, ignore: { names: readonly string[]; paths: readonly string[] }, purgeDelayMs: number | null = null) {
   const legacyPath = join(directory, "shared-files-index.json")
   const db = new Database(join(directory, "shared-files-index.db"))
   db.pragma("journal_mode = WAL")
-  db.pragma("synchronous = FULL")
+  // NORMAL: no disk sync per commit on the server's only JS thread. WAL keeps the file consistent; a pass re-reads what a power cut lost.
+  db.pragma("synchronous = NORMAL")
   db.exec(`CREATE TABLE IF NOT EXISTS shared_files (
       id TEXT PRIMARY KEY, root_id TEXT NOT NULL, relative_path TEXT NOT NULL, state TEXT NOT NULL,
       identity TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, version TEXT NOT NULL, stat_token TEXT);
@@ -79,22 +84,31 @@ async function openIndexStore(directory: string, ignore: { names: readonly strin
   const matcher = createPathIgnore(ignore.paths)
   const nameSet = new Set(ignore.names)
   const records: SharedFileRecord[] = []
-  let ignoredRows = 0
-  for (const row of db.prepare("SELECT * FROM shared_files ORDER BY rowid").iterate() as IterableIterator<IndexRow>) {
+  let ignoredRows = 0, forgottenRows = 0
+  let gone: Array<{ rowId: number; record: SharedFileRecord }> = []
+  for (const row of db.prepare("SELECT rowid AS row_id, * FROM shared_files ORDER BY rowid").iterate() as IterableIterator<IndexRow>) {
     if (isIgnoredIndexPath(row.root_id, row.relative_path, nameSet, matcher)) { ignoredRows++; continue }
-    records.push({
+    const record: SharedFileRecord = {
       id: row.id, rootId: row.root_id, relativePath: row.relative_path, state: row.state as SharedFileRecord["state"],
       identity: row.identity, size: row.size, sha256: row.sha256, version: row.version,
       ...(row.stat_token === null ? {} : { statToken: row.stat_token }),
-    })
+    }
+    if (record.state === "present") { records.push(record); continue }
+    gone.push({ rowId: row.row_id, record })
+    if (gone.length >= MISSING_RECORDS_KEPT * 2) { forgottenRows += gone.length - MISSING_RECORDS_KEPT; gone = gone.slice(-MISSING_RECORDS_KEPT) }
   }
+  if (gone.length > MISSING_RECORDS_KEPT) { forgottenRows += gone.length - MISSING_RECORDS_KEPT; gone = gone.slice(-MISSING_RECORDS_KEPT) }
+  const forgetBelow = forgottenRows > 0 ? gone[0]!.rowId : 0
+  for (const { record } of gone) records.push(record)
   names.start()
   const signature = pathIgnoreSignature(ignore.names, ignore.paths)
-  const purge = startPurge(db, signature, purgeDelayMs,
+  // The purge is off unless asked for: even one delete ends in a commit that rewrites the name index, and on a slow disk that
+  // commit alone held the server's only thread for 3-5 s. The rows are not loaded either way; the file just stays larger.
+  const purge = purgeDelayMs === null ? { stop: () => {} } : startPurge(db, signature, purgeDelayMs,
     (rootId, relativePath) => isIgnoredIndexPath(rootId, relativePath, nameSet, matcher),
-    (rootId, directory) => isIgnoredIndexDirectory(rootId, directory, nameSet, matcher))
+    (rootId, directory) => isIgnoredIndexDirectory(rootId, directory, nameSet, matcher), forgetBelow)
   return {
-    records, ignoredRows, catalog: names.catalog,
+    records, ignoredRows, forgottenRows, catalog: names.catalog,
     write: (changed: SharedFileRecord[]) => { write(changed); names.noteDirectories(changed) },
     noteDirectory: names.noteDirectory,
     close: () => { purge.stop(); names.stop(); db.close() },
@@ -107,31 +121,35 @@ async function openIndexStore(directory: string, ignore: { names: readonly strin
  * the meta table, so a restart resumes; when the rules change (`signature`) it runs again from the start. The records
  * are never loaded (see the streaming load above), so this only shrinks the file.
  */
-function startPurge(db: Database.Database, signature: string, delayMs: number, ignoredFile: (rootId: string, relativePath: string) => boolean, ignoredDirectory: (rootId: string, relativePath: string) => boolean) {
+function startPurge(db: Database.Database, signature: string, delayMs: number, ignoredFile: (rootId: string, relativePath: string) => boolean, ignoredDirectory: (rootId: string, relativePath: string) => boolean, forgetBelow = 0) {
   const readMeta = db.prepare("SELECT value FROM shared_files_meta WHERE key = 'ignore_purge'")
   const writeMeta = db.prepare("INSERT INTO shared_files_meta (key, value) VALUES ('ignore_purge', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
   type Meta = { signature: string; files: number; dirs: number; done: boolean; deleted: number }
   let meta: Meta = (() => {
-    try { const row = readMeta.get() as { value: string } | undefined; if (row) { const parsed = JSON.parse(row.value) as Meta; if (parsed.signature === signature) return parsed } } catch { /* start over */ }
+    try { const row = readMeta.get() as { value: string } | undefined; if (row) { const parsed = JSON.parse(row.value) as Meta; if (parsed.signature === signature && !(parsed.done && forgetBelow > 0)) return parsed } } catch { /* start over */ }
     return { signature, files: 0, dirs: 0, done: false, deleted: 0 }
   })()
-  // Examine this many rows per step, but delete at most MAX_DELETES: a delete also updates the name index (trigram
-  // tables), and a step is synchronous on the server's only JS thread. About 40 ms per step, then a pause.
-  const BATCH = 5_000
+  // A step is synchronous on the server's only JS thread, and a delete also updates the name index (trigram tables): on a
+  // slow disk 400 of them took six seconds. So a step ends by the clock, and the pause after it grows with what the step
+  // took: the purge never has more than about 2% of the thread. The rows are not loaded, so nothing waits for it to end.
+  const BATCH = 500
   const MAX_DELETES = 400
-  const PAUSE_MS = 120
-  const filesBatch = db.prepare("SELECT rowid, root_id, relative_path FROM shared_files WHERE rowid > ? ORDER BY rowid LIMIT ?")
+  const STEP_MS = 15
+  const PAUSE_MS = 250
+  const PAUSE_FACTOR = 50
+  const filesBatch = db.prepare("SELECT rowid, root_id, relative_path, state FROM shared_files WHERE rowid > ? ORDER BY rowid LIMIT ?")
   const dirsBatch = db.prepare("SELECT id AS rowid, root_id, relative_path FROM shared_dirs WHERE id > ? ORDER BY id LIMIT ?")
   const deleteFile = db.prepare("DELETE FROM shared_files WHERE rowid = ?")
   const deleteDir = db.prepare("DELETE FROM shared_dirs WHERE id = ?")
   /** Deletes up to MAX_DELETES matching rows; returns how many, and the last rowid it looked at. */
-  const sweep = db.transaction((rows: Array<{ rowid: number; root_id: string; relative_path: string }>, table: "files" | "dirs") => {
+  const sweep = db.transaction((rows: Array<{ rowid: number; root_id: string; relative_path: string; state?: string }>, table: "files" | "dirs") => {
+    const until = performance.now() + STEP_MS
     let removed = 0, last = rows[rows.length - 1]!.rowid
     for (const row of rows) {
-      const hit = table === "files" ? ignoredFile(row.root_id, row.relative_path) : ignoredDirectory(row.root_id, row.relative_path)
+      const hit = table === "files" ? (row.state === "missing" && row.rowid < forgetBelow) || ignoredFile(row.root_id, row.relative_path) : ignoredDirectory(row.root_id, row.relative_path)
       if (!hit) continue
       ;(table === "files" ? deleteFile : deleteDir).run(row.rowid)
-      if (++removed >= MAX_DELETES) { last = row.rowid; break }
+      if (++removed >= MAX_DELETES || performance.now() > until) { last = row.rowid; break }
     }
     return { removed, last }
   })
@@ -139,23 +157,23 @@ function startPurge(db: Database.Database, signature: string, delayMs: number, i
   const step = () => {
     timer = null
     if (stopped || meta.done) return
+    const began = performance.now()
     try {
       const table = meta.files >= 0 ? "files" : "dirs"
-      const rows = (table === "files" ? filesBatch : dirsBatch).all(table === "files" ? meta.files : meta.dirs, BATCH) as Array<{ rowid: number; root_id: string; relative_path: string }>
+      const rows = (table === "files" ? filesBatch : dirsBatch).all(table === "files" ? meta.files : meta.dirs, BATCH) as Array<{ rowid: number; root_id: string; relative_path: string; state?: string }>
       if (rows.length) {
         const { removed, last } = sweep(rows, table)
         meta = { ...meta, deleted: meta.deleted + removed, [table === "files" ? "files" : "dirs"]: last }
       } else if (table === "files") meta = { ...meta, files: -1 }
       else meta = { ...meta, done: true }
       writeMeta.run(JSON.stringify(meta))
-      if (meta.done && meta.deleted > 0) console.warn(`[shared-files] dropped ${meta.deleted} index rows below ignored directories`)
+      if (meta.done && meta.deleted > 0) console.warn(`[shared-files] dropped ${meta.deleted} index rows of ignored directories and long-gone files`)
     } catch (error) {
       console.warn(`[shared-files] ignored-directory purge paused: ${error instanceof Error ? error.message : String(error)}`)
       return
     }
-    if (!meta.done) timer = setTimeout(step, PAUSE_MS)
+    if (!meta.done) { timer = setTimeout(step, Math.max(PAUSE_MS, (performance.now() - began) * PAUSE_FACTOR)); timer.unref?.() }
   }
-  // After startup settles; a large file takes a few minutes of short slices.
   timer = setTimeout(step, delayMs)
   timer.unref?.()
   return { stop: () => { stopped = true; if (timer) clearTimeout(timer) } }
@@ -310,7 +328,7 @@ function openNameCatalog(db: Database.Database) {
 export async function startServerSharedFiles(options: {
   profileRoot: string; filesRoot: string; sqlite: Database.Database
   helperPath: string; watch?: boolean; onError?(error: unknown): void
-  /** Wait before the background purge of rows below ignored directories starts (tests). Default 30 s. */
+  /** Wait before the background purge of rows below ignored directories starts. Default: no purge (GORA_SHARED_FILES_PURGE=1 turns it on, 30 s after start). */
   purgeDelayMs?: number
   log?: (message: string) => void
 }) {
@@ -320,8 +338,9 @@ export async function startServerSharedFiles(options: {
   const directory = join(options.profileRoot, "data")
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const ignoredNames = SHARED_FILES_IGNORED_DIRECTORIES, ignoredPaths = sharedFilesIgnoredPaths()
-  const store = await openIndexStore(directory, { names: ignoredNames, paths: ignoredPaths }, options.purgeDelayMs)
+  const store = await openIndexStore(directory, { names: ignoredNames, paths: ignoredPaths }, options.purgeDelayMs ?? (process.env.GORA_SHARED_FILES_PURGE === "1" ? 30_000 : null))
   if (store.ignoredRows > 0) log(`[shared-files] ${store.ignoredRows} stored rows lie below ignored directories; not loaded, being dropped from the index file`)
+  if (store.forgottenRows > 0) log(`[shared-files] ${store.forgottenRows} records of long-gone files are not loaded and are being dropped from the index file`)
   async function persist(changes: SharedFileChange[]) {
     options.sqlite.transaction(() => {
       for (const change of changes) {

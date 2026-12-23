@@ -21,18 +21,18 @@ async function tree(files: Record<string, string>) {
 const paths = (records: Array<{ relativePath: string; state: string }>) => records.filter((r) => r.state === "present").map((r) => r.relativePath).sort()
 
 describe("path ignore rules", () => {
-  const ignore = createPathIgnore(["workspaces/xrom/chromium-src", "**/.claude/worktrees"])
+  const ignore = createPathIgnore(["workspaces/browser/chromium-src", "**/.claude/worktrees"])
   it("matches an exact directory and a suffix pattern, not look-alikes", () => {
-    expect(ignore.directory("workspaces", "xrom/chromium-src")).toBe(true)
-    expect(ignore.directory("library", "xrom/chromium-src")).toBe(false)
-    expect(ignore.directory("workspaces", "xrom/chromium-src-notes")).toBe(false)
+    expect(ignore.directory("workspaces", "browser/chromium-src")).toBe(true)
+    expect(ignore.directory("library", "browser/chromium-src")).toBe(false)
+    expect(ignore.directory("workspaces", "browser/chromium-src-notes")).toBe(false)
     expect(ignore.directory("workspaces", "gora/.claude/worktrees")).toBe(true)
     expect(ignore.directory("workspaces", ".claude/worktrees")).toBe(true)
     expect(ignore.directory("workspaces", "gora/.claude/worktrees-old")).toBe(false)
   })
   it("tells whether a stored file path lies below an ignored directory (names or paths)", () => {
     const names = new Set(["node_modules", ".pytest_cache"])
-    expect(isIgnoredIndexPath("workspaces", "xrom/chromium-src/base/a.cc", names, ignore)).toBe(true)
+    expect(isIgnoredIndexPath("workspaces", "browser/chromium-src/base/a.cc", names, ignore)).toBe(true)
     expect(isIgnoredIndexPath("workspaces", "gora/.claude/worktrees/w1/src/a.ts", names, ignore)).toBe(true)
     expect(isIgnoredIndexPath("workspaces", "app/node_modules/x/index.js", names, ignore)).toBe(true)
     expect(isIgnoredIndexPath("workspaces", "app/src/index.js", names, ignore)).toBe(false)
@@ -44,11 +44,11 @@ describe("path ignore rules", () => {
 
 describe("scan bounds", () => {
   it("leaves ignored path prefixes out of the index", async () => {
-    const { root } = await tree({ "keep/a.txt": "a", "xrom/chromium-src/base/x.cc": "x", "proj/.claude/worktrees/w1/y.ts": "y", "proj/real.ts": "r" })
-    const index = createSharedFileIndex({ roots: [root], ignoredPaths: ["workspaces/xrom/chromium-src", "**/.claude/worktrees"] })
+    const { root } = await tree({ "keep/a.txt": "a", "browser/chromium-src/base/x.cc": "x", "proj/.claude/worktrees/w1/y.ts": "y", "proj/real.ts": "r" })
+    const index = createSharedFileIndex({ roots: [root], ignoredPaths: ["workspaces/browser/chromium-src", "**/.claude/worktrees"] })
     expect(paths(await index.reconcile())).toEqual(["keep/a.txt", "proj/real.ts"])
     // a scoped refresh of an ignored path adds nothing either
-    await index.refresh([{ rootId: "workspaces", relativePath: "xrom/chromium-src/base" }])
+    await index.refresh([{ rootId: "workspaces", relativePath: "browser/chromium-src/base" }])
     expect(paths(index.snapshot())).toEqual(["keep/a.txt", "proj/real.ts"])
   })
 

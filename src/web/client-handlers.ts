@@ -2,6 +2,7 @@
  * Procedures the browser answers itself (`client` decisions of ./route-decisions.ts).
  */
 import { translate } from "../renderer/lib/i18n"
+import { exportMarkdown, importMarkdown } from "./diary-portable"
 import { webClientError } from "./errors"
 import type { DirectUploads } from "./files/direct-uploads"
 import type { WebTarget } from "./target"
@@ -91,6 +92,9 @@ export function createClientHandlers(deps: ClientHandlerDeps): Record<string, Cl
     // A dropped File is a registry path (src/web/files/registry.ts); the bytes go through the resumable upload API.
     "fileManager.upload": { type: "mutation", run: (input) => deps.uploads!().upload(input as { dir: string; localPath: string; key: string }) },
     "fileManager.uploadProgress": { type: "query", run: (input) => deps.uploads!().progress(((input as { keys?: string[] } | null)?.keys) ?? []) },
+    // Notes as Markdown: a file picker instead of the native dialog, a download instead of the save dialog.
+    "diary.markdownImport": { type: "mutation", run: (input) => importMarkdown(deps.call, input) },
+    "diary.markdownExport": { type: "mutation", run: (input) => exportMarkdown(deps.call, input) },
     "studio.uploadAudioInput": { type: "mutation", run: (input) => deps.uploads!().uploadStudioAudio(input as { localPath: string }) },
     // The dock preview of a dev server on the server: a ticket mount of Gora's own origin instead of this Mac's local proxy.
     "preview.open": {

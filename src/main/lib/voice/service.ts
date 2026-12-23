@@ -500,7 +500,7 @@ export function createVoiceService(deps: VoiceServiceDeps) {
               }
               complete = true
             } finally {
-              if (complete && cacheable && parts.length) {
+              if (complete && cacheable && parts.length && !stream.fellBack?.()) {
                 cache.set(key, { contentType: stream.contentType, sampleRate: stream.sampleRate, engine: stream.engine, voice: stream.voice, model: stream.model, audio: Buffer.concat(parts) })
               }
             }

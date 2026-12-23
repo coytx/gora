@@ -14,6 +14,8 @@
 import type { ACPProvider } from "@mcpc-tech/acp-ai-provider"
 import { mapGoraMode, sessionModeChoices, type AcpAgentSpec, type AcpModeChoice } from "../../../../shared/acp-agent-spec"
 import { readAcpCaps } from "../../acp-agents/capabilities"
+import { forgetCodexDockerMode } from "./codex-docker-mode"
+import { permissionPolicyFor, type AcpPermissionPolicy } from "./permissions"
 
 type ModeInternals = {
   connection?: {
@@ -29,12 +31,27 @@ const internals = (provider: ACPProvider): ModeInternals | null => ((provider as
 /** Per provider: the session, the mode last set on it and the one it was in before Gora first changed it. */
 const applied = new WeakMap<ACPProvider, { sessionId: string; modeId: string; initial: string | null }>()
 
-/** Engines whose own plan / approval flows Gora's mode must not touch (Codex sandbox modes, Kimi plan approval, Cursor). */
-const OWN_MODES = new Set(["codex", "kimi", "cursor"])
+/**
+ * Engines with sandbox / approval modes of their own, named exactly (codex-acp 2.2.2 `read-only`, Kimi 2.5.2 `plan`,
+ * Cursor). Gora switches them for plan mode and back, and otherwise leaves them as the agent set them.
+ * `remembered`: the agent keeps the mode with its session, so a resumed one may still be in plan mode.
+ */
+const OWN_MODES: Record<string, { plan: string; agent: string; remembered: boolean }> = {
+  codex: { plan: "read-only", agent: "agent", remembered: false },
+  kimi: { plan: "plan", agent: "default", remembered: true },
+  cursor: { plan: "plan", agent: "agent", remembered: true },
+}
 
-/** Whether Gora's plan / agent mode is mapped onto this engine's session modes and permission policy. */
-export function usesGoraModes(engine: string): boolean {
-  return !OWN_MODES.has(engine)
+export const hasOwnModes = (engine: string): boolean => Object.hasOwn(OWN_MODES, engine)
+
+// i18n-ignore: instructions for the model
+export const PLAN_MODE_PROMPT = "Gora plan mode is on for this message: investigate and answer with a plan. Do not create, edit or delete files and do not run commands that change anything, even if the message asks you to. The owner switches plan mode off when the plan is to be carried out."
+
+/** The permission policy of a turn. An agent with modes of its own gets no commands in plan mode: what it asks for there is a way out of its sandbox. */
+export function turnPolicy(engine: string, spec: AcpAgentSpec | null, mode: "plan" | "agent" | undefined, readOnly: boolean): AcpPermissionPolicy {
+  const policy = permissionPolicyFor(spec, mode, hasOwnModes(engine) ? false : readOnly)
+  // Codex asks to widen its sandbox as an `other` call.
+  return engine === "codex" && mode === "plan" ? { ...policy, denyKinds: [...(policy.denyKinds ?? []), "other"] } : policy
 }
 
 export interface AppliedMode {
@@ -69,15 +86,23 @@ export async function applyAcpMode(provider: ACPProvider, options: ApplyModeOpti
   const wanted = options.mode === "plan" ? "plan" : "agent"
   const internal = internals(provider)
   const sessionId = internal?.sessionId ?? provider.getSessionId()
-  const found = choicesFor(provider, options.engine)
+  const known = OWN_MODES[options.engine]
+  let found = choicesFor(provider, options.engine)
+  // A resumed session with nothing recorded yet: the ids are known.
+  if (known && !found.choices.length) found = { choices: [known.plan, known.agent].map((id) => ({ id, name: id, description: "" })), via: "mode", optionId: null, current: null }
   const previous = applied.get(provider)
   const own = previous?.sessionId === sessionId ? previous : null
-  let choice = mapGoraMode(wanted, found.choices, options.spec?.modes)
+  // Working on: an agent with its own modes is only touched to undo plan mode.
+  if (known && wanted === "agent" && !own && !known.remembered) return { modeId: null, readOnly: false }
+  let choice = mapGoraMode(wanted, found.choices, known ? { plan: known.plan, agent: known.agent } : options.spec?.modes)
+  // Codex goes back to the mode it was in (the Docker runtime's full access is set again by its own step).
+  if (known && !known.remembered && wanted === "agent" && own?.initial && own.initial !== known.plan) choice = found.choices.find((c) => c.id === own.initial) ?? choice
   // Back to work after a plan turn on an agent whose «works» mode is not named: the mode it was in before.
   if (!choice && wanted === "agent" && own?.initial) choice = found.choices.find((c) => c.id === own.initial) ?? null
   if (!internal || !sessionId || !choice || !found.via) return { modeId: null, readOnly: false }
   const current = own ? own.modeId : found.current
-  if (current === choice.id) return { modeId: choice.id, readOnly: wanted === "plan" }
+  // An own-mode agent can leave plan mode by itself (Kimi's plan approval): plan is sent again every turn.
+  if (current === choice.id && !(known && wanted === "plan")) return { modeId: choice.id, readOnly: wanted === "plan" }
   try {
     if (found.via === "mode") {
       const set = internal.connection?.setSessionMode
@@ -89,6 +114,7 @@ export async function applyAcpMode(provider: ACPProvider, options: ApplyModeOpti
       await set.call(internal.connection, { sessionId, configId: found.optionId ?? "mode", value: choice.id })
     }
     applied.set(provider, { sessionId, modeId: choice.id, initial: own ? own.initial : current ?? null })
+    if (options.engine === "codex") forgetCodexDockerMode(provider)
     options.log?.debug(`${options.engine} mode ${current ?? "?"} → ${choice.id} (${wanted})`)
     return { modeId: choice.id, readOnly: wanted === "plan" }
   } catch (error) {

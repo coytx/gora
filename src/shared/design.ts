@@ -434,7 +434,7 @@ export const DESIGN_CHECKS = [
   { id: "brand.tokens", stage: 1, severity: "warn", scope: "all", title: "Token declarations match their layer and the roles contrast needs exist" },
   { id: "brand.rationale", stage: 1, severity: "block", scope: "all", title: "The brand says why it follows from this product and names a detail only this project has" },
   { id: "brand.complete", stage: 1, severity: "block", scope: "all", title: "The brand has a palette, fonts and 3-5 observable rules" },
-  { id: "brand.effects", stage: 1, severity: "block", scope: "all", title: "No gradient or glow tokens" },
+  { id: "brand.effects", stage: 1, severity: "warn", scope: "all", title: "No gradient or glow tokens" },
   { id: "brand.accent-default", stage: 1, severity: "block", scope: "all", title: "The accent is not the default indigo or violet, unless the project is" },
   { id: "brand.generic", stage: 1, severity: "warn", scope: "all", title: "No default font stack or grey-plus-one-blue palette without a reason tied to the project" },
   { id: "brand.rationale-quality", stage: 1, severity: "warn", scope: "all", title: "The rationale is specific: sources named, basedOn stated, no generic phrases" },

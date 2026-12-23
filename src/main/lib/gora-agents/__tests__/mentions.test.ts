@@ -30,6 +30,19 @@ describe("parsing", () => {
   })
 })
 
+describe("selected text", () => {
+  it("is decoded into a quoted block for every engine, a bracketed path included", () => {
+    const encode = (text: string) => Buffer.from(text).toString("base64")
+    const prompt = `@[quote:привет:${encode("привет\nмир @[skill:x]")}] @[diff:app/[id]/page.tsx:3:const a:${encode("const a = 1")}] fix this`
+    for (const adapterId of ["claude", "openai-compatible"]) {
+      const text = prepareMentionedPrompt(prompt, { adapterId, chatId: "task", chatKind: "workspace" })
+      expect(text).toContain("> привет\n> мир @[skill:x]")
+      expect(text).toContain("Selected in the diff of app/[id]/page.tsx, line 3]\n> const a = 1")
+      expect(text.endsWith("fix this")).toBe(true)
+    }
+  })
+})
+
 describe("engines other than Claude no longer see raw tokens", () => {
   it("turns skill, agent, tool, file and folder tokens into text and hints", () => {
     const text = neutralizeEngineMentions("Check @[file:local:src/a.ts] and @[folder:external:/tmp/x] @[skill:unslop] @[agent:explore] @[tool:blender] go")

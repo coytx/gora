@@ -12,7 +12,7 @@ const pending = {
   toolUseId: "toolu_ask",
   questions: [
     {
-      question: "Сколько решений скачать с sudact.ru?",
+      question: "Сколько статей загрузить?",
       header: "Объём",
       multiSelect: false,
       options: [
@@ -40,7 +40,7 @@ async function render(expired?: boolean) {
 describe("AgentUserQuestion", () => {
   it("shows the question card while the agent waits", async () => {
     await render()
-    expect(document.body.textContent).toContain("Сколько решений скачать с sudact.ru?")
+    expect(document.body.textContent).toContain("Сколько статей загрузить?")
     expect(document.body.textContent).not.toContain("Время ответа истекло")
   })
 
@@ -48,7 +48,27 @@ describe("AgentUserQuestion", () => {
     await render(true)
     const notice = document.querySelector('[role="status"]')
     expect(notice?.textContent).toContain("Время ответа истекло")
-    expect(document.body.textContent).toContain("Сколько решений скачать с sudact.ru?")
+    expect(document.body.textContent).toContain("Сколько статей загрузить?")
     expect(document.body.textContent).toContain("Пилот")
+  })
+
+  it("takes the owner's own answer on every question, instead of an option on a single-select one", async () => {
+    const onAnswer = vi.fn()
+    const two = { ...pending, questions: [...pending.questions, { question: "Кто наполняет?", header: "Контент", multiSelect: false, options: [{ label: "Редакция" }] }] }
+    root = createRoot(document.body.appendChild(document.createElement("div")))
+    await act(async () => root!.render(<AgentUserQuestion pendingQuestions={two as any} onAnswer={onAnswer} onSkip={vi.fn()} />))
+    const input = () => document.querySelector("input")!
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), value)
+      input().dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    const enter = () => act(async () => { input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })) })
+    await type("Сто решений")
+    await enter()
+    expect(document.body.textContent).toContain("Кто наполняет?")
+    expect(input().value).toBe("")
+    await type("Я сам")
+    await enter()
+    expect(onAnswer).toHaveBeenCalledWith({ "Сколько статей загрузить?": "Other: Сто решений", "Кто наполняет?": "Other: Я сам" })
   })
 })

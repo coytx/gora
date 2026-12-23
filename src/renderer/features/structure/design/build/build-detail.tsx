@@ -9,7 +9,7 @@ import { cn } from "../../../../lib/utils"
 import { PIPELINE_LIMITS } from "../../../../../shared/design-pipeline"
 import { belongsTo } from "../../../../../shared/design-checks"
 import { DetailPanel, type DetailSection } from "../../canvas/detail-panel"
-import { STRUCTURE_POLL, structurePollOptions } from "../../structure-poll"
+import { useDesignSnapshot } from "../../use-design-snapshot"
 import type { DesignModeDetailProps } from "../registry"
 import { AcceptControl } from "./accept-control"
 import { TaskLink } from "./build-card"
@@ -84,7 +84,7 @@ function Notes({ projectId, screen }: { projectId: string; screen: string }) {
 export function BuildDetail({ projectId, selectedKey, onClose, onSelectKey }: DesignModeDetailProps) {
   const t = useT()
   const owner = useIsOwner()
-  const design = trpc.design.get.useQuery({ projectId }, structurePollOptions(STRUCTURE_POLL.get))
+  const design = useDesignSnapshot(projectId)
   const row = useMemo(() => (design.data ? buildRows(design.data.overview.screens, design.data.pipeline).find((r) => r.key === selectedKey) : undefined), [design.data, selectedKey])
   const { shots, loading, error, loaded } = useScreenShots(projectId, selectedKey, { count: row?.shots ?? 0, version: row?.thumbnail })
   const [viewing, setViewing] = useState<string | null>(null)

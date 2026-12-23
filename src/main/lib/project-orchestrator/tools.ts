@@ -91,6 +91,8 @@ import { readTaskTail, runAnswerAction, runAskOwnerAction, runMonitorAction, run
 import { questionBroker } from "./question-broker"
 import { GOAL_BOARD_TOOL_DESCRIPTION, goalBoardToolShape, runGoalBoardTool } from "../goal-board/store"
 import * as structureTool from "../structure/tool-registration"
+import { designRoleFor } from "../structure/guide"
+import { resolveChatInfo } from "../structure/tool-run"
 import * as designTool from "../design/tool-registration"
 import * as canvasTool from "../design/canvas-tool-registration"
 import { designClosingBlock } from "../design/closing"
@@ -98,6 +100,7 @@ import { ownDefectNudge } from "./report-nudge"
 import { GOAL_BOARD_TOOL_NAME } from "../../../shared/goal-board"
 
 import { PROJECT_WORKSPACE_TOOL_DESCRIPTION, PROJECT_WORKSPACE_TOOL_NAME, projectWorkspaceToolShape, runProjectWorkspaceTool } from "./workspace-tool"
+import { CODE_TOOL_NAME, codeInputShape, codeToolDescription, formatCodeResult, runCode } from "../code-mode"
 
 export const PROJECT_TASKS_TOOL_NAME = "project_tasks"
 export const TASK_REPORT_TOOL_NAME = "task_report"
@@ -1348,6 +1351,17 @@ export function getProjectToolRole(chatId: string): "orchestrator" | "task" | nu
   }
 }
 
+/**
+ * The role for the «Схема» tools (structure, design, canvas). An ordinary project chat has no orchestrator role, but its
+ * prompt carries the same guide, so it gets the tools too: as the orchestrator in the project's own folder, as a task in a
+ * working copy of its own (the rule the guide uses, `designRoleFor`). The project's toggle still decides whether there are any.
+ */
+export function schemaToolRole(chatId: string, role: "orchestrator" | "task" | null): "orchestrator" | "task" | null {
+  if (role) return role
+  const info = resolveChatInfo(chatId)
+  return info ? (designRoleFor(info.root, info.projectPath) === "orchestrator" ? "orchestrator" : "task") : null
+}
+
 export const PROJECT_TASKS_DESCRIPTION =
   "Project orchestrator tool: list the engines a task can run on (providers, models, efforts, local models, usage limits), create task chats (one, or a whole plan with tasks[] and dependsOn; each runs its own agent on the provider/model you choose, in its own worktree; independent tasks run in parallel, up to the free slots listed under providers), list/get task status and reports, send follow-ups, cancel tasks, retry a failed or cancelled task (optionally on another engine), and integrate finished task branches. Long work is started only with action=create: say it started only after the result shows ok and the task id and status (running or queued) - never before the call returns; if the result is an error, nothing started and you must say so. A queued task is listed with its state too. Do not use the Workflow tool for long work: it is not a project task, is not in the task list and is stopped by the next message. Background Bash jobs are shown only as uncertain rows and stop at the next turn."
 const TASK_REPORT_DESCRIPTION =
@@ -1484,10 +1498,18 @@ export async function createProjectMcpServer(context: ProjectToolContext) {
             toMcpContent(await safely(async () => runReleaseLockTool(args, toolContext))),
           ),
         ]
+  const schemaRole = schemaToolRole(context.chatId, role)
   const memory = MEMORY_TOOLS.map((definition) =>
     tool(definition.name, definition.description, definition.shape, async (args) => definition.handler(args)),
   )
-  const tools = [...roleTools, ...fileTools, ...createServerMcpTools(tool, context), ...createSecretsMcpTools(tool, context), ...createTelegramMcpTools(tool, context), ...structureTool.structureMcpTools(tool, context, role), ...designTool.designMcpTools(tool, context, role), ...canvasTool.canvasMcpTools(tool, context, role), ...memory]
+  // Code Mode: a snippet calls the same Gora tools (their AI SDK twins, same handlers and scope).
+  let codeRecord: Record<string, any> | null = null
+  const codeTools = () => (codeRecord ??= createProjectAcpTools(toolContext))
+  const code = tool(CODE_TOOL_NAME, codeToolDescription(codeTools()), codeInputShape, async (args, extra) => {
+    const result = await runCode({ code: args.code, tools: codeTools, timeoutMs: args.timeoutSeconds ? args.timeoutSeconds * 1000 : undefined, signal: (extra as { signal?: AbortSignal } | undefined)?.signal })
+    return { content: [{ type: "text" as const, text: formatCodeResult(result) }], ...(result.ok ? {} : { isError: true as const }) }
+  })
+  const tools = [...roleTools, ...fileTools, ...createServerMcpTools(tool, context), ...createSecretsMcpTools(tool, context), ...createTelegramMcpTools(tool, context), ...structureTool.structureMcpTools(tool, context, schemaRole), ...designTool.designMcpTools(tool, context, schemaRole), ...canvasTool.canvasMcpTools(tool, context, schemaRole), ...memory, code]
   return createSdkMcpServer({ name: PROJECT_MCP_SERVER_NAME, version: "1.0.0", tools })
 }
 
@@ -1514,7 +1536,8 @@ export function createProjectAcpTools(context: ProjectToolContext): Record<strin
   const serverTools = { ...createServerAcpTools(context), ...createSecretsAcpTools(context), ...createTelegramAcpTools(context) }
   const memoryTools = createMemoryAcpTools()
   // Weak API agents get the short design action set
-  const structureTools = { ...structureTool.structureAcpTools(context, role), ...designTool.designAcpTools(context, role, { short: context.compactTools === true }), ...canvasTool.canvasAcpTools(context, role, { short: context.compactTools === true }) }
+  const schemaRole = schemaToolRole(context.chatId, role)
+  const structureTools = { ...structureTool.structureAcpTools(context, schemaRole), ...designTool.designAcpTools(context, schemaRole, { short: context.compactTools === true }), ...canvasTool.canvasAcpTools(context, schemaRole, { short: context.compactTools === true }) }
   if (role === "orchestrator") {
     return {
       ...showImage,
@@ -1561,7 +1584,7 @@ export function createProjectAcpTools(context: ProjectToolContext): Record<strin
       }),
     }
   }
-  return { ...showImage, ...serverTools, ...memoryTools }
+  return { ...showImage, ...serverTools, ...memoryTools, ...structureTools }
 }
 
 /**

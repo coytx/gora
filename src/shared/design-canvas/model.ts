@@ -63,7 +63,7 @@ export const PaintSchema = z.object({
   gradientHandlePositions: z.array(Vec).optional(),
   scaleMode: z.enum(["FILL", "FIT", "TILE", "STRETCH"]).optional(),
   /** `media/<hash>.<ext>` (a file of the canvas) or a placeholder `fig:<hash>` until the image is downloaded. */
-  imageRef: z.string().max(200).optional(),
+  imageRef: z.string().max(1000).optional(),
   imageTransform: Matrix.optional(),
   scalingFactor: Num.optional(),
   rotation: Num.optional(),
@@ -271,7 +271,9 @@ export interface BoardHeader {
 export interface BoardQa {
   check?: { rev: string; errors: number; warns: number; measured: boolean; at: number }
   shots?: Partial<Record<"light" | "dark", { rev: string; scale: number; at: number }>>
-  critic?: { rev: string; blockers: number; majors: number; at: number; summary: string }
+  critic?: { rev: string; blockers: number; majors: number; at: number; summary: string; rounds?: number }
+  /** On a board of the UI kit: what each component looked like when it was last seen in a picture and by the critic. */
+  comps?: Partial<Record<"light" | "dark" | "critic", Record<string, string>>>
 }
 export interface Board { header: BoardHeader; nodes: CanvasNode[] }
 

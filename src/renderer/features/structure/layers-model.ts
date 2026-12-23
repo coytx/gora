@@ -2,7 +2,7 @@
 export const STRUCTURE_LAYERS = ["server", "interface", "links"] as const
 export type StructureLayer = (typeof STRUCTURE_LAYERS)[number]
 
-export const INTERFACE_MODES = ["brand", "screens", "layout", "list"] as const
+export const INTERFACE_MODES = ["screens", "layout"] as const
 export type InterfaceMode = (typeof INTERFACE_MODES)[number]
 
 export const LINKS_MODE = "links"
@@ -43,8 +43,7 @@ export function layerHasContent({ layer, hasClientApp, hasDesignFiles }: { layer
   return layer === "server" ? true : hasClientApp || hasDesignFiles
 }
 
-/** The interface mode to open when none is remembered: the brand until it is approved, then the screens until the UX stage is approved (or while there are screens), then the layout. */
-export function homeInterfaceMode({ brandApproved, uxApproved, screens }: { brandApproved: boolean; uxApproved: boolean; screens: number }): InterfaceMode {
-  if (!brandApproved) return "brand"
-  return !uxApproved || screens > 0 ? "screens" : "layout"
+/** The interface mode to open when none is remembered: the mockups (the brand and the UI kit stand there too); the layout once the UX stage is approved and there is nothing on the canvas. */
+export function homeInterfaceMode({ uxApproved, screens }: { uxApproved: boolean; screens: number }): InterfaceMode {
+  return uxApproved && screens === 0 ? "layout" : "screens"
 }

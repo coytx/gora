@@ -32,7 +32,9 @@ export function LinkSaid({ text, className }: { text: string; className?: string
 }
 
 /** A card at the other end of a drawn link stands out by its outline. */
-export const LINKED = "ring-1 ring-foreground/60"
+export const LINKED = "ring-1 ring-foreground/25"
+/** The picked card: the same outline, brighter. */
+export const SELECTED = "border-foreground/60 ring-1 ring-foreground/60"
 export const CARD = "relative flex h-full w-full min-w-0 items-center justify-center px-3 text-center transition-opacity"
 
 /** Only a deviation is marked with a 6 px dot in the card corner (amber: differs from the plan, muted: not in code yet); a working node shows none. */
@@ -45,7 +47,6 @@ export function StatusDot({ status }: { status: CanvasStatus | undefined }) {
 export function PlainNodeCard({ node, w, h, selected, dim, link, onClick, onHover }: NodeCardProps) {
   const shape: LookShape = getCanvasKind(node.kind).shape ?? "box"
   const planned = node.status === "planned"
-  const attention = node.status === "attention"
   return (
     <button
       type="button"
@@ -58,9 +59,9 @@ export function PlainNodeCard({ node, w, h, selected, dim, link, onClick, onHove
       data-status={node.status}
       aria-pressed={selected}
       title={node.tooltip}
-      className={cn(CARD, lookCardClass({ shape, planned, attention }), shape === "box" && "hover:bg-foreground/[0.04]", selected ? "ring-1 ring-primary" : link && LINKED, dim && "gora-dim opacity-[0.55]")}
+      className={cn(CARD, lookCardClass({ shape, planned }), shape === "box" && "hover:bg-foreground/[0.04]", selected ? SELECTED : link && LINKED, dim && "gora-dim opacity-[0.55]")}
     >
-      {shape === "cylinder" ? <Cylinder w={w} h={h} dashed={planned} attention={attention} /> : null}
+      {shape === "cylinder" ? <Cylinder w={w} h={h} dashed={planned} /> : null}
       <StatusDot status={node.status} />
       {node.thumbnail ? <img src={node.thumbnail} alt="" className="gora-lod-aux mr-2 h-8 w-8 flex-shrink-0 rounded-sm border border-foreground/15 object-cover" draggable={false} /> : null}
       <LookText
@@ -96,7 +97,6 @@ export function PlainGroupCard({ group, w, h, open, dim, link, onClick, onHover 
   }
   const shape: LookShape = getCanvasKind(group.kind).shape ?? "box"
   const planned = group.status === "planned"
-  const attention = group.status === "attention"
   const boxed = shape === "box"
   return (
     <button
@@ -107,9 +107,9 @@ export function PlainGroupCard({ group, w, h, open, dim, link, onClick, onHover 
       title={t("structure.group.expand")}
       data-testid="structure-map-group"
       data-status={group.status}
-      className={cn(CARD, boxed ? cn("rounded-2xl border hover:bg-foreground/[0.04]", attention ? "border-amber-500/60 bg-foreground/[0.018]" : planned ? "border-dashed border-foreground/30 bg-foreground/[0.018]" : LOOK_FRAME_CLASS) : lookCardClass({ shape, planned, attention }), link && LINKED, dim && "gora-dim opacity-[0.55]")}
+      className={cn(CARD, boxed ? cn("rounded-2xl border hover:bg-foreground/[0.04]", LOOK_FRAME_CLASS, planned && "border-dashed") : lookCardClass({ shape, planned }), link && LINKED, dim && "gora-dim opacity-[0.55]")}
     >
-      {shape === "cylinder" ? <Cylinder w={w} h={h} dashed={planned} attention={attention} /> : null}
+      {shape === "cylinder" ? <Cylinder w={w} h={h} dashed={planned} /> : null}
       <StatusDot status={group.status ?? "ok"} />
       {boxed ? <ChevronRight className="gora-lod-aux absolute left-2.5 h-3.5 w-3.5 flex-shrink-0 text-foreground/60" /> : null}
       <LookText

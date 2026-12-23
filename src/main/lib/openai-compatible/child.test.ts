@@ -59,7 +59,7 @@ describe("openai:<id> as a Task child", () => {
     expect(readFileSync(join(cwd, "hello.txt"), "utf8")).toBe("hi")
     expect(fakes.requests).toHaveLength(2)
     // The model was offered the workspace tools, and the system prompt names the folder.
-    expect(fakes.requests[0].tools.map((tool: any) => tool.function.name).sort()).toEqual(["Bash", "Edit", "Glob", "Read", "Write", "ask_main"])
+    expect(fakes.requests[0].tools.map((tool: any) => tool.function.name).sort()).toEqual(["Bash", "Edit", "Glob", "Read", "Write", "ask_main", "code"])
     expect(fakes.requests[0].messages[0].content).toContain(cwd)
     const types = chunks.map(chunk => chunk.type)
     expect(types).toContain("tool-input-available")

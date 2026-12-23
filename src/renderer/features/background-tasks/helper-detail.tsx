@@ -35,7 +35,7 @@ function useHelperTimeline(item: BackgroundItem, running: boolean, now: number):
   const subChatId = (meta.data?.subChats as Array<{ id: string }> | undefined)?.[0]?.id ?? null
   const page = trpc.chats.getSubChatMessagesPage.useQuery(
     { id: subChatId ?? "", limit: 80, compact: true },
-    { enabled: !!subChatId, refetchInterval: running ? 2_000 : false, placeholderData: (previous) => previous },
+    { enabled: !!subChatId, refetchInterval: running ? 5_000 : false, placeholderData: (previous) => previous },
   )
   // A running task's saved messages hold only its finished turns: the current run's steps come from its events.
   const liveSteps = trpc.projectOrchestrator.taskLiveSteps.useQuery(

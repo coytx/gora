@@ -8,12 +8,12 @@ import { useLocale, useT } from "../../lib/i18n"
 import { trpc } from "../../lib/trpc"
 import { cn } from "../../lib/utils"
 import { Tip } from "./structure-tip"
-import { STRUCTURE_POLL, structurePollOptions } from "./structure-poll"
+import { STRUCTURE_POLL, useStructurePollOptions } from "./structure-poll"
 import { actionErrorKey, branchFacts, branchTitle, mergeBlock, ownerLine } from "./structure-branches-model"
 
 /** The project's branches, polled while the tab is open. `enabled` is false until the project is known. */
 export function useProjectBranches(projectId: string | null) {
-  const query = trpc.projectBranches.list.useQuery({ projectId: projectId ?? "" }, { enabled: projectId !== null, ...structurePollOptions(STRUCTURE_POLL.branches) })
+  const query = trpc.projectBranches.list.useQuery({ projectId: projectId ?? "" }, { enabled: projectId !== null, ...useStructurePollOptions(STRUCTURE_POLL.branches) })
   return query.data ?? null
 }
 
@@ -60,7 +60,7 @@ export function BranchSwitch({ branches, selectedId, onSelect, onManage, compact
     <Popover open={open} onOpenChange={setOpen}>
       <Tip label={`${t("structure.branches.pickerTitle")}: ${branchTitle(current, t)}`}>
       <PopoverTrigger asChild>
-        <button type="button" className={cn("flex h-7 min-w-0 flex-shrink-0 items-center gap-1.5 rounded-md px-2 text-meta text-foreground hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]", compact ? "max-w-[112px]" : "max-w-[200px]", active && "bg-foreground/[0.08]")} aria-label={`${t("structure.branches.pickerTitle")}: ${branchTitle(current, t)}`} data-testid="structure-branch-switch" data-picked={current.id} data-active={active ? "true" : undefined}>
+        <button type="button" className={cn("flex h-7 min-w-0 flex-shrink items-center gap-1.5 rounded-md px-2 text-meta text-foreground hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]", compact ? "max-w-[112px]" : "max-w-[200px]", active && "bg-foreground/[0.08]")} aria-label={`${t("structure.branches.pickerTitle")}: ${branchTitle(current, t)}`} data-testid="structure-branch-switch" data-picked={current.id} data-active={active ? "true" : undefined}>
           <GitBranch className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
           {iconOnly ? null : <span className="min-w-0 truncate">{branchTitle(current, t)}</span>}
           <ChevronDown className="h-3 w-3 flex-shrink-0 text-muted-foreground" />

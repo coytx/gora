@@ -102,7 +102,10 @@ export function omnivoiceDesign(voice: string | null | undefined): string | null
 
 /** A built-in voice id that «Живой голос» (OmniVoice) should voice directly (not Piper). */
 export function voiceUsesOmnivoice(voice: string | null | undefined): boolean {
-  return Boolean(voice && (voice.startsWith("emotive-") || voice.startsWith("clone-") || voice in OMNIVOICE_DESIGNS))
+  // Only the voices chosen as expressive: on a CPU OmniVoice speaks about twice slower than real time (4 s to the first sound),
+  // the fast engine answers in 0.1-0.3 s. The named Russian voices and the default are the fast ones, as in a live talk
+  // (a spoken reply must start at once). Their designs above stay for whoever picks «Живой голос».
+  return Boolean(voice && (voice.startsWith("emotive-") || voice.startsWith("clone-")))
 }
 
 /** Stable per-voice RNG seed (hash of the id) so a seeded voice-design is reproducible. */

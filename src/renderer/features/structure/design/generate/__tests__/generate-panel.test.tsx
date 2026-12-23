@@ -133,17 +133,17 @@ describe("DesignGenerate", () => {
   it("shows nothing to a member, or when no design plugin is installed", async () => {
     h.state.data["design.providerList"] = [{ pluginId: "juice", name: "Juice", iconDataUrl: null, connected: true, attached: true }]
     await mount(<DesignGenerate projectId="p1" owner={false} />)
-    expect(host.querySelector("[data-gen-entry]")).toBeNull()
+    expect(host.querySelector("[data-gen-open], [data-gen-attach]")).toBeNull()
     h.state.data["design.providerList"] = []
     await mount(<DesignGenerate projectId="p1" owner />)
-    expect(host.querySelector("[data-gen-entry]")).toBeNull()
+    expect(host.querySelector("[data-gen-open], [data-gen-attach]")).toBeNull()
   })
 
   it("offers «Подключить Juice» before the plugin is attached, and attaches it", async () => {
     h.state.data["design.providerList"] = [{ pluginId: "juice", name: "Juice", iconDataUrl: null, connected: true, attached: false }]
     await mount(<DesignGenerate projectId="p1" owner />)
     const button = host.querySelector("[data-gen-attach]")!
-    expect(button.textContent).toContain("Подключить Juice")
+    expect(button.getAttribute("aria-label")).toContain("Подключить Juice")
     await click(button)
     expect(h.state.calls).toEqual([["design.providerAttach", { projectId: "p1", pluginId: "juice" }]])
   })

@@ -30,12 +30,12 @@ describe("layers model", () => {
     expect(loadLayer("a")).toBeNull()
     expect(loadInterfaceMode("a")).toBeNull()
     expect(() => saveLayer("a", "server")).not.toThrow()
-    expect(() => saveInterfaceMode("a", "brand")).not.toThrow()
+    expect(() => saveInterfaceMode("a", "screens")).not.toThrow()
   })
 
   it("lists the modes of each layer", () => {
     expect(LAYER_MODES.server).toEqual(["map", "data", "processes", "list", "branches"])
-    expect(LAYER_MODES.interface).toEqual(["brand", "screens", "layout", "list"])
+    expect(LAYER_MODES.interface).toEqual(["screens", "layout"])
     expect(LAYER_MODES.links).toEqual(["links"])
   })
 
@@ -49,9 +49,8 @@ describe("layers model", () => {
   })
 
   it("picks the home interface mode", () => {
-    expect(homeInterfaceMode({ brandApproved: false, uxApproved: true, screens: 5 })).toBe("brand")
-    expect(homeInterfaceMode({ brandApproved: true, uxApproved: false, screens: 0 })).toBe("screens")
-    expect(homeInterfaceMode({ brandApproved: true, uxApproved: true, screens: 3 })).toBe("screens")
-    expect(homeInterfaceMode({ brandApproved: true, uxApproved: true, screens: 0 })).toBe("layout")
+    expect(homeInterfaceMode({ uxApproved: false, screens: 0 })).toBe("screens")
+    expect(homeInterfaceMode({ uxApproved: true, screens: 3 })).toBe("screens")
+    expect(homeInterfaceMode({ uxApproved: true, screens: 0 })).toBe("layout")
   })
 })

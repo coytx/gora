@@ -56,6 +56,12 @@ export interface SidebarModelInput {
   lockedPinned?: readonly { id: string; name: string }[]
 }
 
+/** The chats of a project without its main one: waiting ones first, the rest keep their order (newest first). */
+export function sidebarChatItems(wp: Pick<WpProject, "chats">): SidebarChatItem[] {
+  const all = listedChats(wp.chats).map((chat) => ({ id: chat.id, name: chat.name, waiting: chat.state === "wait" }))
+  return [...all.filter((item) => item.waiting), ...all.filter((item) => !item.waiting)]
+}
+
 const time = (date: Date | null | undefined) => date?.getTime() ?? 0
 
 /** The list in the order the owner chose: «activity» (waiting, working, then the latest activity), «recent» (the latest message only) or the dragged order. */
@@ -120,9 +126,7 @@ export function buildSidebarModel(input: SidebarModelInput): SidebarModel {
 
   const open = usable.find((wp) => wp.project.id === openProjectId)
   // The main chat has no row of its own: its waiting state still marks the project row (SidebarProjectRow.waiting)
-  const all: SidebarChatItem[] = listedChats(open?.chats ?? []).map((chat) => ({ id: chat.id, name: chat.name, waiting: chat.state === "wait" }))
-  // Waiting ones first, the rest keep their order (newest first)
-  const items = [...all.filter((item) => item.waiting), ...all.filter((item) => !item.waiting)]
+  const items = open ? sidebarChatItems(open) : []
   let shown = items.slice(0, SIDEBAR_CHAT_LIMIT)
   const active = items.find((item) => item.id === selectedChatId)
   // The chat that is open always has its row

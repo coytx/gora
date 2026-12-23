@@ -96,13 +96,13 @@ describe("server tool scope and refusals", () => {
     expect(text).not.toContain(SECRET)
     expect(text).not.toContain("ssh-ed25519")
   })
-  it("unknown vs not attached (verbatim)", async () => {
+  it("a server of another project answers exactly like an unknown one", async () => {
     const a = mk("alpha"); mk("beta")
     attach("p1", a.id)
     expect(await runServerTool({ action: "exec", server: "nope", command: "ls" }, { chatId: "c1" }))
       .toEqual({ ok: false, error: SERVER_REFUSALS.unknown("nope") })
     expect(await runServerTool({ action: "exec", server: "beta", command: "ls" }, { chatId: "c1" }))
-      .toEqual({ ok: false, error: `Server "beta" is not attached to this project. Ask the owner to attach it in Settings → Серверы → Серверы проекта.` })
+      .toEqual({ ok: false, error: SERVER_REFUSALS.unknown("beta") })
     expect(exec).not.toHaveBeenCalled()
   })
   it("not reachable (verbatim)", async () => {

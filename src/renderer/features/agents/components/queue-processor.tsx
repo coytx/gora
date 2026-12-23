@@ -113,8 +113,9 @@ export function QueueProcessor() {
         }
 
         if (item.message || mentionPrefix) {
-          parts.push({ type: "text", text: mentionPrefix + (item.message || "") })
+          parts.push({ type: "text", text: mentionPrefix + (item.expandedText ?? item.message ?? "") })
         }
+        parts.push(...(item.fileContents ?? []))
 
         // Update timestamps (moves the sub-chat to the top of recency-sorted lists)
         const parentChatId = agentChatStore.getParentChatId(subChatId)

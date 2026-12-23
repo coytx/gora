@@ -9,7 +9,9 @@ import { useConfirm } from "../../components/ui/confirm-dialog"
 import { appStore } from "../../lib/jotai-store"
 import { useT } from "../../lib/i18n"
 import { trpc } from "../../lib/trpc"
-import { mainSiteChangedAtom, pendingConflictResolutionMessageAtom, selectedAgentChatIdAtom } from "../agents/atoms"
+import { mainSiteChangedAtom, selectedAgentChatIdAtom } from "../agents/atoms"
+import { createQueueItem, generateQueueId } from "../agents/lib/queue-utils"
+import { useMessageQueueStore } from "../agents/stores/message-queue-store"
 import { useAgentSubChatStore } from "../agents/stores/sub-chat-store"
 import { dockDispatchAtom } from "../dock/dock-atoms"
 import { passportDialogProjectIdAtom } from "./passport-atoms"
@@ -22,14 +24,17 @@ export function openChatOf(chatId: string): void {
   appStore.set(selectedAgentChatIdAtom, chatId)
 }
 
-/** Open the chat and put a message into its input as sent by the owner; false when the chat did not load in time. */
+/**
+ * Open the chat and give it a message from the owner; false when the chat did not load in time. It goes through the chat's own queue: sent at
+ * once when the agent is free, and while it works the message waits in sight above the input, each one, instead of nowhere.
+ */
 export async function sendMessageToChat(chatId: string, message: string): Promise<boolean> {
   if (useAgentSubChatStore.getState().chatId !== chatId) openChatOf(chatId)
   // The chat's sub-chats load a moment after it is opened
   for (let tries = 0; tries < 60; tries++) {
     const { chatId: openId, activeSubChatId } = useAgentSubChatStore.getState()
     if (openId === chatId && activeSubChatId) {
-      appStore.set(pendingConflictResolutionMessageAtom, { message, subChatId: activeSubChatId })
+      useMessageQueueStore.getState().addToQueue(activeSubChatId, createQueueItem(generateQueueId(), message))
       return true
     }
     await sleep(100)

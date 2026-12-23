@@ -117,12 +117,42 @@ function configured(provider: OpenAiCompatibleProvider, keys: VoiceKeys, setting
   return spec.key ? Boolean(keys[spec.key]) : Boolean(spec.baseUrl(settings))
 }
 
+/** The deployment's Russian recogniser (deploy/gigaam); null = not deployed. */
+const russianAsrUrl = (env: NodeJS.ProcessEnv = process.env) => (env.GORA_VOICE_RU_ASR_URL?.match(/^https?:\/\//) ? trimmed(env.GORA_VOICE_RU_ASR_URL) : null)
+const RUSSIAN_ASR_TIMEOUT_MS = 20_000
+
+/**
+ * Russian speech on GigaAM: ~0.3 s a phrase where whisper-large takes ~6 s on the same CPU. Null when it is not deployed,
+ * is down or heard nothing: whisper then takes the recording, so a sidecar can never lose an utterance.
+ */
+async function transcribeRussian(blob: Blob, name: string, fetchImpl: FetchLike, signal?: AbortSignal): Promise<TranscribeResult | null> {
+  const base = russianAsrUrl()
+  if (!base) return null
+  try {
+    const form = new FormData()
+    form.append("file", blob, name)
+    const limit = AbortSignal.timeout(RUSSIAN_ASR_TIMEOUT_MS)
+    const response = await fetchImpl(`${base}/v1/audio/transcriptions`, { method: "POST", body: form, signal: signal ? AbortSignal.any([signal, limit]) : limit })
+    if (!response.ok) throw new Error(String(response.status))
+    const text = cleanText(((await response.json()) as { text?: string }).text ?? "")
+    return text ? { text, language: "ru", engine: "local", model: "gigaam-v3" } : null
+  } catch (error) {
+    if (signal?.aborted) throw error
+    console.log(`[voice] Russian ASR unavailable, using whisper: ${error instanceof Error ? error.message : String(error)}`)
+    return null
+  }
+}
+
 async function transcribe(provider: OpenAiCompatibleProvider, keys: VoiceKeys, settings: VoiceSettings, request: TranscribeRequest, fetchImpl: FetchLike, signal?: AbortSignal): Promise<TranscribeResult> {
   const spec = PROVIDERS[provider]
   const base = endpointOf(provider, settings)
   const model = spec.asr.model(settings)
   const { blob, name } = audioBlob(request)
   const mode = languageMode(request.language)
+  if (provider === "local" && mode.kind === "fixed" && mode.code === "ru") {
+    const fast = await transcribeRussian(blob, name, fetchImpl, signal)
+    if (fast) return fast
+  }
   const post = async (promptText: string): Promise<{ text?: string; language?: string }> => {
     const form = new FormData()
     form.append("file", blob, name)

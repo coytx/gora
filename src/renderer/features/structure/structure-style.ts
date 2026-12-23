@@ -81,16 +81,16 @@ export const OWNER_STATUS_LABEL_KEY: Record<OwnerStatus, string> = {
 export interface OwnerStatusStyle {
   /** 6 px dot. */
   dot: string
-  /** Card surface: planned is dashed and muted, attention gets an amber outline. */
+  /** Card surface: planned is dashed and muted; the outline is the app's border, the dot says what needs attention. */
   card: string
   /** Stroke colours of a map node / diagram element (inline SVG / style use). */
   stroke: string
   dashed: boolean
 }
 export const OWNER_STATUS_STYLE: Record<OwnerStatus, OwnerStatusStyle> = {
-  ok: { dot: LOOK_STATUS_DOT.ok, card: "border-solid border-hairline bg-background", stroke: "hsl(var(--foreground) / 0.18)", dashed: false },
-  planned: { dot: LOOK_STATUS_DOT.planned, card: "border-dashed border-hairline-strong bg-muted/30", stroke: "hsl(var(--foreground) / 0.28)", dashed: true },
-  attention: { dot: LOOK_STATUS_DOT.attention, card: "border-solid border-amber-500/50 bg-background", stroke: "rgb(245 158 11 / 0.6)", dashed: false },
+  ok: { dot: LOOK_STATUS_DOT.ok, card: "border-solid border-border bg-background", stroke: "hsl(var(--border))", dashed: false },
+  planned: { dot: LOOK_STATUS_DOT.planned, card: "border-dashed border-border bg-muted/30", stroke: "hsl(var(--border))", dashed: true },
+  attention: { dot: LOOK_STATUS_DOT.attention, card: "border-solid border-border bg-background", stroke: "hsl(var(--border))", dashed: false },
 }
 
 type IconType = ComponentType<{ className?: string }>

@@ -146,6 +146,8 @@ export const subChats = sqliteTable("sub_chats", {
   ),
 }, (table) => [
   index("sub_chats_chat_id_created_idx").on(table.chatId, table.createdAt),
+  // the last activity of a chat without reading its messages
+  index("sub_chats_chat_id_updated_idx").on(table.chatId, table.updatedAt),
 ])
 
 export const subChatsRelations = relations(subChats, ({ one }) => ({
@@ -2125,6 +2127,7 @@ export const runs = sqliteTable("runs", {
   uniqueIndex("runs_sub_chat_client_msg_uq").on(table.subChatId, table.clientMessageId),
   index("runs_sub_chat_created_idx").on(table.subChatId, table.createdAt),
   index("runs_status_idx").on(table.status),
+  index("runs_chat_id_updated_idx").on(table.chatId, table.updatedAt),
   index("runs_parent_run_idx").on(table.parentRunId),
 ])
 

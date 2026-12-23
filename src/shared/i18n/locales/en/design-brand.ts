@@ -3,8 +3,11 @@ import type { structureDesignBrand as source } from "../ru/design-brand"
 
 export const structureDesignBrand: Messages<typeof source> = {
   designBrand: {
+    close: "Close the brand",
+    more: "Why it is so, findings and earlier brands",
     failed: "The action failed",
     theme: { label: "Sample theme", light: "Light", dark: "Dark", lightPalette: "Light theme", darkPalette: "Dark theme" },
+    colors: { title: "Colours", add: "Add a colour", name: "Name, for example cover", save: "Save", cancel: "Cancel", remove: "Remove the colour", inUse: "The colour is still used on the canvas" },
     swatch: { bg: "Background", surface: "Panel", fg: "Text", muted: "Muted", border: "Lines", accent: "Accent" },
     fonts: { display: "headings", body: "text", mono: "code" },
     mock: {

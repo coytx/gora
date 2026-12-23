@@ -54,7 +54,7 @@ export function ServiceSwitch({
     <Popover open={open} onOpenChange={setOpen}>
       <Tip label={`${t("structure.services.label")}: ${label}`}>
       <PopoverTrigger asChild>
-        <button type="button" className="flex h-7 min-w-0 max-w-[220px] flex-shrink-0 items-center gap-1.5 rounded-md px-2 text-meta text-foreground hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]" aria-label={`${t("structure.services.label")}: ${label}`} data-testid="structure-services-switch" data-picked={picked.map((u) => u.key).join(",")}>
+        <button type="button" className="flex h-7 min-w-0 max-w-[220px] flex-shrink items-center gap-1.5 rounded-md px-2 text-meta text-foreground hover:bg-foreground/[0.06] data-[state=open]:bg-foreground/[0.06]" aria-label={`${t("structure.services.label")}: ${label}`} data-testid="structure-services-switch" data-picked={picked.map((u) => u.key).join(",")}>
           <Server className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
           <span className="min-w-0 truncate">{compact ? (picked.length === 0 ? units.length : picked.length) : label}</span>
           <ChevronDown className="h-3 w-3 flex-shrink-0 text-muted-foreground" />

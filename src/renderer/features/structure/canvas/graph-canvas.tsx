@@ -1,6 +1,7 @@
 import "@xyflow/react/dist/style.css"
 import "./depth.css"
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from "react"
+import { useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from "react"
+import { CanvasLeftContext } from "../structure-chrome"
 import { Background, Handle, Position, ReactFlow, ReactFlowProvider, ViewportPortal, useReactFlow, useStore, useStoreApi, type Node, type NodeProps } from "@xyflow/react"
 import { Maximize2, Minus, Plus } from "../../../icons/gora"
 import { useT } from "../../../lib/i18n"
@@ -48,6 +49,9 @@ export interface PlacedEdge {
 type EdgeApplier = (unit: Pt) => void
 
 const noop = () => undefined
+// (one object for all renders: the library compares its props by identity)
+const NO_EDGES: never[] = []
+const PRO_OPTIONS = { hideAttribution: true }
 const hiddenHandle = "!h-1 !w-1 !border-0 !bg-transparent !opacity-0"
 
 /** Wraps a node renderer with the invisible handles the canvas needs and the exact size the layout computed. */
@@ -180,6 +184,10 @@ export const CONTROLS_STRIP = 40
 /** Titles are kept at about this share of their size on screen while the map is zoomed out. */
 const READABLE = 0.92
 const MAX_DETAIL = READABLE / MIN_FIT_ZOOM
+/** Titles grow in steps of this: a new size for every frame of a zoom would lay out every card again and again. */
+const DETAIL_STEP = 0.12
+/** From this many cards on only those in view are in the page. */
+const CULL_FROM = 150
 /** Below this scale the small print (second lines, counts, line labels) could not be read: it is not drawn. */
 export const FAR_ZOOM = 0.6
 
@@ -201,13 +209,14 @@ function drawnBounds(nodes: readonly PlacedNode[], edges: readonly PlacedEdge[])
  * drawing that would need less than `minZoom` starts at that scale from its top left corner (where the reading
  * starts) and is panned, instead of being shrunk until nothing reads.
  */
-export function fitViewport(bounds: Rect, width: number, height: number, minZoom = MIN_FIT_ZOOM, top = 0): { x: number; y: number; zoom: number } {
-  // `top`: a strip of controls the drawing is kept clear of
+export function fitViewport(bounds: Rect, width: number, height: number, minZoom = MIN_FIT_ZOOM, top = 0, left = 0): { x: number; y: number; zoom: number } {
+  // `top`: a strip of controls the drawing is kept clear of; `left`: what floats over its left edge
   const room = Math.max(height - top, 1)
-  const natural = Math.min((width - FIT_PAD * 2) / Math.max(bounds.w, 1), (room - FIT_PAD * 2) / Math.max(bounds.h, 1))
+  const across = Math.max(width - left, 1)
+  const natural = Math.min((across - FIT_PAD * 2) / Math.max(bounds.w, 1), (room - FIT_PAD * 2) / Math.max(bounds.h, 1))
   const zoom = Math.min(1, Math.max(minZoom, natural))
   const place = (size: number, content: number, origin: number) => (content * zoom + FIT_PAD * 2 <= size ? (size - content * zoom) / 2 : FIT_PAD) - origin * zoom
-  return { x: place(width, bounds.w, bounds.x), y: top + place(room, bounds.h, bounds.y), zoom }
+  return { x: left + place(across, bounds.w, bounds.x), y: top + place(room, bounds.h, bounds.y), zoom }
 }
 
 /** Fits the drawing to the view (see fitViewport). The canvas library's own fit is not used: it knows nothing of the lines. */
@@ -215,15 +224,16 @@ function useFit(bounds: Rect | null, minZoom?: number, top = 0) {
   const { setViewport } = useReactFlow()
   const wrapper = useStore((st) => st.domNode)
   const ready = useStore((st) => !!st.panZoom)
+  const left = useContext(CanvasLeftContext)
   const box = useRef(bounds)
   box.current = bounds
   return useCallback((duration = 0): boolean => {
     const width = wrapper?.clientWidth ?? 0
     const height = wrapper?.clientHeight ?? 0
     if (!ready || !box.current || width <= 0 || height <= 0) return false
-    void setViewport(fitViewport(box.current, width, height, minZoom, top), { duration })
+    void setViewport(fitViewport(box.current, width, height, minZoom, top, left), { duration })
     return true
-  }, [wrapper, ready, minZoom, top, setViewport])
+  }, [wrapper, ready, minZoom, top, left, setViewport])
 }
 
 /** Where every node stands on the canvas (a member's box is relative to its container). */
@@ -251,6 +261,7 @@ function absolutePlaces(nodes: readonly PlacedNode[]): Map<string, Pt> {
  */
 function ViewKeeper({ signature, nodes, bounds, minZoom, top, anchor }: { signature: string; nodes: readonly PlacedNode[]; bounds: Rect | null; minZoom?: number; top?: number; anchor?: string | null }) {
   const fit = useFit(bounds, minZoom, top)
+  const left = useContext(CanvasLeftContext)
   const store = useStoreApi()
   const { setViewport } = useReactFlow()
   const wrapper = useStore((st) => st.domNode)
@@ -288,11 +299,11 @@ function ViewKeeper({ signature, nodes, bounds, minZoom, top, anchor }: { signat
           if (content + FIT_PAD * 2 <= to - from) return from + (to - from - content) / 2 - origin * zoom
           return Math.min(from + FIT_PAD - origin * zoom, Math.max(to - FIT_PAD - content - origin * zoom, at))
         }
-        void setViewport({ x: settle(x + (was.x - now.x) * zoom, bounds.w, bounds.x, 0, width), y: settle(y + (was.y - now.y) * zoom, bounds.h, bounds.y, top ?? 0, height), zoom })
+        void setViewport({ x: settle(x + (was.x - now.x) * zoom, bounds.w, bounds.x, left, width), y: settle(y + (was.y - now.y) * zoom, bounds.h, bounds.y, top ?? 0, height), zoom })
       }
     }
     before.current = places
-  }, [signature, places, bounds, anchor, fit, store, setViewport, wrapper, top])
+  }, [signature, places, bounds, anchor, fit, store, setViewport, wrapper, top, left])
   return null
 }
 
@@ -307,11 +318,15 @@ function ZoomDetail({ root }: { root: RefObject<HTMLDivElement | null> }) {
     const el = root.current
     if (!el) return
     let last = -1
+    let detailed = ""
     const apply = (zoom: number) => {
       if (zoom === last) return
       last = zoom
-      el.style.setProperty("--lod", Math.min(MAX_DETAIL, Math.max(1, READABLE / Math.max(zoom, 0.05))).toFixed(3))
-      el.dataset.lod = zoom < FAR_ZOOM ? "far" : "near"
+      const detail = Math.min(MAX_DETAIL, Math.max(1, READABLE / Math.max(zoom, 0.05)))
+      const next = Math.min(MAX_DETAIL, 1 + Math.ceil((detail - 1) / DETAIL_STEP - 1e-6) * DETAIL_STEP).toFixed(3)
+      const far = zoom < FAR_ZOOM ? "far" : "near"
+      if (next !== detailed) el.style.setProperty("--lod", (detailed = next))
+      if (el.dataset.lod !== far) el.dataset.lod = far
     }
     apply(store.getState().transform[2])
     return store.subscribe((state) => apply(state.transform[2]))
@@ -326,7 +341,7 @@ function ZoomButtons({ bounds, minZoom, top }: { bounds: Rect | null; minZoom?: 
   const btn = "flex h-6 w-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground"
   // In the strip at the top, like the buttons of the view on the right: never over the fitted drawing
   return (
-    <div className="absolute left-2 top-2 z-10 flex gap-0.5 rounded-md bg-muted p-0.5" data-testid="structure-zoom">
+    <div className="absolute left-[var(--canvas-corner,8px)] top-2 z-10 flex gap-0.5 rounded-md bg-muted p-0.5" data-testid="structure-zoom">
       <button type="button" className={btn} title={t("structure.map.zoomIn")} aria-label={t("structure.map.zoomIn")} onClick={() => void zoomIn()}><Plus className="h-3.5 w-3.5" /></button>
       <button type="button" className={btn} title={t("structure.map.zoomOut")} aria-label={t("structure.map.zoomOut")} onClick={() => void zoomOut()}><Minus className="h-3.5 w-3.5" /></button>
       <button type="button" className={btn} title={t("structure.map.fit")} aria-label={t("structure.map.fit")} onClick={() => fit(200)}><Maximize2 className="h-3.5 w-3.5" /></button>
@@ -339,11 +354,12 @@ function ZoomButtons({ bounds, minZoom, top }: { bounds: Rect | null; minZoom?: 
  * It follows the panel: a dock panel made full-size lays the drawing out again.
  */
 export function usePanelSize(ref: RefObject<HTMLElement | null>): { w: number; h: number } | null {
+  const left = useContext(CanvasLeftContext)
   const [size, setSize] = useState<{ w: number; h: number } | null>(null)
   useLayoutEffect(() => {
     const el = ref.current
     const read = () => {
-      const w = Math.round((el?.clientWidth ?? 0) / 16) * 16
+      const w = Math.round(Math.max(0, (el?.clientWidth ?? 0) - left) / 16) * 16
       const h = Math.round((el?.clientHeight ?? 0) / 16) * 16
       // (a panel that cannot be measured, like in a test, counts as a usual one)
       const next = w > 0 && h > 0 ? { w, h } : { w: 960, h: 640 }
@@ -355,7 +371,7 @@ export function usePanelSize(ref: RefObject<HTMLElement | null>): { w: number; h
     const observer = new ResizeObserver(() => { clearTimeout(timer); timer = setTimeout(read, 150) })
     observer.observe(el)
     return () => { observer.disconnect(); clearTimeout(timer) }
-  }, [ref])
+  }, [ref, left])
   return size
 }
 /** Width / height of a panel for the layout to wrap toward: 0.5 … 3, in steps of a tenth. */
@@ -459,6 +475,51 @@ function ParallaxDriver({ root, on, count, applier }: { root: RefObject<HTMLDivE
   return null
 }
 
+const plain = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && Object.getPrototypeOf(v) === Object.prototype
+/** Equal by value, `depth` levels of plain objects down; anything else by identity. */
+function sameValue(a: unknown, b: unknown, depth: number): boolean {
+  if (Object.is(a, b)) return true
+  if (depth === 0 || !plain(a) || !plain(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every((k) => k in b && sameValue(a[k], b[k], depth - 1))
+}
+
+/**
+ * The library's nodes, each kept as the same object while nothing about it changed: a card is drawn again only for a change of its own.
+ * (Every pass of the pointer over a card used to make all of them anew, and hundreds of cards were drawn again each time.)
+ */
+export function useStableNodes(next: readonly { placed: PlacedNode; zIndex: number }[]): Node[] {
+  const kept = useRef(new Map<string, { placed: PlacedNode; zIndex: number; node: Node }>())
+  return useMemo(() => {
+    const now = new Map<string, { placed: PlacedNode; zIndex: number; node: Node }>()
+    const out = next.map(({ placed: n, zIndex }) => {
+      const old = kept.current.get(n.id)
+      // rect and data one level down, the card's own model (`data.node`, `data.group`) two
+      const entry = old && old.zIndex === zIndex && sameValue(old.placed, n, 3) ? old : {
+        placed: n,
+        zIndex,
+        node: {
+          id: n.id,
+          type: n.type,
+          position: { x: n.rect.x, y: n.rect.y },
+          parentId: n.parent,
+          data: { ...n.data, __w: n.rect.w, __h: n.rect.h, __plane: n.plane, __shift: n.shift, __lift: n.lift },
+          width: n.rect.w,
+          height: n.rect.h,
+          draggable: false,
+          connectable: false,
+          selectable: false,
+          zIndex,
+        } satisfies Node,
+      }
+      now.set(n.id, entry)
+      return entry.node
+    })
+    kept.current = now
+    return out
+  }, [next])
+}
+
 /**
  * The shared canvas of the map and the data view: pan and zoom from React Flow, nodes laid out by structure-layout,
  * edges drawn by us as polylines through the routed points. Read-only; clicking the background reports it.
@@ -490,35 +551,38 @@ export function GraphCanvas({
 }) {
   const root = useRef<HTMLDivElement>(null)
   const applier = useRef<EdgeApplier | null>(null)
-  // Containers before their members, however deep they nest: a parent must come first
-  const parentOf = new Map(nodes.map((n) => [n.id, n.parent]))
-  const depthOf = (id: string): number => {
-    let depth = 0
-    for (let parent = parentOf.get(id); parent !== undefined && depth < 8; parent = parentOf.get(parent)) depth += 1
-    return depth
-  }
-  const depths = new Map(nodes.map((n) => [n.id, depthOf(n.id)]))
   const bounds = useMemo(() => drawnBounds(nodes, edges), [nodes, edges])
-  const ordered = [...nodes].sort((a, b) => depths.get(a.id)! - depths.get(b.id)!)
-  const flowNodes: Node[] = ordered.map((n) => ({
-    id: n.id,
-    type: n.type,
-    position: { x: n.rect.x, y: n.rect.y },
-    parentId: n.parent,
-    data: { ...n.data, __w: n.rect.w, __h: n.rect.h, __plane: n.plane, __shift: n.shift, __lift: n.lift },
-    width: n.rect.w,
-    height: n.rect.h,
-    draggable: false,
-    connectable: false,
-    selectable: false,
-    zIndex: 1 + depths.get(n.id)! * 10 + (n.z ?? 0),
-  }))
+  // Containers before their members, however deep they nest: a parent must come first
+  const ordered = useMemo(() => {
+    const parentOf = new Map(nodes.map((n) => [n.id, n.parent]))
+    const depthOf = (id: string): number => {
+      let depth = 0
+      for (let parent = parentOf.get(id); parent !== undefined && depth < 8; parent = parentOf.get(parent)) depth += 1
+      return depth
+    }
+    return nodes
+      .map((placed) => { const level = depthOf(placed.id); return { placed, level, zIndex: 1 + level * 10 + (placed.z ?? 0) } })
+      .sort((a, b) => a.level - b.level)
+  }, [nodes])
+  const flowNodes = useStableNodes(ordered)
+  // While the drawing is moved it is one layer and the cards do not answer the pointer; written straight to the DOM
+  const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const onMoveStart = useCallback(() => { clearTimeout(resting.current); if (root.current) root.current.dataset.moving = "true" }, [])
+  const onMoveEnd = useCallback(() => {
+    clearTimeout(resting.current)
+    // (a wheel ends its move between two notches)
+    resting.current = setTimeout(() => { if (root.current) delete root.current.dataset.moving }, 160)
+  }, [])
+  useEffect(() => () => clearTimeout(resting.current), [])
   return (
     <ReactFlowProvider>
       <div ref={root} className={depth ? "gora-graph gora-depth relative h-full min-h-0 w-full overflow-hidden" : "gora-graph relative h-full min-h-0 w-full overflow-hidden"} data-depth={depth ? (depth.on ? "on" : "off") : undefined} data-depth-focus={depth?.on && depth.focus ? depth.focus : undefined} data-testid="structure-graph">
         <ReactFlow
           nodes={flowNodes}
-          edges={[]}
+          edges={NO_EDGES}
+          onlyRenderVisibleElements={nodes.length >= CULL_FROM}
+          onMoveStart={onMoveStart}
+          onMoveEnd={onMoveEnd}
           nodeTypes={nodeTypes as never}
           nodesDraggable={false}
           nodesConnectable={false}
@@ -528,7 +592,7 @@ export function GraphCanvas({
           onPaneClick={onBackground}
           // React Flow turns pointer events off on nodes that are neither draggable nor clickable; the node bodies handle their own clicks
           onNodeClick={noop}
-          proOptions={{ hideAttribution: true }}
+          proOptions={PRO_OPTIONS}
         >
           <ViewportPortal><Edges edges={edges} applier={depth ? applier : undefined} /></ViewportPortal>
           {depth ? <ParallaxDriver root={root} on={depth.on} count={nodes.length} applier={applier} /> : null}

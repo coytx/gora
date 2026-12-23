@@ -30,6 +30,8 @@ import { openaiCompatibleAdapter, openaiCompatibleChatInputSchema } from "../../
 import { startEngineRun } from "../../runs/engine"
 import { stopClaudeBackgroundTask } from "../../engines/claude/stream"
 import { tm } from "../../i18n"
+import { isVoiceTurn, type DeviceContext } from "../../../../shared/device-context"
+import { startVoiceTurn } from "../../voice/turn-timing"
 import { assertDevicePath } from "../../device-file-scope"
 import { ASK_USER_WAIT_MODES } from "../../../../shared/ask-user-wait"
 import { getAskUserWaitMode, setAskUserWaitMode } from "../../runs/ask-user-wait"
@@ -177,6 +179,28 @@ export type QueuedOutcome =
 const QUEUED_OUTCOME_LIMIT = 500
 const queuedOutcomes = new Map<string, QueuedOutcome>()
 const queuedOutcomeKey = (subChatId: string, clientMessageId: string) => `${subChatId}\u0000${clientMessageId}`
+
+/** Watches a voice turn's run for the first words of its answer (the per-turn timing line). */
+function timeVoiceTurn(runId: string, label: string): void {
+  const timing = startVoiceTurn(label)
+  let attachment: RunAttachment | null = null
+  let seen = false
+  try {
+    attachment = getRunRegistry().attach(runId, 0, {
+      next: (event) => {
+        if (seen || event.type !== "event" || event.event.type !== "text-delta") return
+        seen = true
+        timing.token()
+        attachment?.detach()
+      },
+      complete: () => timing.end(),
+    })
+    if (seen) attachment.detach()
+  } catch {
+    timing.end() // no such run: nothing to time
+  }
+}
+
 function rememberQueuedOutcome(key: string, outcome: QueuedOutcome): void {
   queuedOutcomes.delete(key)
   queuedOutcomes.set(key, outcome)
@@ -270,6 +294,8 @@ async function startTurn<Q = never>(
         }
       }
     })()
+    const device = (input.input as { deviceContext?: DeviceContext | null }).deviceContext ?? null
+    if (route?.purpose === "voice" || isVoiceTurn(device)) timeVoiceTurn(started.runId, `sub=${input.input.subChatId.slice(-8)} model=${resolved.provider}/${resolved.model ?? "default"}`)
     return { ...started, resolved }
     }
     const subChatId = ownerBody.input.subChatId

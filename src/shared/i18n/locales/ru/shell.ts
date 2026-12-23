@@ -564,6 +564,7 @@ export const shell = {
       draft: "Черновики",
       inProgress: "В работе",
       needsInput: "Нужен ответ",
+      unfinished: "Не завершено",
       done: "Готово",
     },
     questions: { title: "Вопросы к вам", openMain: "Открыть главный чат" },
@@ -587,6 +588,7 @@ export const shell = {
       working: "В работе {n}",
       waiting: "Ждут ответа {n}",
       done: "Готово {n}",
+      unfinished: "Не завершено {n}",
       drafts: "Черновики {n}",
       unfold: "Показать проект: {name}",
       fold: "Свернуть",
@@ -634,6 +636,7 @@ export const shell = {
     },
     card: {
       newChat: "Новый чат",
+      outcome: { failed: "Ошибка", cancelled: "Отменена", stalled: "Зависла" },
       localProject: "Локальный проект",
       pin: "Закрепить чат",
       unpin: "Открепить чат",

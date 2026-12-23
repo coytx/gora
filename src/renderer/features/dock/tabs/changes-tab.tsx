@@ -61,6 +61,7 @@ import { isSideBySide, useElementWidth } from "./use-element-width"
 import { useEverTrue } from "./use-lazy-mount"
 import { useDock } from "../use-dock"
 import { useT } from "../../../lib/i18n"
+import { isWebBuild } from "../../../lib/utils/platform"
 
 export interface ChangesDiffStats {
   isLoading: boolean
@@ -434,13 +435,13 @@ export const ChangesTab = memo(function ChangesTab(props: ChangesTabProps) {
               onCheckboxChange={() => setSelection((prev) => toggleSelected(prev, path))}
               onCopyPath={async () => void (await navigator.clipboard.writeText(absolutePath))}
               onCopyRelativePath={async () => void (await navigator.clipboard.writeText(path))}
-              onRevealInFinder={() => openInFinder.mutate(absolutePath)}
+              onRevealInFinder={isWebBuild() ? undefined : () => openInFinder.mutate(absolutePath)}
               onOpenInFilePreview={() => {
                 // «← Изменения» in «Файлы» leads back to the selection, so the selection is this file
                 selectFile(path)
                 openPanel("files", { reveal: { kind: "file", path: absolutePath, fromChanges: true } })
               }}
-              onOpenInEditor={() => openInApp.mutate({ path: absolutePath, app: preferredEditor })}
+              onOpenInEditor={isWebBuild() ? undefined : () => openInApp.mutate({ path: absolutePath, app: preferredEditor })}
               editorLabel={editorMeta.label}
             />
           )

@@ -1,7 +1,7 @@
 "use client"
 
 import { readableChatName } from "../../../shared/mention-title"
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react"
+import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode } from "react"
 import "./dashboard-rail.css"
 import "./main-sidebar.css"
 import { Tooltip, TooltipTrigger, TooltipContent } from "../../components/ui/tooltip"
@@ -36,6 +36,7 @@ import { useSidebarProjects } from "./use-sidebar-projects"
 import type { Translate } from "../../../shared/i18n"
 import type { SettingsRoute } from "../settings/settings-model"
 import { filterSidebarProjects, type SidebarProjectRow } from "./sidebar-model"
+import { RailChats, type RailPeek } from "./rail-chats"
 import type { SidebarProjects } from "./use-sidebar-projects"
 
 /** Widths of the sidebar: expanded and folded to the icon rail (72 holds the three window buttons in one row). */
@@ -64,7 +65,7 @@ const readArchiveOpen = (): boolean => { try { return profileStorage.getItem(ARC
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v))
 
-interface SidebarRowOptions { id: string; label: string; icon: ReactNode; active: boolean; onClick: () => void; extra?: ReactNode; className?: string; describedAs?: string; expanded?: boolean }
+interface SidebarRowOptions { id: string; label: string; icon: ReactNode; active: boolean; onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void; extra?: ReactNode; className?: string; describedAs?: string; expanded?: boolean; noTip?: boolean }
 
 /** One row of the rail: icon, label (its `--i` is the step of the names coming in one after another), optional extra. */
 function renderSidebarRow(o: SidebarRowOptions, folded: boolean, stepIndex: number) {
@@ -77,7 +78,7 @@ function renderSidebarRow(o: SidebarRowOptions, folded: boolean, stepIndex: numb
           {o.extra}
         </button>
       </TooltipTrigger>
-      {folded && <TooltipContent side="right" sideOffset={8}>{o.label}</TooltipContent>}
+      {folded && !o.noTip && <TooltipContent side="right" sideOffset={8}>{o.label}</TooltipContent>}
     </Tooltip>
   )
 }
@@ -100,6 +101,10 @@ interface ProjectBranchActions {
   rename: (project: { id: string; name: string }) => void
   openSettings: (route: SettingsRoute) => void
   openChatSwitcher: () => void
+  /** The folded rail: the pointer came to a project's icon (null: left it). */
+  hoverRail: (projectId: string | null, row: HTMLElement | null) => void
+  /** Show the project's chats beside its icon now, or put them away. */
+  peekRail: (peek: RailPeek | null) => void
 }
 
 interface ProjectBranchProps {
@@ -131,13 +136,19 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
   // Dragging a row: the line shows where it would land (before or after this row)
   const [drop, setDrop] = useState<"before" | "after" | null>(null)
   const dragType = "application/x-gora-project"
+  // The folded rail: the pointer on the icon shows the project's chats beside it. A finger has no hover: the first tap opens
+  // the project, a tap on the one already open shows its chats.
+  const rail = folded && !project.locked
+  const touched = useRef(false)
+  const canStart = !archived && !project.locked
   // An archived project's menu starts with «Вернуть из архива» and has no pin; a private project cannot be archived from here (as on «Все проекты»).
   const actions: EntityAction[] = project.locked ? [
     // A private project pinned while the code lock is closed: nothing of it is known here but its name
     { id: "unlock", label: t("macDock.privateLock.unlock"), icon: <Lock className="h-4 w-4" />, onSelect: () => act().openProject(project.id) },
   ] : [
+    { id: "chat", label: t("macDock.projects.menu.newChat"), icon: <Plus className="h-4 w-4" />, hidden: !canStart, onSelect: act().go(() => act().newChat(project.id)) },
     { id: "restore", label: t("macDock.projects.menu.restore"), icon: <RotateCcw className="h-4 w-4" />, hidden: !archived, onSelect: () => act().restoreProject(project.id) },
-    { id: "pin", label: t(project.pinned ? "shell.mainSidebar.unpin" : "shell.mainSidebar.pin"), icon: <Pin className="h-4 w-4" />, hidden: archived, onSelect: () => act().pinProject(project.id, !project.pinned) },
+    { id: "pin", label: t(project.pinned ? "shell.mainSidebar.unpin" : "shell.mainSidebar.pin"), icon: <Pin className="h-4 w-4" />, hidden: archived, separatorBefore: true, onSelect: () => act().pinProject(project.id, !project.pinned) },
     { id: "quick", label: t("shell.mainSidebar.projectSettings"), icon: <Settings2 className="h-4 w-4" />, separatorBefore: !archived, onSelect: () => act().openQuickSettings(project.id) },
     { id: "rename", label: t("shell.mainSidebar.renameProject"), icon: <Pencil className="h-4 w-4" />, onSelect: () => act().rename({ id: project.id, name: project.name }) },
     { id: "archive", label: t("macDock.projects.menu.archive"), icon: <Archive className="h-4 w-4" />, hidden: archived || !!project.private, separatorBefore: true, onSelect: () => act().archiveProject(project) },
@@ -147,7 +158,7 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
     <div
       className="gora-sb-project" data-pinned={project.pinned || undefined} data-drop={drop ?? undefined}
       draggable={!archived}
-      onDragStart={(event) => { if (archived) return; event.dataTransfer.setData(dragType, project.id); event.dataTransfer.effectAllowed = "move" }}
+      onDragStart={(event) => { if (archived) return; act().peekRail(null); event.dataTransfer.setData(dragType, project.id); event.dataTransfer.effectAllowed = "move" }}
       onDragOver={(event) => {
         if (archived || !event.dataTransfer.types.includes(dragType)) return
         event.preventDefault()
@@ -166,9 +177,20 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
       onDragEnd={() => setDrop(null)}
     >
       <EntityContextMenu actions={actions}>
-        {/* The row keeps 20px at its right end for the «…» button, so nothing moves when it shows. The right click stops
-            here: the sidebar's own menu («Настроить панель…») is for the rest of the panel. */}
-        <div className="gora-sb-prow" onContextMenu={(event) => event.stopPropagation()}>
+        {/* At the right end of the row «…» and «+» (a new chat in this project): both on hover, «+» of the open project always.
+            The right click stops here: the sidebar's own menu («Настроить панель…») is for the rest of the panel. */}
+        <div
+          className="gora-sb-prow" data-open={open && canStart || undefined}
+          onContextMenu={(event) => { event.stopPropagation(); act().peekRail(null) }}
+          onPointerEnter={rail ? (event) => { if (event.pointerType !== "touch") act().hoverRail(project.id, event.currentTarget) } : undefined}
+          onPointerLeave={rail ? (event) => { if (event.pointerType !== "touch") act().hoverRail(null, null) } : undefined}
+          onPointerDown={rail ? (event) => { touched.current = event.pointerType === "touch" } : undefined}
+          onKeyDown={rail ? (event) => {
+            if (event.key !== "ArrowRight") return
+            event.preventDefault()
+            act().peekRail({ projectId: project.id, row: event.currentTarget, focus: true })
+          } : undefined}
+        >
           {renderSidebarRow({
             id: `project:${project.id}`,
             label: project.name,
@@ -176,7 +198,12 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
             active,
             className: archived ? "gora-sb-archived" : undefined,
             describedAs: [project.name, archived ? t("shell.mainSidebar.archivedProject") : null, project.pinned ? t("shell.mainSidebar.pinnedMark") : null, project.waiting ? t("shell.mainSidebar.waiting") : null].filter(Boolean).join(", "),
-            onClick: () => act().go(() => act().openProject(project.id))(),
+            noTip: rail,
+            onClick: (event) => {
+              const row = event.currentTarget.parentElement
+              if (rail && touched.current && open && row) { act().peekRail({ projectId: project.id, row, focus: false }); return }
+              act().go(() => act().openProject(project.id))()
+            },
             // a pinned project stands first in the list and carries a small pin after its name
             extra: project.pinned || project.waiting || project.private ? (
               <>
@@ -187,14 +214,15 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
             ) : null,
           }, folded, stepIndex)}
           <EntityActionsButton actions={actions} label={t("macDock.projects.projectActions", { name: project.name })} className="gora-sb-pmenu" />
+          {canStart && (
+            <button type="button" className="gora-sb-new" aria-label={t("macDock.projects.newChatIn", { name: project.name })} title={t("macDock.projects.menu.newChat")} tabIndex={folded ? -1 : undefined} onClick={() => act().go(() => act().newChat(project.id))()}>
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </EntityContextMenu>
-      {open && (
+      {open && chats.length > 0 && (
         <div className="gora-sb-sub" role="group" aria-label={t("shell.mainSidebar.projectChats", { name: project.name })}>
-          <button type="button" className="gora-sb-chat gora-sb-new" onClick={() => act().go(() => act().newChat(project.id))()}>
-            <Plus size={12} aria-hidden="true" />
-            <span className="gora-sb-chat-name">{t("shell.subChats.newChat")}</span>
-          </button>
           {chats.map((chat) => {
             const on = chat.id === selectedChatId
             const name = readableChatName(chat.name) || t("shell.subChats.untitled")
@@ -355,6 +383,21 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
     // The open project leaves the list: the sidebar moves to «Все проекты», never to a project that is no longer listed
     if (wasOpen) showAllProjects()
   }
+  // ---- the folded rail: a project's chats beside its icon. The first one waits a moment so a passing pointer opens nothing;
+  // from an open one to the next icon it follows at once, and leaving gives time to reach the card. ----
+  const [peek, setPeek] = useState<RailPeek | null>(null)
+  const peekTimer = useRef<number | undefined>(undefined)
+  const peekRail = (next: RailPeek | null) => { window.clearTimeout(peekTimer.current); setPeek(next) }
+  const hoverRail = (projectId: string | null, row: HTMLElement | null) => {
+    window.clearTimeout(peekTimer.current)
+    if (projectId && row && peek?.projectId === projectId) return
+    peekTimer.current = window.setTimeout(() => setPeek(projectId && row ? { projectId, row, focus: false } : null), projectId ? (peek ? 60 : 140) : 200)
+  }
+  useEffect(() => () => window.clearTimeout(peekTimer.current), [])
+  useEffect(() => { if (!folded || mode !== "code") peekRail(null) }, [folded, mode]) // eslint-disable-line react-hooks/exhaustive-deps
+  const peeked = peek && folded ? [...sidebar.projects, ...sidebar.archivedProjects].find((project) => project.id === peek.projectId) : undefined
+  const peekedChats = peeked ? sidebar.chatsOf(peeked.id) : null
+
   // The project rows are memoised: they read the latest handlers from here, so a chat switch re-renders only the rows whose own props changed
   const actionsRef = useRef<ProjectBranchActions>(null!)
   actionsRef.current = {
@@ -370,6 +413,8 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
     rename: setRenaming,
     openSettings: openSettingsRoute,
     openChatSwitcher: () => setChatSwitcherOpen(true),
+    hoverRail,
+    peekRail,
   }
   const saveProjectName = async (value: string) => {
     if (!renaming) return
@@ -416,8 +461,8 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
 
   const projectRows = (projects: readonly SidebarProjectRow[], archived = false) => projects.map((project) => {
     const open = !archived && inWorkspace && sidebar.openProjectId === project.id
-    // The project row is the main chat: it reads active unless one of the listed chats is the open one
-    const onProject = archived ? inWorkspace && sidebar.openProjectId === project.id : open && !sidebar.chats.some((chat) => chat.id === selectedChatId)
+    // The project row is the main chat: it reads active unless one of the listed chats is the open one (folded, the icon stands for them all)
+    const onProject = archived ? inWorkspace && sidebar.openProjectId === project.id : open && (folded || !sidebar.chats.some((chat) => chat.id === selectedChatId))
     return (
       <ProjectBranch key={project.id} project={project} archived={archived} active={onProject} open={open} folded={folded} stepIndex={order++} t={t}
         chats={open ? sidebar.chats : NO_CHATS} moreCount={open ? sidebar.moreCount : 0} selectedChatId={open ? selectedChatId : null} actionsRef={actionsRef} />
@@ -577,6 +622,15 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
         <ContextMenuItem onSelect={() => { if (inSettings && !requestSettingsExit()) return; openSettingsRoute({ group: "general", section: "modules" }) }}>{t("shell.dashboardRail.customize")}</ContextMenuItem>
       </ContextMenuContent>
       {sidebar.lockDialog}
+      {peek && peeked && peekedChats && (
+        <RailChats
+          peek={peek} name={peeked.name} chats={peekedChats.chats} t={t}
+          selectedChatId={inWorkspace ? selectedChatId : null} mainActive={inWorkspace && !!selectedChatId && peekedChats.mainChatId === selectedChatId}
+          onOpenProject={go(() => sidebar.openProject(peeked.id))} onOpenChat={(chatId) => go(() => sidebar.openChat(chatId))()} onNewChat={go(() => sidebar.newChat(peeked.id))}
+          onClose={() => peekRail(null)}
+          onHover={(inside) => { if (inside) window.clearTimeout(peekTimer.current); else hoverRail(null, null) }}
+        />
+      )}
       <AgentsRenameSubChatDialog isOpen={renaming !== null} onClose={() => setRenaming(null)} onSave={saveProjectName} currentName={renaming?.name ?? ""} isLoading={renameBusy} />
     </ContextMenu>
   )

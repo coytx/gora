@@ -24,6 +24,7 @@ export function sameCard(a: KanbanCardData, b: KanbanCardData): boolean {
     a.branch === b.branch &&
     a.mode === b.mode &&
     a.status === b.status &&
+    a.outcome === b.outcome &&
     a.hasUnseenChanges === b.hasUnseenChanges &&
     a.hasPendingPlan === b.hasPendingPlan &&
     a.hasPendingQuestion === b.hasPendingQuestion &&

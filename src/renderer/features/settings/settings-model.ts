@@ -16,7 +16,7 @@ export type SettingsRoute = {
 /** A titled section of a page; search lands on it. */
 export type SettingsAnchor = { id: string; label: string; keywords: string }
 /** One sidebar item = one page: a single vertical scroll of titled sections. */
-export type SettingsSection = Omit<SettingsRoute, "anchor"> & { id: string; label: string; description: string; keywords: string; debug?: boolean; /** Exists on the Mac only (the Mac executor): left out on Windows and Linux. */ macOnly?: boolean; /** Left out of the browser build: it manages this Mac's link to a server (SSH tunnel, installer) or this Mac's files. */ webHidden?: boolean; collection?: boolean; /** Tabs of a collection page where only some tabs are lists. */ collectionTabs?: string[]; anchors: SettingsAnchor[] }
+export type SettingsSection = Omit<SettingsRoute, "anchor"> & { id: string; label: string; description: string; keywords: string; debug?: boolean; /** Exists on the Mac only (the Mac executor): left out on Windows and Linux. */ macOnly?: boolean; collection?: boolean; /** Tabs of a collection page where only some tabs are lists. */ collectionTabs?: string[]; anchors: SettingsAnchor[] }
 export type SettingsSearchResult = { id: string; group: SettingsGroupId; section: string; anchor?: string; label: string; trail: string }
 
 /** Labels read their text at access time, so they follow the interface language. */
@@ -30,7 +30,9 @@ export const SETTINGS_GROUPS: Array<{ id: SettingsGroupId; label: string }> = [
 const page = (groupId: SettingsGroupId, name: string, anchorIds: string[] = [], extra: Partial<SettingsSection> = {}): SettingsSection => {
   const key = `pages.${groupId}.${name}`
   const anchors = anchorIds.map((id): SettingsAnchor => ({ id, get label() { return text(`${key}.anchors.${camel(id)}.label`) }, get keywords() { return text(`${key}.anchors.${camel(id)}.keywords`) } }))
-  return { group: groupId, section: name, id: `${groupId}:${name}`, get label() { return text(`${key}.label`) }, get description() { return text(`${key}.description`) }, get keywords() { return text(`${key}.keywords`) }, anchors, ...extra }
+  // In the browser «Сервер и файлы» holds the owner's servers only, so it is described as that.
+  const descriptionKey = groupId === "server" && name === "connection" && isWebBuild() ? "webDescription" : "description"
+  return { group: groupId, section: name, id: `${groupId}:${name}`, get label() { return text(`${key}.label`) }, get description() { return text(`${key}.${descriptionKey}`) }, get keywords() { return text(`${key}.keywords`) }, anchors, ...extra }
 }
 /** The Mac executor (AI access to this Mac, Keychain quick access, mirror) is a macOS-only feature: its pages are not drawn elsewhere. */
 export const showsMacOnlySettings = (): boolean => !isWindows() && !isLinux()
@@ -53,7 +55,8 @@ const ALL_SETTINGS_SECTIONS: SettingsSection[] = [
   page("tools", "integrations", ["figma"]),
   page("tools", "projects", ["project", "git", "worktree", "servers", "secrets", "structure"]),
 
-  page("server", "connection", ["connection", "finder", "vault", "servers"], { collectionTabs: ["servers"], webHidden: true }),
+  // The tunnel and Finder parts manage this Mac's link to a server, so a browser gets the servers alone.
+  page("server", "connection", isWebBuild() ? ["servers"] : ["connection", "finder", "vault", "servers"], { collectionTabs: ["servers"] }),
   page("server", "team", ["members", "invites", "access"]),
   page("server", "devices", showsMacOnlySettings() ? ["phone-pairing", "trusted-devices", "mac-access"] : ["phone-pairing", "trusted-devices"]),
   page("server", "proxy", ["proxy", "status"]),
@@ -62,7 +65,7 @@ const ALL_SETTINGS_SECTIONS: SettingsSection[] = [
   page("about", "version"),
   page("about", "diagnostics", [], { debug: true }),
 ]
-export const SETTINGS_SECTIONS: SettingsSection[] = ALL_SETTINGS_SECTIONS.filter(section => (!section.macOnly || showsMacOnlySettings()) && !(section.webHidden && isWebBuild()))
+export const SETTINGS_SECTIONS: SettingsSection[] = ALL_SETTINGS_SECTIONS.filter(section => !section.macOnly || showsMacOnlySettings())
 
 /** Pages made of tabs. A tab is picked by the route anchor; deep anchors inside a tab name that tab too. */
 export type SettingsTabDef = { id: string; label: string; anchors: string[] }
@@ -70,7 +73,7 @@ const tab = (pageKey: string, id: string, anchors: string[] = []): SettingsTabDe
 /** «Плагины» holds the MCP servers too (a bare server is a plugin with one server): the `mcp` anchor of older links opens that tab. */
 export const SETTINGS_TABS: Record<string, SettingsTabDef[]> = {
   "tools:extensions": [tab("extensions", "skills"), tab("extensions", "agents"), tab("extensions", "plugins", ["mcp"]), tab("extensions", "agent-tools", ["agent-spend"])],
-  "server:connection": [tab("connection", "connection"), tab("connection", "files", ["finder", "vault"]), tab("connection", "servers")],
+  "server:connection": [...(isWebBuild() ? [] : [tab("connection", "connection"), tab("connection", "files", ["finder", "vault"])]), tab("connection", "servers")],
 }
 /** The tab a route shows: the one that owns the anchor, otherwise the first. */
 export function settingsTabForRoute(pageId: string, anchor?: string): string | undefined {

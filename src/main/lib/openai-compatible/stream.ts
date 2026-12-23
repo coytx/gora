@@ -9,7 +9,8 @@
  * for storage, not for display.
  */
 import { extractReasoningMiddleware, generateText, stepCountIs, streamText, wrapLanguageModel, type LanguageModel, type ModelMessage } from "ai"
-import { createCompactor, SUMMARY_MAX_TOKENS, SUMMARY_SYSTEM, summaryPrompt } from "../agent-kit/compaction"
+import { createCompactor, HOSTED_SUMMARY_MAX_TOKENS, latestTodo, SUMMARY_MAX_TOKENS, SUMMARY_SYSTEM, summaryPrompt } from "../agent-kit/compaction"
+import type { PassEnd } from "../agent-kit/unfinished"
 import { assertAllGuarded } from "../agent-kit/guard"
 import { composePrepareStep, createPrepareStep, hitStepLimit, stopConditions } from "../agent-kit/loop"
 import { usageMetadata, type UsageTotals } from "../agent-kit/usage"
@@ -33,6 +34,8 @@ export interface CompatibleStreamOptions {
   errorText: (error: unknown) => string
   onFinish: (event: { responseMessage: any }) => Promise<void>
   maxSteps?: number
+  /** Asked for only when an answer was cut: an endpoint's own default stands otherwise. */
+  maxOutputTokens?: number
   /**
    * The agent kit's loop (agent-kit/): the tools must all be guarded, the turn stops at `maxSteps` with a visible
    * mark on the message (`metadata.stepLimit`, the «Продолжить» row), a malformed call is repaired and a call
@@ -44,11 +47,15 @@ export interface CompatibleStreamOptions {
     shouldStop?: () => boolean
     onRepair?: (info: { tool: string; reason: string }) => void
     onRepeat?: (count: number) => void
+    /** What is about to be sent: the conversation of the next step, condensed when it was. */
+    onSent?: (messages: ModelMessage[]) => void
+    /** How the pass ended, with the conversation as the model saw it last (condensed, its own last words at the end): a further pass goes on from there. */
+    onEnd?: (end: PassEnd & { messages: ModelMessage[] }) => void
     /**
      * Compaction of a long turn (agent-kit/compaction.ts): near `windowTokens` the middle of the conversation is replaced
      * by a summary the model writes. `reserveTokens` is what the system prompt and the tools already take.
      */
-    compaction?: { windowTokens: number; reserveTokens: number; onCompacted?: (info: { covered: number; tokensBefore: number; tokensAfter: number; summarized: boolean }) => void }
+    compaction?: { windowTokens: number; reserveTokens: number; /** A hosted model: its notes get room for its thoughts. */ hosted?: boolean; onCompacted?: (info: { covered: number; tokensBefore: number; tokensAfter: number; summarized: boolean }) => void }
   }
 }
 
@@ -122,6 +129,12 @@ export function uniquePartIds(token: string): (chunk: any) => any {
   }
 }
 
+/** Whether the newest list of the agent (its own call, or as the notes of a condensing carry it) has only done items. */
+function listDone(messages: ModelMessage[]): boolean {
+  const list = latestTodo(messages) || (/Todo list as the agent left it:\n((?:- \[[x~ ]\][^\n]*\n?)+)/.exec(messages.map((m) => (typeof m.content === "string" ? m.content : (m.content as any[]).map((x) => x?.text ?? "").join("\n"))).join("\n"))?.[1] ?? "")
+  return list !== "" && !/^- \[[~ ]\]/m.test(list)
+}
+
 export function streamCompatibleTurn(options: CompatibleStreamOptions): ReadableStreamDefaultReader<any> {
   const unique = uniquePartIds(crypto.randomUUID().slice(0, 6))
   const kit = options.kit
@@ -131,16 +144,21 @@ export function streamCompatibleTurn(options: CompatibleStreamOptions): Readable
   const stepTokens = { input: 0, output: 0 }
   let sawFinish = false
   const totals: UsageTotals = { cost: 0, hasCost: false }
+  let compactedAt: number | null = null
+  let lastSent: ModelMessage[] = options.messages
+  let lastWords = ""
   const model = withThinkTags(kit ? withToolNameRepair(options.model) : options.model)
   const compactor = kit?.compaction ? createCompactor({
     windowTokens: kit.compaction.windowTokens,
     reserveTokens: kit.compaction.reserveTokens,
-    onCompacted: kit.compaction.onCompacted,
+    onCompacted: (info) => { compactedAt = steps; kit.compaction!.onCompacted?.(info) },
     summarize: async (input) => {
-      const written = await generateText({ model, system: SUMMARY_SYSTEM, prompt: summaryPrompt(input), maxOutputTokens: SUMMARY_MAX_TOKENS, maxRetries: 0, abortSignal: options.abortSignal, ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}) })
+      const written = await generateText({ model, system: SUMMARY_SYSTEM, prompt: summaryPrompt(input), maxOutputTokens: kit.compaction!.hosted ? HOSTED_SUMMARY_MAX_TOKENS : SUMMARY_MAX_TOKENS, maxRetries: 0, abortSignal: options.abortSignal, ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}) })
       // The summary's own reported cost belongs to the turn, as its tokens do.
       addStepCost(totals, { usage: written.usage as any, providerMetadata: (written as any).providerMetadata })
-      return { text: written.text, usage: { inputTokens: written.usage?.inputTokens, outputTokens: written.usage?.outputTokens } }
+      // a model that only thought still thought about the right thing: its last thoughts are better notes than none
+      const thoughts = written.text.trim() ? "" : String((written as { reasoningText?: string }).reasoningText ?? "").trim()
+      return { text: written.text.trim() || (thoughts.length > 200 ? thoughts.slice(-6_000) : ""), usage: { inputTokens: written.usage?.inputTokens, outputTokens: written.usage?.outputTokens } }
     },
   }) : null
   const result = streamText({
@@ -149,16 +167,23 @@ export function streamCompatibleTurn(options: CompatibleStreamOptions): Readable
     messages: options.messages,
     tools: options.tools,
     stopWhen: kit ? stopConditions({ maxSteps: kit.maxSteps }, kit.shouldStop) : stepCountIs(options.maxSteps ?? 24),
-    ...(kit ? { experimental_repairToolCall: createToolCallRepair(kit.onRepair) as any, prepareStep: composePrepareStep(createPrepareStep(options.system, kit.onRepeat), compactor ? (messages) => compactor.compact(messages, options.abortSignal) : undefined) as any } : {}),
+    ...(kit ? { experimental_repairToolCall: createToolCallRepair(kit.onRepair) as any, prepareStep: composePrepareStep(createPrepareStep(options.system, kit.onRepeat), async (messages) => {
+      const condensed = compactor ? await compactor.compact(messages, options.abortSignal) : undefined
+      lastSent = condensed ?? messages
+      kit.onSent?.(lastSent)
+      return condensed
+    }) as any } : {}),
     onStepFinish: (step: any) => {
       steps += 1
       if (!kit) return
+      lastWords = typeof step?.text === "string" ? step.text : ""
       addStepCost(totals, step)
       // Kept per step: a turn that is stopped or fails emits no `finish`, and what it used still counts against the limits.
       stepTokens.input += Number(step?.usage?.inputTokens) || 0
       stepTokens.output += Number(step?.usage?.outputTokens) || 0
     },
     maxRetries: 0,
+    ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
     ...(options.providerOptions ? { providerOptions: options.providerOptions } : {}),
     abortSignal: options.abortSignal,
     onError: options.onStreamError,
@@ -172,6 +197,10 @@ export function streamCompatibleTurn(options: CompatibleStreamOptions): Readable
     messageMetadata: ({ part }) => {
       if (part.type === "start") return { model: options.modelId, provider: options.providerId }
       if (part.type === "finish") {
+        kit?.onEnd?.({
+          finishReason: String(part.finishReason ?? ""), listDone: listDone(lastSent), sinceCompaction: compactedAt === null ? null : steps - compactedAt,
+          messages: lastWords.trim() ? [...lastSent, { role: "assistant", content: lastWords }] : lastSent,
+        })
         return {
           model: options.modelId, provider: options.providerId,
           durationMs: Date.now() - options.startedAt,

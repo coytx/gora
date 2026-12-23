@@ -3,7 +3,9 @@
  * glyph size of every text) and its picture, with optional numbered marks on the nodes so an agent can say "mark 7" and a model
  * without eyes can read a map. The same page the editor draws (`boardDocumentHtml`), no network.
  */
-import { captureDetailed, findBrowser, type BrowserInstall } from "../chat-files/screenshot-tool"
+import { createHash } from "node:crypto"
+import { findBrowser, type BrowserInstall } from "../chat-files/screenshot-tool"
+import { canvasBrowser } from "./canvas-browser"
 import { canvasFontCss } from "../presentations/fonts"
 import type { Box } from "../../../shared/design-canvas/geometry"
 import type { Board, CanvasNode } from "../../../shared/design-canvas/model"
@@ -16,33 +18,75 @@ const t = e.querySelector(':scope > [data-text]'); if (t) text[e.dataset.id] = [
 boxes[root.dataset.id] = [0, 0, o.width, o.height]; return { boxes, text } })()`
 
 /** What the browser side takes besides the render options: the pixel ratio of the picture (the boxes stay in CSS pixels). */
-export type MeasureOptions = RenderOptions & { scale?: number; /** @font-face of the project's downloaded fonts (`projectFonts`), added to the page next to Geist; their families go in `fonts`. */ extraFontCss?: string }
+export type MeasureOptions = RenderOptions & { scale?: number; /** Only a band of the board, in canvas units (a thumbnail shows the top, a viewer asks band after band). */ band?: { top: number; height: number }; /** @font-face of the project's downloaded fonts (`projectFonts`), added to the page next to Geist; their families go in `fonts`. */ extraFontCss?: string }
 
-export interface BoardMeasure { png: Buffer; boxes: Record<string, Box>; text: Record<string, TextMetric>; width: number; height: number }
+export interface BoardMeasure { png: Buffer; boxes: Record<string, Box>; text: Record<string, TextMetric>; width: number; height: number; /** The height of the whole board when `png` is a band of it. */ total?: number }
 
 const MAX_H = 6000
+
+/** The last pictures by what was drawn: the UI kit is looked at again and again while one element of it changes, so it is not drawn again. */
+const taken = new Map<string, BoardMeasure>()
+const TAKEN_BYTES = 48 * 1024 * 1024
+function keep(key: string, m: BoardMeasure): BoardMeasure {
+  taken.delete(key)
+  taken.set(key, m)
+  let bytes = 0
+  for (const x of taken.values()) bytes += x.png.length
+  for (const [k, x] of taken) { if (bytes <= TAKEN_BYTES || k === key) break; taken.delete(k); bytes -= x.png.length }
+  return m
+}
 
 /** Boards whose height hugs the content are laid out tall first, then taken again at their real height. */
 export async function measureBoardFull(board: Board, options: MeasureOptions = {}, browser: BrowserInstall | null = findBrowser()): Promise<BoardMeasure> {
   if (!browser) throw new Error("no headless browser is installed on this machine")
-  const { scale, extraFontCss, ...renderOptions } = options
+  const { scale, extraFontCss, band, ...renderOptions } = options
   const html = boardDocumentHtml(board, { ...renderOptions, fontCss: canvasFontCss() + (extraFontCss ?? "") })
   const root = board.nodes[0]!
   const width = Math.max(1, Math.round(root.w ?? 1))
   const hugV = root.layoutSizingVertical === "HUG" || !(root.h && root.h > 0)
-  const take = async (height: number) => {
-    const { png, evaluated } = await captureDetailed({ target: { kind: "html", html }, width, height, fullPage: false, allowFile: () => false, isAllowedUrlHost: async () => false, timeoutMs: 60_000, evaluate: MEASURE, ...(scale && scale > 1 ? { scale } : {}) }, browser)
-    const raw = evaluated as { boxes: Record<string, number[]>; text: Record<string, number[]> }
+  const key = createHash("sha1").update(`${width}|${root.h ?? ""}|${hugV}|${scale ?? 1}|${band ? `${band.top}+${band.height}` : ""}|`).update(html).digest("hex")
+  const known = taken.get(key)
+  if (known) return keep(key, known)
+  const first = hugV ? MAX_H : Math.max(1, Math.round(root.h ?? 1))
+  return keep(key, await canvasBrowser.picture(browser, html, { width, height: first, scale: scale ?? 1 }, async (page) => {
+    const read = () => page.evaluate<{ boxes: Record<string, number[]>; text: Record<string, number[]> }>(MEASURE)
+    let raw = await read()
+    const own = (): number => Math.round(raw.boxes[root.id]?.[3] ?? root.h ?? 1)
+    let height = own()
+    if (hugV) { height = Math.max(1, Math.min(MAX_H, height)); await page.resize(height); raw = await read() }
     const boxes: Record<string, Box> = {}
     for (const [id, b] of Object.entries(raw.boxes)) boxes[id] = { x: b[0]!, y: b[1]!, w: b[2]!, h: b[3]! }
     const text: Record<string, TextMetric> = {}
     for (const [id, t] of Object.entries(raw.text)) text[id] = { sw: t[0]!, sh: t[1]!, cw: t[2]!, ch: t[3]! }
-    return { png, boxes, text }
-  }
-  let m = await take(hugV ? MAX_H : Math.max(1, Math.round(root.h ?? 1)))
-  let height = Math.round(m.boxes[root.id]?.h ?? root.h ?? 1)
-  if (hugV) { height = Math.max(1, Math.min(MAX_H, height)); m = await take(height) }
-  return { ...m, width, height }
+    if (band) {
+      const top = Math.max(0, Math.min(height - 1, Math.round(band.top))), cut = Math.max(1, Math.min(height - top, Math.round(band.height)))
+      return { png: await page.screenshot({ top, height: cut }), boxes, text, width, height: cut, total: height }
+    }
+    return { png: await page.screenshot(), boxes, text, width, height }
+  }))
+}
+
+/**
+ * The whole board as bands of `bandHeight` canvas units, top to bottom, from ONE layout: `onBand` gets each as soon as it is taken
+ * (a viewer shows the top while the rest is drawn). Returns the height of the board.
+ */
+export async function boardBands(board: Board, options: MeasureOptions, bandHeight: number, onBand: (index: number, band: { png: Buffer; width: number; height: number; total: number }) => void, browser: BrowserInstall | null = findBrowser()): Promise<number> {
+  if (!browser) throw new Error("no headless browser is installed on this machine")
+  const { scale, extraFontCss, band: _band, ...renderOptions } = options
+  const html = boardDocumentHtml(board, { ...renderOptions, fontCss: canvasFontCss() + (extraFontCss ?? "") })
+  const root = board.nodes[0]!
+  const width = Math.max(1, Math.round(root.w ?? 1))
+  const hugV = root.layoutSizingVertical === "HUG" || !(root.h && root.h > 0)
+  return canvasBrowser.picture(browser, html, { width, height: hugV ? MAX_H : Math.max(1, Math.round(root.h ?? 1)), scale: scale ?? 1 }, async (page) => {
+    let total = Math.round((await page.evaluate<{ boxes: Record<string, number[]> }>(MEASURE)).boxes[root.id]?.[3] ?? root.h ?? 1)
+    if (hugV) { total = Math.max(1, Math.min(MAX_H, total)); await page.resize(total) }
+    const step = Math.max(1, Math.round(bandHeight))
+    for (let index = 0, top = 0; top < total; index++, top += step) {
+      const height = Math.min(step, total - top)
+      onBand(index, { png: await page.screenshot({ top, height }), width, height, total })
+    }
+    return total
+  })
 }
 
 const isLeafy = (n: CanvasNode): boolean => n.type === "TEXT" || n.type === "INSTANCE" || !!n.gora?.role || !!n.gora?.icon || (n.interactions?.length ?? 0) > 0 || (n.fills ?? []).some((f) => f.type === "IMAGE")
@@ -88,6 +132,6 @@ export async function contactSheetPng(items: readonly SheetItem[], theme: "light
   const dark = theme === "dark"
   const cells = items.map((i, k) => `<div style="width:${cell}px"><img src="data:image/png;base64,${i.png.toString("base64")}" style="display:block;width:${cell}px;height:${scaled[k]}px;border-radius:6px;outline:1px solid ${dark ? "#3a3d45" : "#d4d7de"}"><div style="height:${label}px;line-height:${label}px;font:600 11px 'PT Sans',sans-serif;color:${dark ? "#c8ccd4" : "#3a3f4b"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(i.label)}</div></div>`).join("")
   const html = `<!doctype html><meta charset="utf-8"><body style="margin:0;background:${dark ? "#0b0c0e" : "#eceef2"}"><div style="padding:${pad}px;display:grid;grid-template-columns:repeat(${cols},${cell}px);gap:${gap}px;align-items:start">${cells}</div>`
-  const { png } = await captureDetailed({ target: { kind: "html", html }, width, height, fullPage: false, allowFile: () => false, isAllowedUrlHost: async () => false, timeoutMs: 60_000 }, browser)
+  const png = await canvasBrowser.picture(browser, html, { width, height, scale: 1 }, (page) => page.screenshot())
   return { png, width, height }
 }

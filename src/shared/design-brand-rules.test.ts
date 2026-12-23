@@ -31,7 +31,7 @@ describe("brand rule catalogue", () => {
     const sev = (id: string) => DESIGN_CHECKS.find((c) => c.id === id)
     expect(sev("brand.rationale")).toMatchObject({ stage: 1, severity: "block" })
     expect(sev("brand.complete")).toMatchObject({ stage: 1, severity: "block" })
-    expect(sev("brand.effects")).toMatchObject({ stage: 1, severity: "block" })
+    expect(sev("brand.effects")).toMatchObject({ stage: 1, severity: "warn" })
     expect(sev("brand.accent-default")).toMatchObject({ stage: 1, severity: "block" })
     expect(sev("brand.generic")).toMatchObject({ stage: 1, severity: "warn" })
     expect(sev("brand.rationale-quality")).toMatchObject({ stage: 1, severity: "warn" })

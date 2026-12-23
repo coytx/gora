@@ -9,18 +9,20 @@
  * Everything is written through the design layer's atomic writer (writeDesignAtomic: the lock per working copy, no symlink on the way,
  * temporary file and rename). Reading never throws for a bad file: it is a gap and the rest loads. Pure node (no electron, no database).
  */
+import { parsePlan, type DesignPlan } from "../../../shared/design-canvas/plan"
 import { createHash, randomBytes } from "node:crypto"
 import { lstat, mkdir, readdir, readFile, rename, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { DESIGN_DIR, isDotted, isSlug } from "../../../shared/design"
 import {
-  boardFileName, CANVAS_DIR, idToFile, CANVAS_LIMITS, parseBoard, parseIndex, parseRecord, parseVariables, serializeBoard, serializeIndex, serializeRecord, serializeVariables,
+  boardFileName, CANVAS_DIR, headerLine, idToFile, CANVAS_LIMITS, parseBoard, parseIndex, parseRecord, parseVariables, serializeBoard, serializeIndex, serializeRecord, serializeVariables,
   type FrameIssue,
 } from "../../../shared/design-canvas/format"
 import { parseFrame } from "../../../shared/design-canvas/format-v1"
 import { migrateV1Frame } from "../../../shared/design-canvas/migrate-v1"
 import { mediaRefsOf } from "../../../shared/design-canvas/media"
 import { emptyDocument, type Board, type CanvasDocument, type ComponentMeta, type StyleMeta } from "../../../shared/design-canvas/model"
+import { forgetReadings, remember, sharedReading } from "./read-cache"
 import { DesignStoreError, plainEntry, realRootOf, withDesignLock, writeDesignAtomic, type DesignGap } from "./store"
 
 const GAP_CAP = 60
@@ -47,6 +49,18 @@ export async function canvasDir(root: string): Promise<string | null> {
 
 const keyOf = (st: { mtimeMs: number; size: number }): string => `${Math.round(st.mtimeMs)}-${st.size}`
 
+/** The plan of the product beside the boards (`shared/design-canvas/plan.ts`); null when there is none. */
+export async function readPlan(root: string): Promise<DesignPlan | null> {
+  const dir = await canvasDir(root)
+  return dir ? parsePlan(await readSmall(dir, "plan.json")) : null
+}
+
+/** Only the variables of the canvas (the brand sync needs nothing else: it used to read and parse every board for them). */
+export async function readCanvasVariables(root: string): Promise<CanvasDocument["variables"] | null> {
+  const dir = await canvasDir(root)
+  return dir ? parseVariables(await readSmall(dir, "variables.json")) : null
+}
+
 async function readSmall(dir: string, name: string): Promise<string | null> {
   try {
     const f = join(dir, name)
@@ -56,7 +70,45 @@ async function readSmall(dir: string, name: string): Promise<string | null> {
   } catch { return null }
 }
 
-export async function readCanvas(root: string): Promise<LoadedCanvas> {
+/**
+ * Parsed board files, by path. Parsing is the expensive part of reading a canvas (a schema check of every node), and every canvas
+ * tool call, every sync of the screens and every poll after a change read the whole canvas again: with some fifty boards that kept
+ * the server's only thread busy most of the time, and everything else waited behind it. A file is parsed again only when it changed
+ * (inode, times, size: a write is a new file renamed in place).
+ */
+interface ParsedFile { stamp: string; bytes: number; board: Board; errors: FrameIssue[]; warnings: FrameIssue[] }
+const parsedFiles = new Map<string, ParsedFile>()
+let parsedBytes = 0
+const PARSED_MAX_FILES = 1500
+const PARSED_MAX_BYTES = 128 * 1024 * 1024
+
+const stampOf = (st: { ino: number; mtimeMs: number; ctimeMs: number; size: number }): string => `${st.ino}-${st.mtimeMs}-${st.ctimeMs}-${st.size}`
+
+function keepParsed(abs: string, entry: ParsedFile): void {
+  const old = parsedFiles.get(abs)
+  if (old) { parsedBytes -= old.bytes; parsedFiles.delete(abs) }
+  parsedFiles.set(abs, entry)
+  parsedBytes += entry.bytes
+  while (parsedFiles.size > PARSED_MAX_FILES || (parsedBytes > PARSED_MAX_BYTES && parsedFiles.size > 1)) {
+    const first = parsedFiles.keys().next().value as string
+    parsedBytes -= parsedFiles.get(first)!.bytes
+    parsedFiles.delete(first)
+  }
+}
+
+/** A copy of parsed JSON (plain objects, arrays, scalars): several times cheaper than `structuredClone`, which serializes. */
+export function copyPlain<T>(value: T): T {
+  if (typeof value !== "object" || value === null) return value
+  if (Array.isArray(value)) return value.map(copyPlain) as T
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(value)) out[key] = copyPlain((value as Record<string, unknown>)[key])
+  return out as T
+}
+
+/** The whole canvas, the caller's own copy: it may be changed (the tools edit it and write it back). */
+export const readCanvas = (root: string): Promise<LoadedCanvas> => loadCanvas(root, true)
+
+async function loadCanvas(root: string, own: boolean): Promise<LoadedCanvas> {
   const out: LoadedCanvas = { doc: emptyDocument(), files: [], gaps: [] }
   const gap = (path: string, message: string) => { if (out.gaps.length < GAP_CAP) out.gaps.push({ path, message }) }
   const dir = await canvasDir(root)
@@ -73,22 +125,30 @@ export async function readCanvas(root: string): Promise<LoadedCanvas> {
     try {
       const st = await lstat(abs)
       if (st.size > CANVAS_LIMITS.fileBytes) { gap(rel, `file is larger than ${CANVAS_LIMITS.fileBytes} bytes; not read`); return }
-      const text = await readFile(abs, "utf8")
-      if (v1) {
-        const parsed = parseFrame(text)
-        if (!parsed.frame) { gap(rel, `v1 frame: ${parsed.errors[0]?.message ?? "unreadable"}`); return }
-        const board = migrateV1Frame(parsed.frame)
-        doc.boards.push(board)
-        boards++
-        out.files.push({ id: board.header.id, page: "v1", path: rel, key: keyOf(st), errors: parsed.errors, warnings: parsed.warnings, v1: true })
-        return
+      const stamp = stampOf(st)
+      let hit = parsedFiles.get(abs)
+      if (hit?.stamp === stamp) keepParsed(abs, hit)
+      else {
+        const text = await readFile(abs, "utf8")
+        if (v1) {
+          const parsed = parseFrame(text)
+          if (!parsed.frame) { gap(rel, `v1 frame: ${parsed.errors[0]?.message ?? "unreadable"}`); return }
+          hit = { stamp, bytes: text.length, board: migrateV1Frame(parsed.frame), errors: parsed.errors, warnings: parsed.warnings }
+        } else {
+          const parsed = parseBoard(text)
+          if (!parsed.board) { gap(rel, `line ${parsed.errors[0]?.line ?? 1}: ${parsed.errors[0]?.message ?? "unreadable"}`); return }
+          hit = { stamp, bytes: text.length, board: parsed.board, errors: parsed.errors, warnings: parsed.warnings }
+        }
+        keepParsed(abs, hit)
       }
-      const parsed = parseBoard(text)
-      if (!parsed.board) { gap(rel, `line ${parsed.errors[0]?.line ?? 1}: ${parsed.errors[0]?.message ?? "unreadable"}`); return }
-      doc.boards.push(parsed.board)
+      // the kept board is never handed out to be changed
+      const board = own ? copyPlain(hit.board) : hit.board
+      const errors = own ? copyPlain(hit.errors) : hit.errors
+      const warnings = own ? copyPlain(hit.warnings) : hit.warnings
+      doc.boards.push(board)
       boards++
-      out.files.push({ id: parsed.board.header.id, page: parsed.board.header.page || fallbackPage, path: rel, key: keyOf(st), errors: parsed.errors, warnings: parsed.warnings, v1: false })
-      for (const e of parsed.errors.slice(0, 3)) gap(rel, `line ${e.line}: ${e.message}`)
+      out.files.push({ id: board.header.id, page: v1 ? "v1" : board.header.page || fallbackPage, path: rel, key: keyOf(st), errors, warnings, v1 })
+      if (!v1) for (const e of errors.slice(0, 3)) gap(rel, `line ${e.line}: ${e.message}`)
     } catch { gap(rel, "the file cannot be read") }
   }
   // v2 boards, page by page
@@ -149,6 +209,7 @@ export async function writeParsedBoard(root: string, pageDir: string, board: Boa
     await writeDesignAtomic(root, path, canonical, CANVAS_LIMITS.fileBytes)
     for (const f of stale) await rm(join(folder!, f)).catch(() => undefined)
   })
+  forgetReadings(root)
   return { path, text: canonical, board, warnings }
 }
 
@@ -211,6 +272,7 @@ export async function writeCanvasDocument(root: string, doc: CanvasDocument, opt
       if (left) await rm(left, { recursive: true, force: true }).catch(() => undefined)
     }
   })
+  forgetReadings(root)
   return { boards: files.length, skipped, removed }
 }
 
@@ -222,33 +284,75 @@ async function mkdirEmpty(path: string): Promise<string> { await mkdir(path, { r
  * A cheap fingerprint of the canvas on disk: the stat of the four metadata files and of every board file, no content read. The editor
  * polls this and asks for the document only when it changes, then only for the boards whose key changed (`canvasDoc` with `known`).
  */
-export async function canvasRevision(root: string): Promise<{ rev: string; files: Record<string, string> }> {
+export const canvasRevision = sharedReading(async (root: string): Promise<{ rev: string; files: Record<string, string> }> => {
   const dir = await canvasDir(root)
   const files: Record<string, string> = {}
   if (!dir) return { rev: "empty", files }
-  for (const name of ["index.json", "variables.json", "components.json", "styles.json"]) {
-    const st = await lstat(join(dir, name)).catch(() => null)
-    if (st?.isFile()) files[name] = keyOf(st)
-  }
+  const found: Array<[string, string]> = ["index.json", "variables.json", "components.json", "styles.json"].map((name) => [name, join(dir, name)])
   const list = (rel: string) => readdir(join(dir, rel), { withFileTypes: true }).catch(() => [])
   for (const pageDir of await list("pages")) {
     if (!pageDir.isDirectory() || !PAGE_DIR_RE.test(pageDir.name)) continue
     for (const f of await list(`pages/${pageDir.name}`)) {
-      if (!f.isFile() || !f.name.endsWith(".jsonl")) continue
-      const st = await lstat(join(dir, "pages", pageDir.name, f.name)).catch(() => null)
-      if (st) files[`${CANVAS_DIR}/pages/${pageDir.name}/${f.name}`] = keyOf(st)
+      if (f.isFile() && f.name.endsWith(".jsonl")) found.push([`${CANVAS_DIR}/pages/${pageDir.name}/${f.name}`, join(dir, "pages", pageDir.name, f.name)])
     }
   }
   for (const app of await list("")) {
     if (["pages", "media"].includes(app.name) || app.name.startsWith(".") || !app.isDirectory() || !isSlug(app.name)) continue
     for (const f of await list(app.name)) {
-      if (!f.isFile() || !f.name.endsWith(".jsonl")) continue
-      const st = await lstat(join(dir, app.name, f.name)).catch(() => null)
-      if (st) files[`${CANVAS_DIR}/${app.name}/${f.name}`] = keyOf(st)
+      if (f.isFile() && f.name.endsWith(".jsonl")) found.push([`${CANVAS_DIR}/${app.name}/${f.name}`, join(dir, app.name, f.name)])
     }
+  }
+  for (let i = 0; i < found.length; i += 16) {
+    await Promise.all(found.slice(i, i + 16).map(async ([key, path]) => {
+      const st = await lstat(path).catch(() => null)
+      if (st?.isFile()) files[key] = keyOf(st)
+    }))
   }
   const rev = createHash("sha1").update(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${k}=${v}`).join("\n")).digest("hex").slice(0, 16)
   return { rev, files }
+})
+
+const canvases = new Map<string, { rev: string; loaded: LoadedCanvas }>()
+
+/** `readCanvas` for the polled reads: boards are parsed again only when the revision changed. The document is shared, do not modify it. */
+export const readCanvasShared = sharedReading(async (root: string): Promise<{ rev: string; loaded: LoadedCanvas }> => {
+  // the revision is taken first: a change made during the reading shows as a new one next time
+  const { rev } = await canvasRevision(root)
+  const hit = canvases.get(root)
+  if (hit?.rev === rev) return remember(canvases, root, hit, 4)
+  return remember(canvases, root, { rev, loaded: await loadCanvas(root, false) }, 4)
+})
+
+export interface BoardMove { id: string; x: number; y: number; section?: string | null }
+/**
+ * Boards get another place (and section): only the header line of each file is written anew, the drawing below it is not touched. Answers with
+ * the new keys of those files, so whoever moved them needs not fetch them again. A board that is gone or of the first format is skipped.
+ */
+export async function placeCanvasBoards(root: string, moves: readonly BoardMove[]): Promise<{ rev: string; keys: Record<string, string>; moved: number }> {
+  const dir = await canvasDir(root)
+  const loaded = await loadCanvas(root, false)
+  const files = new Map(loaded.files.filter((f) => !f.v1).map((f) => [f.id, f] as const))
+  const boards = new Map(loaded.doc.boards.map((b) => [b.header.id, b] as const))
+  const written: string[] = []
+  for (const m of moves) {
+    const file = files.get(m.id), board = boards.get(m.id)
+    if (!dir || !file || !board) continue
+    const header = { ...board.header, x: m.x, y: m.y }
+    if (m.section === null) delete header.section
+    else if (m.section !== undefined) header.section = m.section
+    if (headerLine(header) === headerLine(board.header)) continue
+    const abs = join(dir, file.path.slice(CANVAS_DIR.length + 1))
+    const text = await readFile(abs, "utf8")
+    const end = text.indexOf("\n")
+    if (end < 0) continue
+    await withDesignLock(root, () => writeDesignAtomic(root, file.path, headerLine(header) + text.slice(end), CANVAS_LIMITS.fileBytes))
+    const st = await lstat(abs)
+    keepParsed(abs, { stamp: stampOf(st), bytes: text.length, board: { header, nodes: board.nodes }, errors: file.errors, warnings: file.warnings })
+    written.push(file.path)
+  }
+  if (written.length) forgetReadings(root)
+  const now = await canvasRevision(root)
+  return { rev: now.rev, keys: Object.fromEntries(written.flatMap((p) => (now.files[p] ? [[p, now.files[p]!]] : []))), moved: written.length }
 }
 
 export async function deleteCanvasBoard(root: string, pageDir: string, board: Pick<Board["header"], "id" | "name">): Promise<boolean> {
@@ -261,6 +365,7 @@ export async function deleteCanvasBoard(root: string, pageDir: string, board: Pi
     if (!e) return false
     if (!e.isFile) throw new DesignStoreError("UNSAFE", "A folder is in the way of the file")
     await rm(target)
+    forgetReadings(root)
     return true
   })
 }

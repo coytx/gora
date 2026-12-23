@@ -18,6 +18,8 @@ interface AgentUserQuestionProps {
 
 export interface AgentUserQuestionHandle {
   getAnswers: () => Record<string, string>
+  /** The question on screen: text typed in the composer answers this one. */
+  getCurrentQuestion: () => string | null
 }
 
 export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentUserQuestionProps>(
@@ -32,25 +34,33 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
   const { questions, toolUseId } = pendingQuestions
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0)
   const [answers, setAnswers] = useState<Record<string, string[]>>({})
+  /** «Свой вариант» per question. Single-select keeps either an option or the own text (the last touched wins), multi-select keeps both. */
+  const [ownAnswers, setOwnAnswers] = useState<Record<string, string>>({})
+  const ownInputRef = useRef<HTMLInputElement>(null)
   const [focusedOptionIndex, setFocusedOptionIndex] = useState(0)
   const [isVisible, setIsVisible] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const prevIndexRef = useRef(currentQuestionIndex)
   const prevToolUseIdRef = useRef(toolUseId)
 
+  /** One question's answer the way the agent's tool expects it: its options, then the own text as «Other: …». */
+  const answerOf = (questionText: string): string => {
+    const own = ownAnswers[questionText]?.trim()
+    return [...(answers[questionText] || []), ...(own ? [`Other: ${own}`] : [])].join(", ")
+  }
+
   // Expose getAnswers method to parent via ref
   useImperativeHandle(ref, () => ({
     getAnswers: () => {
       const formattedAnswers: Record<string, string> = {}
       for (const question of questions) {
-        const selected = answers[question.question] || []
-        if (selected.length > 0) {
-          formattedAnswers[question.question] = selected.join(", ")
-        }
+        const answer = answerOf(question.question)
+        if (answer) formattedAnswers[question.question] = answer
       }
       return formattedAnswers
-    }
-  }), [answers, questions])
+    },
+    getCurrentQuestion: () => questions[currentQuestionIndex]?.question ?? null,
+  }), [answers, ownAnswers, questions, currentQuestionIndex])
 
   // Reset when toolUseId changes (new question set)
   useEffect(() => {
@@ -58,6 +68,7 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
       setIsSubmitting(false)
       setCurrentQuestionIndex(0)
       setAnswers({})
+      setOwnAnswers({})
       setFocusedOptionIndex(0)
       prevToolUseIdRef.current = toolUseId
     }
@@ -116,6 +127,8 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
         }
       })
 
+      if (!allowMultiple) setOwnAnswers((prev) => ({ ...prev, [questionText]: "" }))
+
       // For single-select questions, auto-advance to next question
       if (!allowMultiple && !isLastQuestion) {
         setTimeout(() => {
@@ -126,6 +139,12 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
     },
     [questions],
   )
+
+  const handleOwnChange = (value: string) => {
+    if (!currentQuestion) return
+    setOwnAnswers((prev) => ({ ...prev, [currentQuestion.question]: value }))
+    if (!currentQuestion.multiSelect && value.trim()) setAnswers((prev) => ({ ...prev, [currentQuestion.question]: [] }))
+  }
 
   const handlePrevious = () => {
     if (currentQuestionIndex > 0) {
@@ -144,8 +163,7 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
   const handleContinue = useCallback(() => {
     if (isSubmitting) return
 
-    const currentAnswer = answers[currentQuestion?.question] || []
-    if (currentAnswer.length === 0) return
+    if (!answerOf(currentQuestion?.question)) return
 
     if (currentQuestionIndex < questions.length - 1) {
       setCurrentQuestionIndex(currentQuestionIndex + 1)
@@ -153,15 +171,14 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
     } else {
       // On the last question, validate ALL questions are answered before submit
       const allAnswered = questions.every(
-        (q) => (answers[q.question] || []).length > 0,
+        (q) => !!answerOf(q.question),
       )
       if (allAnswered) {
         setIsSubmitting(true)
         // Convert answers to SDK format: { questionText: label } or { questionText: "label1, label2" } for multiSelect
         const formattedAnswers: Record<string, string> = {}
         for (const question of questions) {
-          const selected = answers[question.question] || []
-          formattedAnswers[question.question] = selected.join(", ")
+          formattedAnswers[question.question] = answerOf(question.question)
         }
         onAnswer(formattedAnswers)
       }
@@ -169,6 +186,7 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
   }, [
     onAnswer,
     answers,
+    ownAnswers,
     currentQuestionIndex,
     questions,
     currentQuestion?.question,
@@ -186,10 +204,9 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
     return String(index + 1)
   }
 
-  const currentQuestionHasAnswer =
-    (answers[currentQuestion?.question] || []).length > 0
+  const currentQuestionHasAnswer = !!answerOf(currentQuestion?.question)
   const allQuestionsAnswered = questions.every(
-    (q) => (answers[q.question] || []).length > 0,
+    (q) => !!answerOf(q.question),
   )
   const isLastQuestion = currentQuestionIndex === questions.length - 1
 
@@ -209,7 +226,8 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
 
       if (e.key === "ArrowDown") {
         e.preventDefault()
-        if (focusedOptionIndex < currentOptions.length - 1) {
+        // The row after the options is «Свой вариант».
+        if (focusedOptionIndex < currentOptions.length) {
           setFocusedOptionIndex(focusedOptionIndex + 1)
         } else if (currentQuestionIndex < questions.length - 1) {
           setCurrentQuestionIndex(currentQuestionIndex + 1)
@@ -223,7 +241,7 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
           const prevQuestionOptions =
             questions[currentQuestionIndex - 1]?.options || []
           setCurrentQuestionIndex(currentQuestionIndex - 1)
-          setFocusedOptionIndex(prevQuestionOptions.length - 1)
+          setFocusedOptionIndex(prevQuestionOptions.length)
         }
       } else if (e.key === "Enter") {
         e.preventDefault()
@@ -235,6 +253,8 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
             currentOptions[focusedOptionIndex].label,
             currentQuestionIndex,
           )
+        } else {
+          ownInputRef.current?.focus()
         }
       } else if (e.key >= "1" && e.key <= "9") {
         const numberIndex = parseInt(e.key, 10) - 1
@@ -246,6 +266,9 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
             currentQuestionIndex,
           )
           setFocusedOptionIndex(numberIndex)
+        } else if (numberIndex === currentOptions.length) {
+          e.preventDefault()
+          ownInputRef.current?.focus()
         }
       }
     }
@@ -377,6 +400,48 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
               </button>
             )
           })}
+
+          {/* The owner's own answer to this question */}
+          <label
+            className={cn(
+              "w-full flex items-center gap-3 p-2 rounded-md transition-colors cursor-text",
+              focusedOptionIndex === currentOptions.length ? "bg-muted/70" : "hover:bg-muted/50",
+              isSubmitting && "opacity-50",
+            )}
+          >
+            <span
+              className={cn(
+                "flex-shrink-0 w-5 h-5 rounded-sm flex items-center justify-center text-meta font-medium transition-colors",
+                ownAnswers[currentQuestion?.question]?.trim() ? "bg-foreground text-background" : "bg-muted text-muted-foreground",
+              )}
+            >
+              {getOptionNumber(currentOptions.length)}
+            </span>
+            <input
+              ref={ownInputRef}
+              value={ownAnswers[currentQuestion?.question] ?? ""}
+              onChange={(e) => handleOwnChange(e.target.value)}
+              onFocus={() => setFocusedOptionIndex(currentOptions.length)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === "Enter") {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (!currentQuestionHasAnswer) return
+                  if (!isLastQuestion) e.currentTarget.blur()
+                  handleContinue()
+                } else if (e.key === "Escape") {
+                  e.stopPropagation()
+                  e.currentTarget.blur()
+                }
+              }}
+              disabled={isSubmitting}
+              maxLength={4000}
+              aria-label={t("chatTools.userQuestion.own")}
+              placeholder={t("chatTools.userQuestion.own")}
+              className="flex-1 min-w-0 bg-transparent text-caption font-medium text-foreground placeholder:text-muted-foreground outline-none"
+            />
+          </label>
         </div>
       </div>
 
@@ -396,7 +461,7 @@ export const AgentUserQuestion = memo(forwardRef<AgentUserQuestionHandle, AgentU
           onClick={handleContinue}
           disabled={
             isSubmitting ||
-            hasCustomText ||
+            (hasCustomText && isLastQuestion) ||
             (isLastQuestion ? !allQuestionsAnswered : !currentQuestionHasAnswer)
           }
           className="h-6 text-meta px-3 rounded-md"

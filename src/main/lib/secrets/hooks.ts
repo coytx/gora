@@ -4,7 +4,7 @@
  *    tool's output, so what a built-in tool already printed is not recoverable: denial is the only lever.
  *  - PostToolUse redacts the output of MCP tools (updatedMCPToolOutput works for mcp__* tools only).
  */
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { eq } from "drizzle-orm"
 import { getRuntime } from "../../runtime"
 import { getDatabase, subChats } from "../db"
@@ -55,6 +55,17 @@ function ownArtifactsDirs(chatId: string): string[] {
   }
 }
 
+/**
+ * Where all projects of a server live: nothing may search it as a whole (wide-search.ts). The same folder as `filesRootPath()`. On the
+ * owner's own computer there is no such storage.
+ */
+function storageRoots(): string[] {
+  const { host } = getRuntime()
+  if (host.kind !== "node-server") return []
+  const files = resolve(process.env.GORA_FILES_ROOT ?? join(dirname(host.paths.profileRoot), "files"))
+  return [join(files, "workspaces"), files, host.paths.profileRoot]
+}
+
 export function guardContextFor(chatId: string, cwd: string, subChatId?: string): GuardContext {
   const paths = getRuntime().host.paths
   let names: string[] = []
@@ -71,6 +82,7 @@ export function guardContextFor(chatId: string, cwd: string, subChatId?: string)
     scope,
     scopeFailed,
     cwd,
+    wideRoots: storageRoots(),
     protectedDirs: [paths.data, paths.claudeSessions, paths.logs, safeArtifactsRoot()].filter(Boolean),
     allowedSubdirs: ALLOWED_SUBDIRS,
     ownDirs: ownPastedDirs(chatId, paths.claudeSessions),

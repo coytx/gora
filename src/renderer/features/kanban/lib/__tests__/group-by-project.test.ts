@@ -12,9 +12,9 @@ describe("buildLanes", () => {
     const lanes = buildLanes([card("a", "done", 3), card("a", "in-progress", 1), card("a", "draft", 2), card("b", "needs-input", 1)])
     expect(lanes.map((lane) => lane.key).sort()).toEqual(["a", "b"])
     const a = lanes.find((lane) => lane.key === "a")!
-    expect(a.counts).toEqual({ draft: 1, "in-progress": 1, "needs-input": 0, done: 1 })
+    expect(a.counts).toEqual({ draft: 1, "in-progress": 1, "needs-input": 0, unfinished: 0, done: 1 })
     expect(a.total).toBe(3)
-    expect(Object.keys(a.cards)).toEqual(["draft", "in-progress", "needs-input", "done"])
+    expect(Object.keys(a.cards)).toEqual(["draft", "in-progress", "needs-input", "unfinished", "done"])
     expect(a.name).toBe("A")
     expect(buildLanes([])).toEqual([])
   })

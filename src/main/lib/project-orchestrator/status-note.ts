@@ -14,6 +14,8 @@ export function postOrchestratorStatus(orchestratorChatId: string, text: string)
     if (!subChat) return false
     appendSubChatMessages(getSqlite(), {
       subChatId: subChat.id,
+      // added inside SQLite: a main chat of tens of megabytes is not parsed and written back for one line
+      returnMessages: false,
       messages: [{ id: randomUUID(), role: "assistant", parts: [{ type: "text", text }], metadata: { gora: "status", origin: { kind: "agent", status: "info" } } }],
     })
     return true

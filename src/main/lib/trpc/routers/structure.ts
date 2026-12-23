@@ -18,6 +18,7 @@ import { loadSnapshot } from "../../structure/kv-store"
 import { buildFlowViewFor, buildMapFor, buildProcessesFor, buildStructureView, draftModeOf } from "../../structure/view"
 import { buildMissing, planBuildPreview } from "../../structure/plan-build"
 import { defaultBuildDeps } from "../../structure/plan-build-default"
+import { revAnswer } from "../../design/read-cache"
 import { defaultBranchDeps } from "../../project-branches/default-deps"
 import { findBranch, listProjectBranches } from "../../project-branches/list"
 import { MAIN_BRANCH_ID } from "../../../../shared/project-branches"
@@ -49,9 +50,9 @@ function editProcess(id: string, processId: string, patch: { ownerName?: string;
 
 export const structureRouter = router({
   ...scannerGapsProcedures,
-  get: publicProcedure.input(z.object({ projectId, branch }).strict()).query(({ ctx, input }) => {
+  get: publicProcedure.input(z.object({ projectId, branch, revOnly: z.boolean().optional() }).strict()).query(({ ctx, input }) => {
     projectOf(ctx, input.projectId)
-    return buildStructureView(input.projectId, undefined, {}, input.branch)
+    return revAnswer(buildStructureView(input.projectId, undefined, {}, input.branch), input.revOnly)
   }),
 
   getMode: publicProcedure.input(z.object({ projectId }).strict()).query(({ ctx, input }) => {

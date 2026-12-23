@@ -33,7 +33,10 @@ install -d -o gora -g gora "$COPY" "$COPY/profile" "$COPY/files"
 
 log "database -> $COPY/agents.db"
 rm -f "$COPY/agents.db.new"
-as_gora sqlite3 "$PROFILE/data/agents.db" ".backup '$COPY/agents.db.new'"
+# VACUUM INTO, not .backup: .backup restarts from page 1 whenever the live server writes,
+# so on a busy multi-GB database it may never finish and floods the disk. VACUUM INTO
+# copies one consistent snapshot in a single pass.
+as_gora sqlite3 "$PROFILE/data/agents.db" "VACUUM INTO '$COPY/agents.db.new'"
 [ "$(as_gora sqlite3 "$COPY/agents.db.new" 'PRAGMA integrity_check;')" = ok ] || die "the database copy failed integrity_check"
 mv -f "$COPY/agents.db.new" "$COPY/agents.db"
 
@@ -55,4 +58,6 @@ if [ "$WITH_FILES" = 1 ]; then
 fi
 
 printf 'database and profile: %s\nfiles: %s\n' "$(date -Is)" "${FILES_AT:-never}" > "$COPY/updated"
-log "backup complete ($(du -sh "$COPY" | cut -f1))"
+# No size here: `du` over the whole copy (millions of files on slow disks) took ten minutes and more, and before a
+# deploy the server waits in drain mode for this script to end.
+log "backup complete"

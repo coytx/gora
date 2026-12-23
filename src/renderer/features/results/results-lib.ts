@@ -61,7 +61,7 @@ export function isOpenCard(card: Pick<ResultCardView, "state" | "applied">): boo
 }
 
 /** Keys and params for the one line that says why the work did not go into the site; the packs word it. */
-export function applyErrorLine(error: Pick<ApplyErrorView, "code" | "conflicts" | "message" | "agentAsked">): { key: string; params?: Record<string, string>; agentAsked: boolean } {
+export function applyErrorLine(error: Pick<ApplyErrorView, "code" | "conflicts" | "message" | "agentAsked" | "gaveUp">): { key: string; params?: Record<string, string>; agentAsked: boolean } {
   switch (error.code) {
     case "conflict": {
       const names = [...new Set(error.conflicts.map((file) => file.split("/").pop() || file))]
@@ -71,7 +71,12 @@ export function applyErrorLine(error: Pick<ApplyErrorView, "code" | "conflicts" 
     }
     case "main-dirty":
       return { key: "chat.preview.results.applyMainDirty", agentAsked: false }
+    case "made-up":
+      // The message is the name of the other chat of the chain whose items wait
+      return error.message ? { key: "chat.preview.results.applyMadeUpIn", params: { name: error.message }, agentAsked: false } : { key: "chat.preview.results.applyMadeUp", agentAsked: false }
+    case "unfinished":
+      return { key: "chat.preview.results.applyUnfinished", agentAsked: false }
     default:
-      return error.message ? { key: "chat.preview.results.applyFailed", params: { message: error.message }, agentAsked: false } : { key: "chat.preview.results.applyFailedNoMessage", agentAsked: false }
+      return error.message ? { key: error.gaveUp ? "chat.preview.results.applyFailedGaveUp" : "chat.preview.results.applyFailed", params: { message: error.message }, agentAsked: false } : { key: "chat.preview.results.applyFailedNoMessage", agentAsked: false }
   }
 }

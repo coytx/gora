@@ -67,8 +67,7 @@ import {
   type RuntimeSecrets,
 } from "./definitions"
 import { childQuestionScope, clearPendingApprovals } from "../claude/approvals"
-import { applyAcpMode, usesGoraModes } from "./modes"
-import { permissionPolicyFor } from "./permissions"
+import { applyAcpMode, hasOwnModes, PLAN_MODE_PROMPT, turnPolicy } from "./modes"
 import { specForProvider } from "../../acp-agents/specs"
 import { canTakeImages, readAcpCaps } from "../../acp-agents/capabilities"
 import type { AcpCaps } from "../../../../shared/acp-agent-spec"
@@ -99,6 +98,7 @@ import { buildProjectTurnContext } from "../../project-orchestrator/context"
 import { taskEffortSelection } from "../../../../shared/task-effort"
 import { taskChatReasoning } from "../../project-orchestrator/task-reasoning"
 import { isRequestedCancel } from "../../runs/cancel-intent"
+import { withCodeTool } from "../../code-mode"
 
 export const acpChatInputSchema = engineTurnInputSchema.extend({
   /** Per-turn id minted by the transport; becomes `runs.id`. */
@@ -285,6 +285,7 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
             engine: input.engine, cwd: scope.cwd, projectPath: input.projectPath, model: resolvedModel, secrets, sessionName: input.subChatId, hub: hubChat,
           }, resumeSessionId)
       latestSessionId = provider.getSessionId() || resumeSessionId
+      let planAdvisory: string | null = null
       // What the agent says on stderr, for the first-output watchdog's message.
       run.recordDiagnostics?.(() => acpAgentLogTail(provider))
       /** Set when the stream is stopped to run the turn again: its answer is carried on, not saved. */
@@ -310,7 +311,7 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
         mode: input.mode,
         noPreview: hubChat,
         signal: abortController.signal,
-      }, {
+      }, withCodeTool({
         // The tools of the plugins' remote servers (the hub is their only client; nothing of a credential reaches this engine).
         ...(!hubChat && input.mode !== "plan" && !isLockedTurn(input.deviceContext) && !isPrivateSession(scope.cwd, input.chatId)
           ? await hubAiSdkTools({ projectPath: resolveProjectPathFromWorktree(scope.cwd) || scope.cwd, signal: abortController.signal }) : {}),
@@ -325,7 +326,7 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
               engine: definition.workspaceEngine,
             }, tracesEnabled ? { traceScope } : undefined)
           : {}),
-      }, wireModelId)
+      }, { cwd: scope.cwd, signal: abortController.signal }), wireModelId)
 
       // The session exists from here (initSession ran above). It is recorded now,
       // not with the outcome: a turn that ends without an answer still tells the
@@ -338,15 +339,18 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
       // Questions of the agent go to the owner of this turn; a cancel reaches the agent.
       agent?.release()
       agent = bindAcpTurnClient(provider, { subChatId: input.subChatId, emit: safeEmit, ...(hookGate ? { hooks: hookGate } : {}) }, { adopt: adopting })
+      // Gora's plan / agent mode onto the agent's own modes; what no mode of the agent can hold is held by the permission policy.
+      // Before the Docker step: leaving plan mode puts Codex back in its own mode, full access comes after.
+      if (!adopting) {
+        const spec = specForProvider(input.engine)
+        const appliedMode = await applyAcpMode(provider, { engine: input.engine, mode: input.mode, spec, log })
+        agent.setPolicy(turnPolicy(input.engine, spec, input.mode, appliedMode.readOnly))
+        // The read-only mode could not be set: only the instruction and the refused permission requests hold it, and the chat says so.
+        planAdvisory = input.mode === "plan" && hasOwnModes(input.engine) && !appliedMode.readOnly ? tm("srvMisc.acp.planAdvisory") : null
+      }
       // Codex in the Docker runtime needs the adapter's full-access mode (its default sandbox blocks the socket and the network).
       // Not for hub and document chats (no project tools, kept restricted) and not in plan mode.
       if (!adopting && !hubChat && input.mode !== "plan") await applyCodexDockerMode(provider, input.engine, log, codexNeedsFullAccess(input.engine) && !isPrivateSession(scope.cwd, input.chatId))
-      // Gora's plan / agent mode onto the agent's own modes; what no mode of the agent can hold is held by the permission policy.
-      if (!adopting && usesGoraModes(input.engine)) {
-        const spec = specForProvider(input.engine)
-        const appliedMode = await applyAcpMode(provider, { engine: input.engine, mode: input.mode, spec, log })
-        agent.setPolicy(permissionPolicyFor(spec, input.mode, appliedMode.readOnly))
-      }
       // A turn the agent starts on its own later (a background job finished) gets a run of this sub-chat.
       if (!hubChat && !adopting && canFollowAgentTurns(provider)) {
         const base = { chatId: input.chatId, subChatId: input.subChatId, engine: input.engine, cwd: scope.cwd, projectPath: input.projectPath, model: input.model }
@@ -401,7 +405,9 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
         : null
       const prefix = [chatTurn?.block, chatTurn?.digest].filter(Boolean).join("\n\n")
       const guidedPrompt = prefix ? `${prefix}\n\n---\n\n${workspacePrompt}` : workspacePrompt
-      const basePrompt = fanout ? `${ULTRA_FANOUT_GUIDE}\n\n---\n\n${guidedPrompt}` : guidedPrompt
+      const fannedPrompt = fanout ? `${ULTRA_FANOUT_GUIDE}\n\n---\n\n${guidedPrompt}` : guidedPrompt
+      // An agent with modes of its own hears nothing of Gora's plan mode from them: it is told in the turn.
+      const basePrompt = input.mode === "plan" && hasOwnModes(input.engine) && !adopting ? `${PLAN_MODE_PROMPT}\n\n---\n\n${fannedPrompt}` : fannedPrompt
       const modelPrompt = retry
         ? retry.prompt
         : documentPrompt
@@ -474,8 +480,9 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
             }
             const usage = await resolveUsageOnce()
             const withUsage = usage ? { ...responseMessage, metadata: { ...((responseMessage as any)?.metadata || {}), ...usage } } : responseMessage
-            const cleaned = cleanAssistantMessageForPersistence(withUsage)
-            if (!cleaned) return
+            const answer = cleanAssistantMessageForPersistence(withUsage)
+            if (!answer) return
+            const cleaned = planAdvisory ? { ...answer, parts: [{ type: "text", text: planAdvisory }, ...(answer.parts ?? [])] } : answer
             savedParts = Array.isArray(cleaned.parts) ? cleaned.parts : []
             const successful = finishReason !== "error" && !abortController.signal.aborted
             const saved = await turn.saveAssistantMessage(cleaned, {
@@ -497,7 +504,7 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
         },
         onError: (error) => describe(error),
       })
-      return { reader: uiStream.getReader(), resolveUsageOnce, whenSaved, control }
+      return { reader: uiStream.getReader(), resolveUsageOnce, whenSaved, control, planAdvisory }
     }
 
     // Drop this turn's agent (its exit is awaited: the session lock goes with the process) and open again.
@@ -563,6 +570,12 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
       for (const chunk of chunks) {
         if (isAcpOutputChunk(chunk)) hasEmittedContent = true
         safeEmit(chunk?.type === "tool-output-error" && agent ? { ...chunk, errorText: agent.toolFailure(chunk.toolCallId, chunk.errorText) } : chunk)
+        // The advisory line opens the answer on screen too (the saved answer gets it in onFinish).
+        if (chunk?.type === "start" && stream.planAdvisory) {
+          safeEmit({ type: "text-start", id: "plan-advisory" })
+          safeEmit({ type: "text-delta", id: "plan-advisory", delta: stream.planAdvisory })
+          safeEmit({ type: "text-end", id: "plan-advisory" })
+        }
       }
     }
     // After a Stop the AI SDK closes a running tool in the saved partial answer ("Interrupted by user")
@@ -879,11 +892,10 @@ async function runAcpChild(turn: ChildTurn): Promise<void> {
     provider.languageModel(wireModelId)
     await provider.connect()
     childClient = bindAcpTurnClient(provider, { subChatId: childQuestionScope(turn.input.runId), emit: turn.emit, child: { runId: turn.input.runId } })
-    if (usesGoraModes(engine)) {
-      const spec = specForProvider(engine)
-      const appliedMode = await applyAcpMode(provider, { engine, mode: turn.input.mode === "plan" ? "plan" : "agent", spec, log: turn.log })
-      childClient.setPolicy(permissionPolicyFor(spec, turn.input.mode === "plan" ? "plan" : "agent", appliedMode.readOnly))
-    }
+    const childMode = turn.input.mode === "plan" ? "plan" : "agent"
+    const spec = specForProvider(engine)
+    const appliedMode = await applyAcpMode(provider, { engine, mode: childMode, spec, log: turn.log })
+    childClient.setPolicy(turnPolicy(engine, spec, childMode, appliedMode.readOnly))
     if (turn.input.mode !== "plan") await applyCodexDockerMode(provider, engine, turn.log, codexNeedsFullAccess(engine) && !isPrivateSession(turn.input.cwd, turn.input.managedParent?.chatId))
     // The Task's own level (checked against the model at admission) → the agent's thought-level option
     // (Kimi `thinking`) on the session prepareManagedAcpTools just opened. Codex has it in the model id.
@@ -894,7 +906,7 @@ async function runAcpChild(turn: ChildTurn): Promise<void> {
     const fanout = Boolean(selection?.ultra && managedParent && parseModelVariant(engineModelId ?? "").effort !== "ultra")
     const result = streamText({
       model: provider.languageModel(wireModelId),
-      messages: [{ role: "user", content: buildModelMessageContent(turn.input.prompt, turn.input.images, readAcpCaps(engine)) }],
+      messages: [{ role: "user", content: buildModelMessageContent(childMode === "plan" && hasOwnModes(engine) ? `${PLAN_MODE_PROMPT}\n\n---\n\n${turn.input.prompt}` : turn.input.prompt, turn.input.images, readAcpCaps(engine)) }],
       tools: { ...(provider.tools ?? {}), ...managedTools },
       system: managedParent ? [buildDockerGuide(), buildAgentToolsGuide(), await buildRunGuideForCwd(turn.input.cwd), await buildStructureGuideForCwd(turn.input.cwd), fanout ? `${MANAGED_SUBAGENT_GUIDE}\n\n${ULTRA_FANOUT_GUIDE}` : MANAGED_SUBAGENT_GUIDE, routingGuideForChat(turn.input.managedParent?.chatId).trim()].filter(Boolean).join("\n\n") : undefined,
       abortSignal: turn.signal,

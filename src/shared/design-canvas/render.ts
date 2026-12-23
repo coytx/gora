@@ -13,6 +13,7 @@
 import { CANVAS_ICONS } from "./canvas-icons"
 import { FIELD_ORDER, FIELD_SCHEMAS, type Board, type CanvasDocument, type CanvasNode, type Effect, type FieldName, type Paint, type TypeStyle } from "./model"
 import { arcPath, gradientCss, isSkewedLinear, num, polygonPath, px, safePath, solidCss, svgFill, translatePath, type SvgDef } from "./render-svg"
+import { BRAND_COLLECTION_ID } from "./brand-bridge"
 import type { CanvasTheme } from "./tokens"
 import { invLin, isIdentity, linOf } from "./transform"
 import { colorResolver, cssColor, type ColorResolver } from "./variables"
@@ -129,9 +130,24 @@ let loadedFonts: ReadonlySet<string> = new Set()
 const fontEmbedded = (n: CanvasNode): boolean => { const f = n.style?.fontFamily; return !f || f === "PT Sans" || f === "Geist" || loadedFonts.has(f) }
 /** Runs a drawing step with the page's downloaded families known (synchronous, so the module state cannot leak between boards). */
 function withFonts<T>(options: RenderOptions, fn: () => T): T {
-  const prev = loadedFonts
+  const prev = loadedFonts, prevBrand = brandFonts
   loadedFonts = options.fonts && options.fonts.length ? new Set(options.fonts) : new Set()
-  try { return fn() } finally { loadedFonts = prev }
+  brandFonts = brandFontsOf(options.doc?.variables, loadedFonts)
+  try { return fn() } finally { loadedFonts = prev; brandFonts = prevBrand }
+}
+/**
+ * `Geist` is the font of a text nobody chose a font for (the size words, the kit). In a project with a brand it stands for the brand's own
+ * fonts, as soon as the page carries them: the display face from DISPLAY_FROM px up, the text face below.
+ */
+interface BrandFonts { display?: string; body?: string }
+let brandFonts: BrandFonts = {}
+export const DISPLAY_FROM = 24
+function brandFontsOf(vars: CanvasDocument["variables"] | undefined, loaded: ReadonlySet<string>): BrandFonts {
+  const brand = vars?.collections.find((c) => c.id === BRAND_COLLECTION_ID)
+  if (!brand || !loaded.size) return {}
+  const get = (role: string): string | undefined => { const v = brand.variables.find((x) => x.name === `font.${role}`)?.values[brand.defaultModeId]; return typeof v === "string" && loaded.has(v) ? v : undefined }
+  const body = get("body")
+  return { display: get("display") ?? body, body }
 }
 /** The sizing of a node on an axis: the explicit `layoutSizing*`, else what the older fields (`layoutGrow`, `layoutAlign`, the frame's AUTO modes) say. */
 function sizingOf(n: CanvasNode, axis: "h" | "v", parent: Parent | null): Sizing {
@@ -390,7 +406,8 @@ function effectsOf(n: CanvasNode, env: Env, text: boolean, svg: boolean): { shad
 
 // ---- text ----
 /** Only the embedded fonts are drawn, whatever family the file names: an installed font on one side would move boxes there (the family stays in the model for the code). */
-const fontStack = (family: string | undefined): string => (family && family !== "Geist" && loadedFonts.has(family) ? `'${family.replace(/[^\p{L}\p{N} ._-]/gu, "")}', ${CANVAS_FONT}` : CANVAS_FONT)
+const fontStack = (named: string | undefined, size = 14): string => fontCssOf(!named || named === "Geist" ? (size >= DISPLAY_FROM ? brandFonts.display : brandFonts.body) : named)
+const fontCssOf = (family: string | undefined): string => (family && family !== "Geist" && loadedFonts.has(family) ? `'${family.replace(/[^\p{L}\p{N} ._-]/gu, "")}', ${CANVAS_FONT}` : CANVAS_FONT)
 const TEXT_ALIGN: Record<string, string> = { LEFT: "left", CENTER: "center", RIGHT: "right", JUSTIFIED: "justify" }
 const CASE: Record<string, string> = { UPPER: "uppercase", LOWER: "lowercase", TITLE: "capitalize" }
 
@@ -411,7 +428,7 @@ function textColorOf(paints: Paint[] | undefined, env: Env): { color: string; gr
 function runStyle(st: TypeStyle, base: TypeStyle, paints: Paint[] | undefined, basePaints: Paint[] | undefined, env: Env): Record<string, string> {
   const s: Record<string, string> = {}
   const diff = <K extends keyof TypeStyle>(k: K) => st[k] !== undefined && st[k] !== base[k]
-  if (diff("fontFamily")) s["font-family"] = fontStack(st.fontFamily)
+  if (diff("fontFamily")) s["font-family"] = fontStack(st.fontFamily, st.fontSize ?? base.fontSize)
   if (diff("fontSize")) s["font-size"] = px(st.fontSize!)
   if (diff("fontWeight")) s["font-weight"] = String(st.fontWeight)
   if (diff("italic")) s["font-style"] = st.italic ? "italic" : "normal"
@@ -600,7 +617,7 @@ function paintNode(rt: RT, parent: Parent | null, env: Env, isRoot = false): RNo
     const col = textColorOf(n.fills, env)
     const ar = base.textAutoResize
     const lh = lineHeightOf(base)
-    const inner: Record<string, string> = { "font-family": fontStack(base.fontFamily), "font-size": px(base.fontSize ?? 14), "font-weight": String(base.fontWeight ?? 400), "line-height": px(lh), "text-align": TEXT_ALIGN[base.textAlignHorizontal ?? "LEFT"] ?? "left", "white-space": ar === "WIDTH_AND_HEIGHT" ? "pre" : "pre-wrap", "overflow-wrap": "break-word", color: col.color }
+    const inner: Record<string, string> = { "font-family": fontStack(base.fontFamily, base.fontSize), "font-size": px(base.fontSize ?? 14), "font-weight": String(base.fontWeight ?? 400), "line-height": px(lh), "text-align": TEXT_ALIGN[base.textAlignHorizontal ?? "LEFT"] ?? "left", "white-space": ar === "WIDTH_AND_HEIGHT" ? "pre" : "pre-wrap", "overflow-wrap": "break-word", color: col.color }
     if (base.italic) inner["font-style"] = "italic"
     if (base.letterSpacing) inner["letter-spacing"] = px(base.letterSpacing)
     if (base.textCase === "SMALL_CAPS") inner["font-variant-caps"] = "small-caps"
@@ -705,7 +722,7 @@ export function renderNodeRoot(doc: Pick<CanvasDocument, "boards" | "variables">
   const theme = options.theme ?? "light"
   const env: Env = { theme, colors: colorResolver(doc.variables, theme), media: options.media }
   const resolved = resolve(node, lib, null)
-  const tree = paintNode(resolved, null, env, true)
+  const tree = withFonts({ ...options, doc }, () => paintNode(resolved, null, env, true))
   return tree ? { tree, resolved } : null
 }
 
@@ -733,7 +750,8 @@ const ATTR_RULES: Record<string, RegExp> = {
 }
 const DATA_ATTR = /^data-[a-z0-9-]{1,30}$/
 const IMAGE_PROPS = new Set(["background-image", "mask-image", "-webkit-mask-image"])
-const IMAGE_VALUE = /^url\("data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+"\)$/
+/** A data: URL of an image, or an object URL the editor made itself. */
+const IMAGE_VALUE = /^url\("(?:data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+|blob:[A-Za-z0-9:/._-]{1,300})"\)$/
 
 /** The attributes and styles of a node that are allowed to reach a page: everything else is dropped quietly. */
 export function safeParts(node: RNode): { attrs: Record<string, string>; style: Record<string, string> } {

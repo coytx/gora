@@ -13,6 +13,7 @@ import { agentKitEnabled, agentKitEnvOverride, setAgentKitEnabled } from "../../
 import { searxngUrl } from "../../agent-kit/web-tools"
 import { agentBadge, recordSuiteResult, SUITE_NAME } from "../../agent-kit/live-suite"
 import { fallbackModelFor, setFallbackModel } from "../../agent-kit/fallback"
+import { MAX_WINDOW, MIN_WINDOW, ownerWindow, setOwnerWindow } from "../../agent-kit/window"
 import { forgetProfile, resolveCapabilities } from "../../agent-kit/profile"
 import { forgetRefusedFields } from "../../agent-kit/retry-fetch"
 import { publicProcedure, router } from "../index"
@@ -66,6 +67,13 @@ export const openaiCompatibleRouter = router({
     if (ctx.identity.kind === "internal") throw new TRPCError({ code: "FORBIDDEN", message: "Only the owner's Settings action may change the fallback model." })
     setFallbackModel(input.id, input.model)
     return { model: fallbackModelFor(input.id) }
+  }),
+  /** The context window of the models of a connection as the owner says it; null: Gora decides (agent-kit/window.ts). */
+  contextWindow: publicProcedure.input(providerInput).query(({ input }) => ({ tokens: ownerWindow(input.id) })),
+  setContextWindow: publicProcedure.input(z.object({ id: openAICompatibleIdSchema, tokens: z.number().int().min(MIN_WINDOW).max(MAX_WINDOW).nullable() })).mutation(({ input, ctx }) => {
+    if (ctx.identity.kind === "internal") throw new TRPCError({ code: "FORBIDDEN", message: "Only the owner's Settings action may change the context window." })
+    setOwnerWindow(input.id, input.tokens)
+    return { tokens: ownerWindow(input.id) }
   }),
   list: publicProcedure.query(async () => {
     const secrets = await getProviderCredentialService().getSecrets()

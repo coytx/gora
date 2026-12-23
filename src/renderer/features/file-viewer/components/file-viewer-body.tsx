@@ -1,6 +1,6 @@
 "use client"
 
-import { shortcutLabel } from "../../../lib/utils/platform"
+import { isWebBuild, shortcutLabel } from "../../../lib/utils/platform"
 import Editor, { type Monaco } from "@monaco-editor/react"
 import type { editor } from "monaco-editor"
 import { useAtom, useAtomValue } from "jotai"
@@ -140,7 +140,7 @@ function ViewerHeader({
           {getFileName(filePath)}
         </span>
       </div>
-      <Tooltip delayDuration={500}>
+      {!isWebBuild() && <Tooltip delayDuration={500}>
         <TooltipTrigger asChild>
           <Button variant="ghost" size="icon" className={ICON_BUTTON} onClick={handleOpenInEditor} aria-label={t("core.fileViewer.openInEditor", { editor: editorMeta.label })}>
             {EDITOR_ICONS[preferredEditor] ? (
@@ -154,7 +154,7 @@ function ViewerHeader({
           {t("core.fileViewer.openInEditor", { editor: editorMeta.label })}
           {openInEditorHotkey && <Kbd className="normal-case font-sans">{openInEditorHotkey}</Kbd>}
         </TooltipContent>
-      </Tooltip>
+      </Tooltip>}
       {markdown && content && (
         <Tooltip>
           <TooltipTrigger asChild>
@@ -434,6 +434,7 @@ function CodeBody({ filePath, projectPath, headerStart, headerEnd }: FileViewerB
 
   // ⌘⇧O opens the current file in the external editor
   useEffect(() => {
+    if (isWebBuild()) return
     const handler = () => {
       if (filePath.startsWith("/")) openInAppMutation.mutate({ path: filePath, app: preferredEditor })
     }

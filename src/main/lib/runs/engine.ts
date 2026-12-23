@@ -126,7 +126,8 @@ export type EngineTurnInput = z.infer<typeof engineTurnInputSchema>
 
 export interface EngineScope {
   chat: typeof chats.$inferSelect
-  sub: typeof subChats.$inferSelect
+  /** Only the identity columns: the full row carries the whole message history (tens of MB on long chats). */
+  sub: Pick<typeof subChats.$inferSelect, "id" | "chatId">
   hub: boolean
   document: boolean
   /** A direct chat with a system agent (`chats.kind = "agent"`): a plain chat with the agent's persona, none of the project-only guides, none of the Home chat's life tools. */
@@ -314,7 +315,7 @@ export interface StartEngineRunOptions {
 
 function resolveScope(input: EngineTurnInput, adapter: EngineAdapter<any, any>): EngineScope {
   const db = getDatabase()
-  const sub = db.select().from(subChats).where(eq(subChats.id, input.subChatId)).get()
+  const sub = db.select({ id: subChats.id, chatId: subChats.chatId }).from(subChats).where(eq(subChats.id, input.subChatId)).get()
   const chat = db.select().from(chats).where(eq(chats.id, input.chatId)).get()
   if (!sub || sub.chatId !== input.chatId || !chat || chat.deletedAt || chat.archivedAt) {
     throw new TRPCError({ code: "PRECONDITION_FAILED", message: tm("srvMisc.runs.chatUnavailable") })

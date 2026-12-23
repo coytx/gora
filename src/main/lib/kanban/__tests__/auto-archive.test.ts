@@ -253,7 +253,24 @@ describe("board auto-archive", () => {
     addTask("failed-plan", "orch", "failed")
     addTask("running-plan", "orch", "running")
     const signals = quiet({ pendingPlanChatIds: async () => new Set(["done-plan", "failed-plan", "running-plan", "chat-plan"]) })
-    expect((await dueIds(signals, [], 1)).sort()).toEqual(["done-plan", "failed-plan"])
+    expect((await dueIds(signals, [], 1)).sort()).toEqual(["done-plan"])
+  })
+
+  it("never takes the chat of a failed or cancelled task, unless a later turn completed or it was dismissed", async () => {
+    addChat("orch", 30)
+    for (const id of ["failed", "cancelled", "retried", "dismissed"]) addChat(id, 30)
+    addTask("failed", "orch", "failed")
+    addTask("cancelled", "orch", "cancelled")
+    addTask("retried", "orch", "failed")
+    addTask("dismissed", "orch", "cancelled")
+    addSubChat("retried", 30)
+    addRun("retried", "completed", -1)
+    sqlite().prepare("INSERT INTO hub_runtime (key, value) VALUES (?, '1')").run(`project-task:dismissed:task-dismissed`)
+    const { dismissedTaskIds } = await import("../../project-orchestrator/attention-marks")
+    expect([...dismissedTaskIds(["task-dismissed"])]).toEqual(["task-dismissed"])
+    // Past the later turn too, so only the rule under test holds anything
+    const later = await mod.selectAutoArchive({ days: 1, now: NOW + 3 * DAY, pinned: new Set(), signals: quiet(), checkGit: true })
+    expect(later.due.map((c) => c.id).sort()).toEqual(["dismissed", "retried"])
   })
 
   it("a pass clears the apply errors of chats that are archived or gone, and tells the main chat what went with work not added", async () => {

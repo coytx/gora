@@ -26,6 +26,8 @@ const MIN_TAIL_MESSAGES = 2
 const OLD_OUTPUT_CHARS = 1_500
 const SUMMARY_INPUT_CHARS = 60_000
 const SUMMARY_MAX_TOKENS = 1_800
+/** On a hosted model: the notes are as short, but a thinking model spends its output on thoughts first and with less came back empty. */
+export const HOSTED_SUMMARY_MAX_TOKENS = 12_000
 
 export interface CompactionState {
   /** Messages (of the original array, after the first) the summary stands for. */
@@ -106,12 +108,14 @@ export function transcriptOf(messages: ModelMessage[], maxChars = SUMMARY_INPUT_
   return text
 }
 
-/** A plain list of what the middle did, when no summary can be written. */
+/** What was said and done in the middle, when no summary can be written: the agent's own words carry more than the list of its calls. */
 export function mechanicalSummary(messages: ModelMessage[]): string {
   const names = new Map<string, string>()
   const lines: string[] = []
+  const said: string[] = []
   for (const message of messages) {
     for (const part of partsOf(message)) {
+      if (part?.type === "text" && message.role === "assistant" && String(part.text ?? "").trim().length > 20) said.push(`- ${String(part.text).trim().replace(/\s+/g, " ").slice(0, 400)}`)
       if (part?.type === "tool-call") {
         names.set(part.toolCallId, part.toolName)
         const input = (part.input ?? {}) as Record<string, unknown>
@@ -121,7 +125,8 @@ export function mechanicalSummary(messages: ModelMessage[]): string {
     }
   }
   const shown = lines.length > 60 ? [...lines.slice(0, 20), `- … ${lines.length - 40} more calls …`, ...lines.slice(-20)] : lines
-  return `Tool calls made in the omitted part (outputs are not kept; run a call again if you need its result):\n${shown.join("\n")}`
+  const words = said.length ? `What you wrote yourself in the omitted part (newest last):\n${said.slice(-14).join("\n")}\n\n` : ""
+  return `${words}Tool calls made in the omitted part (outputs are not kept; run a call again if you need its result):\n${shown.join("\n")}`
 }
 
 /** The first valid cut at or after `from`: a message that is not a tool result (a result must follow its call). */

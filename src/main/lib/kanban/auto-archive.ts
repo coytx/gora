@@ -3,10 +3,11 @@
  * days go to the archive by themselves, on the server, so it works with no desktop open.
  *
  * What qualifies: a workspace chat in the board's «Готово» state (nothing running, no plan waiting, no task of the
- * orchestrator still queued, running or waiting for an answer, no result card waiting for the owner, no unaccepted
+ * orchestrator still queued, running or waiting for an answer, or ended as failed or cancelled, no result card waiting for the owner, no unaccepted
  * version of its work) whose last activity (chat, its sub-chats, its runs) is older than the setting.
  *
- * Never archived: a project's main (orchestrator) chat, a pinned chat, any chat that is not a workspace chat (hub,
+ * Never archived: the chat of a failed or cancelled task (it is not finished work; a task the owner dismissed is his
+ * decision and goes as usual), a project's main (orchestrator) chat, a pinned chat, any chat that is not a workspace chat (hub,
  * document), a chat with uncommitted files in its own worktree (Gora's own `.gora/` folder does not count), a chat of a project kept by hand (`off`: taken from the
  * projects that keep «Принять в сайт» by hand when auto-archive first starts).
  *
@@ -16,7 +17,7 @@
  *
  * Held too long is not held forever. In a project where auto-apply is on (nothing asks the owner to accept any more),
  * a chat quiet for the setting no longer waits for a result card, an unaccepted version or uncommitted tracked files:
- * auto-apply either took the work or cannot (partial or cancelled work, a main folder with unsaved edits in the same
+ * auto-apply either took the work or cannot (partial work, a main folder with unsaved edits in the same
  * files), and the card would hold the chat for ever. In a project kept by hand the limit is `STALE_HOLD_DAYS` (7, or the
  * setting if longer). Its worktree and branch stay and «Архив» restores it, so no work is lost; the project's main chat
  * gets one line naming what was archived with work not added. A running task, a running run, a plan waiting in a
@@ -40,6 +41,8 @@ import { autoApplyOn, readAutoApply, setApplyError } from "../preview-results/ap
 import { getRunRegistry } from "../runs/registry"
 import { subChatIdsOfChats } from "../sub-chat-transcript-cache"
 import { pendingPlanApprovalsOfSubChats } from "../project-orchestrator/chat-attention"
+import { dismissedTaskIds } from "../project-orchestrator/attention-marks"
+import { endedUnfinishedTasks } from "./activity"
 
 const DAY_MS = 86_400_000
 export const AUTO_ARCHIVE_DAYS = [1, 3, 7, 14, 30] as const
@@ -351,8 +354,12 @@ export async function selectAutoArchive(options: {
   // A waiting result card holds a chat only until it is stale. With auto-apply on nothing asks the owner to decide, and
   // the work auto-apply cannot take (partial, cancelled, blocked by unsaved edits) never settles: stale = the setting
   const isStale = (row: Row) => now - row.lastAt >= (signals.autoApplyOn?.(row.projectId) ? quietFor : byHandMs)
+  // A failed or cancelled task did not finish: it stays on the board until the owner archives or dismisses it
+  const ended = endedUnfinishedTasks(sqlite)
+  const dismissed = dismissedTaskIds(ended.map((task) => task.id), sqlite)
+  const unfinished = new Set(ended.filter((task) => !dismissed.has(task.id)).map((task) => task.taskChatId))
   let rows = doneChatRows(sqlite).filter((row) => {
-    if (options.pinned.has(row.id) || off.has(row.projectId) || liveOff.has(row.projectId) || busy.has(row.id)) return false
+    if (options.pinned.has(row.id) || off.has(row.projectId) || liveOff.has(row.projectId) || busy.has(row.id) || unfinished.has(row.id)) return false
     if (waiting.has(row.id) && !isStale(row)) {
       if (now - row.lastAt >= quietFor) held.waitingResult++
       return false

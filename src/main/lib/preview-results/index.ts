@@ -304,6 +304,22 @@ export async function saveCapture(input: CaptureInput): Promise<{ ok: true; card
   return { ok: true, cardId: id }
 }
 
+/**
+ * The open card can lag the chat's work (its pictures were not retaken): look through the current work again, so
+ * nothing made up since then goes in unseen.
+ */
+export async function rescanCard(chatId: string): Promise<void> {
+  const target = chatVersionTarget(chatId)
+  if (!target?.worktreePath) return
+  const scanned = await scanVersion(target)
+  const store = load()
+  const card = latestPerChat(store).get(chatId)
+  if (!card || card.final || JSON.stringify(card.scanned ?? []) === JSON.stringify(scanned)) return
+  store[card.id] = { ...card, scanned }
+  save(store)
+  changedNow()
+}
+
 /** The chat's open card is decided: «Принять» or «Отклонить» (from the preview, the feed or anywhere else). */
 export function markFinal(chatId: string, status: "accepted" | "rejected"): void {
   const store = load()
@@ -451,7 +467,7 @@ async function computeCardsNow(projectId: string): Promise<CardsView> {
       retaking: open && !card.shotsFailed && mainHeads.has(card.chatId) && mainHeads.get(card.chatId) !== card.mainHead,
       madeUp,
       madeUpPending: open ? madeUp.filter((item) => !item.resolution).length : 0,
-      ...appliedView(card, open),
+      ...appliedView(card, open, madeUp.some((item) => !item.resolution)),
     })
   }
   // The earlier tasks of a chain are inside its last one: one card for the chain, the others listed in it
@@ -502,12 +518,15 @@ async function computeCardsNow(projectId: string): Promise<CardsView> {
 }
 
 /** What the card says about the main site: in it (and can be taken back), taken back, or not added and why. */
-function appliedView(card: CardRecord, open: boolean): Pick<ResultCardView, "applied" | "undoneAt" | "applyError"> {
+function appliedView(card: CardRecord, open: boolean, undecided: boolean): Pick<ResultCardView, "applied" | "undoneAt" | "applyError"> {
+  const error = open ? applyErrorFor(card.chatId) : null
+  // Once everything made up is decided the line would only mislead until the next look (another chat's items stay said)
+  const settled = error?.code === "made-up" && !error.message && !undecided
   const record = card.final === "accepted" ? appliedFor(card.chatId) : null
   return {
     applied: record && !record.undoneAt ? { at: record.at, auto: record.auto } : null,
     undoneAt: card.undoneAt ?? null,
-    applyError: open ? applyErrorFor(card.chatId) : null,
+    applyError: settled ? null : error,
   }
 }
 

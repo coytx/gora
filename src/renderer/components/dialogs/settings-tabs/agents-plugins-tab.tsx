@@ -5,6 +5,7 @@
  * every kind: on/off, settings, remove), «Каталог» (one-click install with visible progress and result) and «Добавить свой»
  * (an MCP server, or a plugin from a link or an archive).
  */
+import { isWebBuild } from "../../../lib/utils/platform"
 import { CollectionDetail, CollectionGroup, CollectionItem, collectionRuntimeAccess, SettingsRuntimeBoundary, type CollectionSelection } from "../../../features/settings/settings-collection"
 import { SettingsGroup, SettingsRow, SettingsSection, SettingsStatus } from "../../../features/settings/settings-layout"
 import { useRuntimeTarget } from "../../../lib/runtime-target"
@@ -214,7 +215,9 @@ export function PluginDetail({
               if (checked) return <ServerHealthRow key={serverName} name={serverName} health={checked} onRecheck={onRecheck ? () => onRecheck(serverName) : undefined} />
               return (
                 <SettingsRow key={serverName} label={<button type="button" className="flex items-center gap-2 text-left hover:underline underline-offset-4" onClick={() => onNavigateToTab("mcp", `claude-code:Plugin: ${plugin.source}:${serverName}`)}><OriginalMCPIcon className="h-4 w-4 text-muted-foreground" /><span className="settings-collection-mono text-caption">{serverName}</span></button>}>
-                  {needsAuth ? (
+                  {needsAuth && isWebBuild() ? (
+                    <span className="text-meta text-muted-foreground">{t("settingsAgents.mcp.signInDesktop")}</span>
+                  ) : needsAuth ? (
                     <Button variant="outline" size="sm" disabled={isAuthenticating} onClick={() => onMcpAuth(serverName)}>{isAuthenticating ? <Loader2 className="h-4 w-4 animate-spin" /> : t("settingsAgents.plugins.signIn")}</Button>
                   ) : serverStatus ? (
                     <SettingsStatus tone={isConnected ? "ok" : "neutral"}>{getStatusText(serverStatus.status)}</SettingsStatus>

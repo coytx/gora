@@ -55,6 +55,19 @@ describe("event probes", () => {
     expect((await probes.preview_error(automation(), trigger, null))!.fire).toBe(false)
   })
 
+  it("new file: sees names past the 2000th, and does not report the old tail of a cut list", async () => {
+    const { world, probes } = fakes()
+    const many = Array.from({ length: 2100 }, (_, i) => `f${String(i).padStart(5, "0")}`)
+    world.files = many
+    const trigger = { kind: "file", folder: "inbox" } as const
+    const upgraded = (await probes.file(automation(), trigger, { names: many.slice(0, 2000) }))!
+    expect(upgraded.fire).toBe(false)
+    world.files = [...many, "z-new"]
+    const next = (await probes.file(automation(), trigger, upgraded.state))!
+    expect(next.fire).toBe(true)
+    expect(next.context).toContain("inbox/z-new")
+  })
+
   it("new file: fires for names that were not there, not for removed ones", async () => {
     const { world, probes } = fakes()
     const trigger = { kind: "file", folder: "inbox" } as const

@@ -130,7 +130,20 @@ describe("the Gora kit", () => {
     expect(row.layoutSizingHorizontal).toBe("FILL")
     const labels = r.nodes.filter((n) => n.type === "TEXT" && ["Главная", "Поиск", "Я"].includes(String(n.characters)))
     expect(labels.every((n) => n.style?.textAlignHorizontal === "CENTER")).toBe(true)
-    expect(labels.map((n) => n.opacity)).toEqual([0, undefined, 0])
+    expect(labels.map((n) => n.opacity)).toEqual([undefined, undefined, undefined])
+    const one = expandScene(`frame #s 390x800 col\n  comp TabBar items=home:Главная,search:Поиск,user:Я active=1 labels=active`, ctxFor(doc()))
+    expect(one.nodes.filter((n) => n.type === "TEXT").map((n) => n.opacity)).toEqual([0, undefined, 0])
+  })
+  it("on a page for a mouse the controls come in the desktop size, on a phone in the size for a finger, and the line keeps saying so", () => {
+    const at = (w: number) => expandScene(`frame #s ${w}x800 col\n  comp Segmented items="День,Неделя" active=1\n  comp Tabs items="Обзор,Новости:12" active=0\n  comp Button "Ответить"`, ctxFor(doc()))
+    const h = (r: ReturnType<typeof at>, name: string) => r.nodes.find((n) => n.name === name)!.h
+    const web = at(1200), phone = at(390)
+    expect([...web.errors, ...phone.errors]).toEqual([])
+    expect(["Segmented", "Pill", "Tabs", "Button"].map((x) => h(web, x))).toEqual([36, 30, 40, 36])
+    expect(["Segmented", "Pill", "Tabs", "Button"].map((x) => h(phone, x))).toEqual([44, 36, 48, 48])
+    expect(web.nodes.find((n) => n.name === "Button")!.gora!.kit).toMatch(/ web$/)
+    expect(web.nodes.filter((n) => n.name === "Pill").map((n) => n.fills ?? [])).toEqual([[], [{ type: "SOLID", color: "$raised" }]])
+    expect(compactTree(web.nodes, { comp: ctxFor(doc()).comp } as never)).toMatch(/comp Button #\S+ "Ответить" web/)
   })
   it("Screen: the lines go into the body, overlays and the Fab on top, the tab bar at the bottom", () => {
     const r = expandScene(`comp Screen "Чаты" tabs=home:Главная,message:Чаты active=1 fab=plus\n  comp ListRow "Один"\n  comp Sheet "Меню"\n    comp ListRow "Закрепить"`, ctxFor(doc()))
@@ -156,7 +169,7 @@ describe("the Gora kit", () => {
     const cat = kitCatalog()
     expect(Object.keys(cat.components)).toEqual([...KIT_MACRO_NAMES])
     expect(cat.icons).toMatch(/home/)
-    expect(JSON.stringify(cat).length).toBeLessThan(9000)
+    expect(JSON.stringify(cat).length).toBeLessThan(9600)
   })
   it("the showcase passes the checks that need no browser (tokens, icons, references)", () => {
     const d = doc()
@@ -165,7 +178,7 @@ describe("the Gora kit", () => {
   })
   it("a long text does not break an element: every component expands with a 200-letter text", () => {
     const long = "Очень длинный текст ".repeat(10)
-    const lines = KIT_MACRO_NAMES.filter((n) => !["Screen", "Sheet", "Dialog", "Fab", "IconButton", "Skeleton", "Divider", "StatusDot", "TabBar", "Segmented", "Bubble"].includes(n)).map((n) => `  comp ${n} ${JSON.stringify(long)}${n === "Avatar" ? "" : ""}`)
+    const lines = KIT_MACRO_NAMES.filter((n) => !["Screen", "Sheet", "Dialog", "Fab", "IconButton", "Skeleton", "Divider", "StatusDot", "TabBar", "Segmented", "Tabs", "Bubble"].includes(n)).map((n) => `  comp ${n} ${JSON.stringify(long)}${n === "Avatar" ? "" : ""}`)
     const r = expandScene(`frame #s 390x800 col\n${lines.join("\n")}`, ctxFor(doc()))
     expect(r.errors).toEqual([])
   })

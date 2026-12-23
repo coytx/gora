@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { deviceContextSchema, formatTurnContextBlock, isoInZone, isVoiceTurn, splitVoiceReply } from "../../../../shared/device-context"
+import { dayPartOfHour, deviceContextSchema, formatTurnContextBlock, isoInZone, isVoiceTurn, splitVoiceReply } from "../../../../shared/device-context"
 import { toSpeakable } from "../../voice/speakable"
 import { buildHubSystemPrompt } from "../hub-prompt"
 import { withHubRuntimeIdentity } from "../hub-role"
@@ -85,5 +85,35 @@ describe("per-turn time context", () => {
     // Streaming: a half-received marker never reaches TTS.
     expect(splitVoiceReply("Готово, будильник на семь тридцать. <disp")).toEqual({ speak: "Готово, будильник на семь тридцать.", display: null, speakComplete: false })
     expect(splitVoiceReply("Готово.")).toEqual({ speak: "Готово.", display: null, speakComplete: false })
+  })
+})
+
+describe("small talk, tact and the part of the day", () => {
+  it("names the part of the day for a text turn, a voice turn and a turn without a phone (server zone)", () => {
+    const night = new Date("2026-12-20T00:24:00Z") // 03:24 MSK
+    const text = formatTurnContextBlock({ now: night, deviceContext: { timeZone: "Europe/Moscow" } })
+    expect(text).toContain("Часть суток у владельца: ночь (03:24, воскресенье)")
+    const voice = formatTurnContextBlock({ now: night, deviceContext: deviceContextSchema.parse({ timeZone: "Europe/Moscow", voiceMode: true }) })
+    expect(voice).toContain("Часть суток у владельца: ночь (03:24")
+    expect(voice).toContain("Приветствие и small talk")
+    // No phone data at all: the fallback (server) zone still gives the clock and the part of the day.
+    expect(formatTurnContextBlock({ now: night, fallbackTimeZone: "Europe/Moscow" })).toContain("ночь (03:24, воскресенье)")
+    expect(formatTurnContextBlock({ now: night, fallbackTimeZone: "America/New_York" })).toContain("вечер (19:24, суббота)")
+  })
+
+  it("day part boundaries", () => {
+    expect([0, 4, 5, 11, 12, 16, 17, 22, 23].map(dayPartOfHour)).toEqual(["ночь", "ночь", "утро", "утро", "день", "день", "вечер", "вечер", "ночь"])
+  })
+
+  it("the system prompt keeps small talk short, memory as background, tone by time, no battery chatter", () => {
+    const system = buildHubSystemPrompt({})
+    expect(system).toContain("## Tact and small talk")
+    expect(system).toContain("one or two short, natural sentences")
+    expect(system).toContain("background for understanding, not a list of topics")
+    expect(system).toContain("unless the owner brings it up in this conversation now")
+    expect(system).toContain("at night be quiet and brief")
+    expect(system).toContain("at most 10% and not charging")
+    // The clock itself is still only in the per-turn block.
+    expect(system).not.toContain("03:24")
   })
 })

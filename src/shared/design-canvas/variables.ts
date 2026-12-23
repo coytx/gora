@@ -31,6 +31,10 @@ export function modeFor(c: VariableCollection, theme: CanvasTheme): string {
   return c.modes.find((m) => re.test(m.name.trim()))?.modeId ?? c.defaultModeId
 }
 
+const TOKEN_ALPHA = /^(.+)\/(\d*\.?\d+)$/
+/** The name of the token without the opacity of a gradient stop (`bg/0.4` is `bg`). */
+export const tokenBase = (name: string): string => TOKEN_ALPHA.exec(name)?.[1] ?? name
+
 export interface ColorResolver {
   /** A `#rrggbb[aa]` for a colour value (a token is looked up; an unknown one is null). */
   hex(value: string | undefined): string | null
@@ -45,7 +49,12 @@ export function colorResolver(doc: VariablesFile | undefined, theme: CanvasTheme
   const lookup = (name: string, depth: number): string | null => {
     if (depth > 8) return null
     const e = byName.get(name)
-    if (!e) return null
+    if (!e) {
+      // a token with an opacity, `$bg/0.4` (a stop of a gradient)
+      const a = TOKEN_ALPHA.exec(name)
+      const base = a ? lookup(a[1]!, depth + 1) : null
+      return base ? `${base.slice(0, 7)}${Math.round(Math.min(1, Number(a![2])) * 255).toString(16).padStart(2, "0")}` : null
+    }
     const val = e.v.values[modeFor(e.c, theme)] ?? e.v.values[e.c.defaultModeId]
     if (typeof val !== "string") return null
     if (val.startsWith("$")) return TOKEN_RE.test(val) ? lookup(val.slice(1), depth + 1) : null
@@ -53,7 +62,7 @@ export function colorResolver(doc: VariablesFile | undefined, theme: CanvasTheme
   }
   return {
     hex: (value) => (value === undefined ? null : value.startsWith("$") ? (TOKEN_RE.test(value) ? lookup(value.slice(1), 0) : null) : /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/.test(value) ? value : null),
-    has: (name) => byName.has(name),
+    has: (name) => byName.has(name) || byName.has(tokenBase(name)),
   }
 }
 

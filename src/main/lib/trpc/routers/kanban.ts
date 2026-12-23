@@ -13,13 +13,14 @@ const chatId = z.string().min(1).max(200)
 const days = z.number().nullable().refine((value) => value === null || isAutoArchiveDays(value), "days is null or one of the offered options")
 
 export const kanbanRouter = router({
-  /** Chats an agent works in / waits for an answer in, as the server sees them (the board's «В работе» and «Нужен ответ»). */
+  /** Chats an agent works in / waits for an answer in / left unfinished, as the server sees them (the board's columns and marks). */
   activity: publicProcedure.query(({ ctx }) => {
     const activity = computeKanbanActivity()
     // A restricted device never learns about chats it may not see.
     return {
       working: withoutHubChats(ctx, activity.working, (id) => id),
       needsInput: withoutHubChats(ctx, activity.needsInput, (id) => id),
+      unfinished: withoutHubChats(ctx, activity.unfinished ?? [], (entry) => entry.chatId),
     }
   }),
   autoArchive: publicProcedure.query(() => autoArchiveStatus()),

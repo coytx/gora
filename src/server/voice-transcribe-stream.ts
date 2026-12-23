@@ -20,6 +20,7 @@ import { openAiCompatibleSpeech } from "../main/lib/voice/openai-compatible"
 import type { VoiceService } from "../main/lib/voice/service"
 import type { VoiceSettings } from "../main/lib/voice/settings"
 import { cleanHeard } from "../main/lib/voice/pronunciation-attempt"
+import { noteVoiceHeard } from "../main/lib/voice/turn-timing"
 
 const SR = 16_000
 const BYTES_PER_SEC = SR * 2
@@ -185,6 +186,7 @@ export function createVoiceStreamHandler(deps: { service: () => VoiceService; se
             const r = await deps.service().transcribe({ audio: wavOf(audio), mimeType: "audio/wav", language: config?.lang, hints: hintsToList(config?.hints), signal: abort.signal })
             heardText = cleanHeard(r.text); engine = r.engine
           }
+          noteVoiceHeard(Date.now() - eosAt)
           const finalLang = config?.lang && config.lang !== "auto" ? config.lang : "ru"
           send({ type: "final", text: heardText, heardText, messageText: heardText, language: finalLang, engine,
                  pronunciationId: null, pending: false, attempt: null, practiceLanguage: null, asrMs: eosAt - started, msAfterEos: Date.now() - eosAt })

@@ -79,6 +79,25 @@ function FallbackModelSection({ provider }: { provider: PublicOpenAICompatiblePr
   </section>
 }
 
+const WINDOWS = [128_000, 200_000, 400_000, 1_000_000] as const
+/** How much the models of the connection take (agent-kit/window.ts): most routers do not say, and a long turn is condensed by it. Saved at once. */
+function ContextWindowSection({ provider }: { provider: PublicOpenAICompatibleProvider }) {
+  const t = useT()
+  const state = trpc.openaiCompatible.contextWindow.useQuery({ id: provider.id }, { staleTime: 30_000 })
+  const set = trpc.openaiCompatible.setContextWindow.useMutation({ onSuccess: () => void state.refetch() })
+  const current = state.data?.tokens ?? null
+  const options = [...new Set([...WINDOWS, ...(current ? [current] : [])])].sort((a, b) => a - b)
+  return <section className="space-y-1 rounded-lg border border-hairline p-3">
+    <label className="block space-y-1 text-meta"><span className="text-caption font-medium">{t("providersPage.drawer.contextWindow")}</span>
+      <Select value={current ? String(current) : "auto"} disabled={state.isLoading || set.isPending} onValueChange={value => set.mutate({ id: provider.id, tokens: value === "auto" ? null : Number(value) }, { onError: reason => toast.error(reason instanceof Error ? reason.message : t("settingsGeneral.compatible.errors.requestFailed")) })}>
+        <SelectTrigger className="h-8"><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="auto">{t("providersPage.drawer.contextWindowAuto")}</SelectItem>{options.map(n => <SelectItem key={n} value={String(n)}>{t("providersPage.drawer.contextWindowTokens", { count: (n / 1000).toLocaleString() })}</SelectItem>)}</SelectContent>
+      </Select>
+    </label>
+    <p className="text-meta text-muted-foreground">{t("providersPage.drawer.contextWindowHint")}</p>
+  </section>
+}
+
 /** The drawer of an OpenAI-compatible provider: connection, key, which models to offer, default model, on/off, delete. */
 export function CompatibleProviderDrawer({ provider, onClosed }: { provider: PublicOpenAICompatibleProvider; onClosed: () => void }) {
   const t = useT()
@@ -199,6 +218,7 @@ export function CompatibleProviderDrawer({ provider, onClosed }: { provider: Pub
     {preset?.anthropicBaseUrl && <ClaudeCodeToggle provider={provider} anthropicBaseUrl={preset.anthropicBaseUrl} />}
 
     {provider.models.length > 1 && <FallbackModelSection provider={provider} />}
+    <ContextWindowSection provider={provider} />
 
     <div className="border-t border-hairline pt-3">
       <Button type="button" size="sm" variant="ghost" className="gap-2 text-negative" onClick={() => void destroy()} disabled={remove.isPending}><Trash2 className="size-3.5" />{t("providersPage.drawer.deleteProvider")}</Button>

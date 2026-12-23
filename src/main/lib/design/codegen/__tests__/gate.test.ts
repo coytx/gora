@@ -36,6 +36,19 @@ describe("closing gate: acceptance of generated code", () => {
   })
 })
 
+describe("brand fonts in the generated app", () => {
+  it("ships the loaded font the frames are drawn in", () => {
+    const doc = bindingDoc()
+    const text = doc.boards.flatMap((b) => b.nodes).find((n) => n.type === "TEXT")!
+    text.style = { ...text.style, fontFamily: "Inter" }
+    const r = generate(doc, { fonts: { families: ["Inter"], css: "@font-face{font-family:'Inter';font-weight:400;src:url(data:font/woff2;base64,AAAA) format('woff2');}" } })
+    const tokens = String(r.files.find((f) => f.path === "src/styles/tokens.css")!.content)
+    expect(tokens).toContain('url("/fonts/')
+    expect(r.files.some((f) => f.path.startsWith("public/fonts/"))).toBe(true)
+    expect(r.manifest.fonts).toContain("Inter")
+  })
+})
+
 describe("plan_build briefs", () => {
   const screen = { key: "screen:web/orders.list", route: "/orders", purpose: "", regions: [], states: [], data: [], actions: [] } as unknown as DesignScreen
   it("puts the generated view into the brief and the hash into the key", () => {

@@ -10,6 +10,7 @@
  *   font-size     text under 12 px (an error), 12 px (a warning: 13+ on a phone)
  *   off-scale     spacing, radius, font size or an icon box outside the scales (warn; one issue per kind with the nodes)
  *   tap-dead      a button, tab or link that goes nowhere
+ *   flat-media    a page with no picture where three or more big flat boxes stand for photos
  *   touch         a row of three or more short bare labels: tabs and filters that are 18 px high and have no role
  * Rules on measured boxes:
  *   edge          text, a rounded card or a kit component closer than 8 px to the screen edge (the parent has no padding)
@@ -28,13 +29,15 @@ import { RADIUS, SPACE, TEXT_STYLES } from "./scales"
 
 const uniq = (...lists: ReadonlyArray<readonly number[]>): readonly number[] => [...new Set(lists.flat())].sort((a, b) => a - b)
 /** Hand-typed values on a 4-step grid plus whatever the size words resolve to (scales.ts), so kit output and `pad=m r=xl t=sub` are never off-scale. */
-export const SPACE_SCALE: readonly number[] = uniq([0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 96], Object.values(SPACE))
+export const SPACE_SCALE: readonly number[] = uniq([0, 2, 4, 8, 12, 16, 20, 24, 32, 40, 48, 56, 64, 80, 96, 120, 128, 160, 200, 240], Object.values(SPACE))
 export const RADIUS_SCALE: readonly number[] = uniq([0, 2, 4, 6, 8, 12, 16, 18, 24, 32], Object.values(RADIUS))
-export const FONT_SCALE: readonly number[] = uniq([12, 13, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, 56, 64], Object.values(TEXT_STYLES).map((t) => t.size))
+export const FONT_SCALE: readonly number[] = uniq([12, 13, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 44, 48, 56, 64], Object.values(TEXT_STYLES).map((t) => t.size))
 /** Fixed sides of a square thing (icon, avatar, tap box). */
 export const SIZE_SCALE: readonly number[] = [12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 56, 64, 72, 80, 96]
 
 export const MIN_FONT = 12
+/** Above this a size is lettering, set by eye for the picture it stands in: no scale. */
+const DISPLAY_FREE = 48
 export const EDGE = 8
 const TOL = 1.5
 const TOUCH = 44
@@ -65,6 +68,25 @@ const rounded = (n: CanvasNode): boolean => (n.cornerRadius ?? 0) > 0 || (n.rect
 const labelOf = (n: CanvasNode): string => (n.type === "TEXT" ? n.characters ?? "" : Object.values(n.overrides ?? {}).map((o) => o.characters).find((x): x is string => typeof x === "string") ?? "")
 export const isPressable = (n: CanvasNode): boolean => !!(n.gora?.role && PRESS_ROLES.has(n.gora.role)) || !!n.gora?.go || (n.interactions ?? []).some((i) => (i.actions ?? []).length > 0) || (n.type === "INSTANCE" && KIT_PRESS.test(n.componentId ?? ""))
 
+const isPicture = (n: CanvasNode): boolean => (n.fills ?? []).some((p) => p.visible !== false && (p.type === "IMAGE" || p.type.startsWith("GRADIENT"))) || (n.effects ?? []).some((e) => e.type === "LAYER_BLUR" && e.visible !== false)
+/**
+ * Scenery: a picture, a glow, a blurred shape or giant lettering put at a place of its own, with nothing to read or press in it. It may run off
+ * the screen, out of its frame and over its neighbours: that is what a crop and depth are.
+ */
+export function isScenery(n: CanvasNode, kidsOf: (id: string) => readonly CanvasNode[], parent: CanvasNode | undefined): boolean {
+  if (parent && inFlowLayout(parent) && n.layoutPositioning !== "ABSOLUTE") return false
+  if (n.type === "TEXT") return (n.style?.fontSize ?? 0) >= 96 && !isPressable(n)
+  let picture = false
+  const stack: CanvasNode[] = [n]
+  while (stack.length) {
+    const c = stack.pop()!
+    if (c.type === "TEXT" || c.type === "INSTANCE" || isPressable(c)) return false
+    if (isPicture(c)) picture = true
+    stack.push(...kidsOf(c.id))
+  }
+  return picture
+}
+
 type Add = (rule: Issue["rule"], severity: Issue["severity"], n: CanvasNode, message: string) => void
 
 /** The rules of one board. Boxes are optional: the rules that need them are skipped without. */
@@ -94,7 +116,7 @@ export function lintBoard(input: LintInput): Issue[] {
       const fs = n.style?.fontSize ?? 16
       if (fs < MIN_FONT) add("font-size", "error", n, `text ${fs}px is too small to read on a phone: ${MIN_FONT}px is the floor, 13-14 for captions, 16 for body`)
       else if (fs < 13) add("font-size", "warn", n, `text ${fs}px is at the floor: captions are 13px and up on a phone`)
-      if (fs >= MIN_FONT && !FONT_SCALE.includes(fs)) tally(scale.font, fs, n.id)
+      if (fs >= MIN_FONT && fs <= DISPLAY_FREE && !FONT_SCALE.includes(fs)) tally(scale.font, fs, n.id)
     }
     for (const k of ["paddingLeft", "paddingRight", "paddingTop", "paddingBottom", "itemSpacing"] as const) {
       const v = n[k]
@@ -123,7 +145,7 @@ export function lintBoard(input: LintInput): Issue[] {
     if (labels.some((c) => (c.characters ?? "").length > 24 || (c.characters ?? "").includes("\n") || isPressable(c))) continue
     for (const c of labels) {
       const h = boxes?.[c.id]?.h ?? (c.style?.fontSize ?? 16) * 1.3
-      if (h < TOUCH - 0.5) add("touch", "warn", c, `${JSON.stringify((c.characters ?? "").slice(0, 24))} is a tab or filter (one of ${labels.length} bare labels in a row) ${r0(h)}px high with no role: a finger needs ${TOUCH}px; wrap each in a frame h=44 role=tab go=...`)
+      if (h < (W >= 900 ? 32 : TOUCH) - 0.5) add("touch", "warn", c, `${JSON.stringify((c.characters ?? "").slice(0, 24))} is a tab or filter (one of ${labels.length} bare labels in a row) ${r0(h)}px high with no role: a finger needs ${TOUCH}px; wrap each in a frame h=44 role=tab go=...`)
     }
   }
 
@@ -133,6 +155,20 @@ export function lintBoard(input: LintInput): Issue[] {
     const parts = [...list.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, 6).map(([v, ids]) => `${v} (${ids.length}x, nearest ${near(v, scaleOf)}; ${ids.slice(0, 3).join(" ")})`)
     const first = t.byId.get([...list.values()][0]![0]!)!
     add("off-scale", "warn", first, `${label} off the scale: ${parts.join("; ")}. Scale: ${scaleOf.join(" ")}`)
+  }
+
+  // covers with nothing on them: a page of flat boxes where photos belong is unfinished, however neat it is
+  if (!board.nodes.some((n) => (n.fills ?? []).some((p) => p.type === "IMAGE" && p.visible !== false))) {
+    const flat = board.nodes.filter((n) => {
+      if (n === root || (n.type !== "FRAME" && n.type !== "RECTANGLE") || hidden(n, t) || /skeleton|chart|map|график|карта/i.test(n.name)) return false // i18n-ignore: a name match, not interface text
+      const w = boxes?.[n.id]?.w ?? n.w ?? 0, h = boxes?.[n.id]?.h ?? n.h ?? 0
+      if (w < 140 || h < 90 || h > W * 1.2 || isPressable(n) && h < 60 || !(n.fills ?? []).some((p) => p.visible !== false && p.type === "SOLID") || (n.fills ?? []).some((p) => p.type !== "SOLID")) return false
+      const inner: CanvasNode[] = [...(t.kids.get(n.id) ?? [])]
+      let chars = 0
+      for (let i = 0; i < inner.length; i++) { const c = inner[i]!; if (c.type === "INSTANCE" || isPicture(c)) return false; if (c.type === "TEXT") chars += (c.characters ?? "").length; inner.push(...(t.kids.get(c.id) ?? [])) }
+      return chars <= 28 && inner.length <= 8
+    })
+    if (flat.length >= 3) add("flat-media", "warn", flat[0]!, `${flat.length} big flat boxes stand where pictures belong (${flat.slice(0, 8).map((n) => n.id).join(" ")}) and the page has no picture at all: generate or take real ones and set fill=img:<path>/cover`)
   }
 
   if (boxes) lintMeasured(input, t, root, W, H, add)
@@ -148,6 +184,7 @@ function lintMeasured(input: LintInput, t: Tree, root: CanvasNode, W: number, H:
     const b = boxes[n.id]
     if (!b) continue
     const parent = n.p !== undefined ? t.byId.get(n.p) : undefined
+    if (isScenery(n, (id) => t.kids.get(id) ?? [], parent)) continue
     // a node that leaves the screen (the direct children of the root are the existing overflow rule)
     if (parent && parent.id !== root.id && !ancestorFlagged(n) && parent.type !== "GROUP" && (b.x < -TOL || b.x + b.w > W + TOL || b.y + b.h > H + TOL) && b.w > 0 && b.h > 0) {
       const dx = Math.max(0, -b.x, b.x + b.w - W), dy = Math.max(0, b.y + b.h - H)

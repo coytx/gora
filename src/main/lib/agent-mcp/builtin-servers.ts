@@ -230,6 +230,8 @@ export const TASK_TOOL_DESCRIPTION =
   "Read subagent_catalog for available providers and exact model IDs; set effort only to a level " +
   "that model lists there (or \"ultra\" where listed). Supply a stable " +
   "idempotencyKey: reuse it on retries, use a new key for a separate intentional task. " +
+  "The \"explore\" type is read-only over files already on disk: it cannot git clone, download or run commands, so work that must fetch a remote repository " +
+  "(a GitHub URL) goes to \"bash\" or another type that can run commands (an explore Task whose prompt names such a repository is refused at once). " +
   "This never creates a top-level Gora workspace, never calls chats.create, and never " +
   "adds an item to Gora's workspace list. Use the workspaces tool—not Task—when the " +
   "user asks to create a workspace. With wait (the default except on ACP agents such as Codex and Kimi) the child execution's " +
@@ -258,7 +260,7 @@ export interface TaskToolInput {
 }
 
 export const taskToolInputShape = {
-  subagent_type: z.string().describe("Subagent role, such as explore, bash, browser, or a configured custom agent."),
+  subagent_type: z.string().describe("Subagent role, such as explore (read-only search of files already on disk: it cannot clone or download), bash (runs commands: clone, build, test), browser, or a configured custom agent."),
   description: z.string().describe("Short user-facing description of the delegated task."),
   prompt: z.string().describe("Complete task context for an isolated child session."),
   provider: z.string().min(1).max(200).refine((value) => value.trim().length > 0, "provider must not be blank").optional().describe(

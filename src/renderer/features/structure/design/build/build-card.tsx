@@ -1,10 +1,11 @@
 "use client"
 
-import { memo, useState } from "react"
+import { memo, useMemo, useState } from "react"
 import { ArrowUpRight, Loader2, Lock, MessageSquare } from "../../../../icons/gora"
 import { useT } from "../../../../lib/i18n"
 import { cn } from "../../../../lib/utils"
 import type { DesignFinding } from "../../../../../shared/design-findings"
+import { boardsOfScreen, ScreenMockup, type CanvasLibrary } from "../canvas/board-thumb"
 import { AcceptControl } from "./accept-control"
 import { checksSummary, isRunning, type BuildRow } from "./build-model"
 import { ChecksBlock } from "./checks-block"
@@ -40,10 +41,11 @@ export function TaskLink({ task, className }: { task: NonNullable<BuildRow["task
  * viewer), the short result of the checks, the link to the build task that is on it, and «Принять» / «Отменить приёмку».
  * Picking the card opens its panel (notes, impact).
  */
-export const BuildCard = memo(function BuildCard({ projectId, row, findings, owner, selected, onSelect }: { projectId: string; row: BuildRow; findings: FindingsInput; owner: boolean; selected: boolean; onSelect: (key: string) => void }) {
+export const BuildCard = memo(function BuildCard({ projectId, row, findings, owner, selected, onSelect, library, onOpenMockup }: { projectId: string; row: BuildRow; findings: FindingsInput; owner: boolean; selected: boolean; onSelect: (key: string) => void; /** The boards of the canvas: the mockup of this screen stands at the top of its card. */ library?: CanvasLibrary | null; onOpenMockup?: (boardId: string) => void }) {
   const t = useT()
   const { shots, loading, error, loaded } = useScreenShots(projectId, row.key, { count: row.shots, version: row.thumbnail })
   const [viewing, setViewing] = useState<string | null>(null)
+  const mockup = useMemo(() => (library ? boardsOfScreen(library.doc.boards, row) : []), [library, row])
   const summary = checksSummary(row, findings.findings, findings.total, findings.cap)
   const lastNote = row.notes[row.notes.length - 1]
   const acceptance = row.status === "built" && (row.acceptance === "design-changed" || row.acceptance === "shots-changed") ? row.acceptance : null
@@ -60,12 +62,13 @@ export const BuildCard = memo(function BuildCard({ projectId, row, findings, own
         </button>
         <StatusBadge status={row.status} />
       </header>
+      {library && mockup.length > 0 && onOpenMockup ? <ScreenMockup projectId={projectId} boards={mockup} library={library} title={t("structure.designBuild.mockup")} onOpen={onOpenMockup} /> : null}
       {row.claimedBy ? <p className="flex items-center gap-1 text-meta text-muted-foreground" title={t("structure.design.claimedBy", { who: row.claimedBy })}><Lock className="h-3 w-3" />{row.claimedBy}</p> : null}
       {row.shots > 0 ? (
         loading ? <p className="flex items-center gap-1.5 text-meta text-muted-foreground" data-testid="build-shots-loading"><Loader2 className="h-3 w-3 animate-spin" />{t("structure.designBuild.shot.loading")}</p>
         : error ? <p className="text-meta text-amber-700 dark:text-amber-400" data-testid="build-shots-error">{t("structure.designBuild.shot.failed")}</p>
         : <ShotStrip shots={shots} onOpen={(s) => setViewing(s.id)} />
-      ) : <NoShots row={row} />}
+      ) : mockup.length > 0 ? null : <NoShots row={row} />}
       <ChecksBlock summary={summary} />
       {acceptance ? <p className="text-meta text-amber-700 dark:text-amber-400" data-testid="build-acceptance-ended">{t(`structure.designBuild.acceptance.${acceptance}`)}</p> : null}
       {row.task ? <TaskLink task={row.task} /> : null}

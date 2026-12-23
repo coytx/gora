@@ -40,6 +40,8 @@ export interface PlanScreenFacts {
   notes: string[]
   /** The generated view of the screen's frames (canvas codegen): its hash is part of the task key, its text goes into the brief. */
   codegen?: { hash: string; text: string; viewPath: string; containerPath: string }
+  /** The canvas mockup of the screen, approved frame by frame apart from the screen itself; absent when it has none. */
+  mockup?: "approved" | "partial" | "unapproved"
   /** A task already made under this screen's key: it is listed as it is and never counts against the per-call cap. */
   existingTaskId?: string
 }
@@ -119,6 +121,12 @@ export function planBuild(input: PlanInput): BuildPlan {
   if (input.screens.length === 0) {
     return empty({ code: "nothing-designed", message: "There are no screens in the design yet: describe them with set_screen first." }) // i18n-ignore: model-facing
   }
+  // two approvals: an approved mockup alone makes no task, which has to be said before anything stops the plan
+  for (const f of input.screens) {
+    if (input.only?.length && !input.only.includes(f.screen.key)) continue
+    if (f.built || f.existingTaskId || f.approval === "approved" || !f.mockup || f.mockup === "unapproved") continue
+    warnings.push(`${f.screen.key} is approved as a mockup but not as a screen: no task is made until the owner approves the screen (the screens map of the Mockups tab).`) // i18n-ignore: model-facing
+  }
   if (!input.brand.approved) {
     const msg = "The brand is not approved: the owner approves it in the Схема tab (Brand) before any screen is built." // i18n-ignore: model-facing
     if (input.projectKind === "new") return empty({ code: "brand-not-approved", message: msg })
@@ -173,6 +181,11 @@ export function planBuild(input: PlanInput): BuildPlan {
   const fresh = ordered.filter((f) => !f.existingTaskId)
   const allowed = new Set([...ordered.filter((f) => f.existingTaskId), ...fresh.slice(0, cap)])
   const take = ordered.filter((f) => allowed.has(f))
+  for (const f of take) {
+    if (f.existingTaskId) continue
+    if (f.mockup === "unapproved") warnings.push(`${f.screen.key} has a mockup that is not approved: the screen is built without it.`) // i18n-ignore: model-facing
+    else if (f.mockup === "partial") warnings.push(`${f.screen.key} has a mockup only partly approved: the frames that are not approved are not used.`) // i18n-ignore: model-facing
+  }
   const server = new Map<string, PlannedServer>()
   const screens: BuildPlan["screens"] = take.map((f) => {
     const section = sectionOfRoute(f.screen.route)

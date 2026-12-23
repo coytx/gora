@@ -105,6 +105,8 @@ import { useTaskForChat } from "../../project-orchestrator/task-for-chat"
 import { isOpenAICompatibleProviderId } from "../../../../shared/openai-compatible"
 import { toast } from "sonner"
 
+const NO_COMPACT = ["compact"]
+
 // Claude model catalog available to this chat
 function useAvailableModels() {
   const catalog = useClaudeModels()
@@ -1248,6 +1250,8 @@ export const ChatInputArea = memo(function ChatInputArea({
       </div>
 
       <ComposerPopovers
+        // Gora's own loop has no manual compaction: /compact would reach the model as a plain message.
+        disabledCommands={isOpenAICompatibleProviderId(provider) ? NO_COMPACT : undefined}
         composer={composer}
         projectPath={projectPath}
         subChatId={subChatId}

@@ -98,6 +98,8 @@
   "design.canvasMedia",
   "design.canvasRev",
   "design.canvasShot",
+  "design.canvasBoards",
+  "design.canvasView",
   "design.get",
   "design.impact",
   "design.links",

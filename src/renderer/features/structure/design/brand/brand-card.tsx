@@ -34,47 +34,26 @@ export function BrandCard({ brand, stage, blocking, pending, canAsk, onApprove, 
   const toggle = (next: Exclude<Panel, null>) => setPanel((cur) => (cur === next ? null : next))
   const blocked = blocking > 0
   return (
-    <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-foreground/[0.12] bg-background p-3" data-testid="brand-card" data-status={stage.status}>
-      <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1 basis-64">
-          <p className="flex items-center gap-1.5 text-meta text-muted-foreground">
-            {t("structure.designBrand.brand.title")}
-            <span className={cn("rounded-full px-2 leading-5", approved ? "bg-[#0034FF]/10 text-[#0034FF] dark:text-[#6f8cff]" : statusKey === "changed" ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-foreground/[0.06] text-muted-foreground")} data-testid="brand-status">
-              {approved ? <Check className="mr-0.5 inline h-3 w-3 align-[-2px]" /> : null}
-              {approved && stage.approvedAt ? t("structure.design.approvedAt", { date: formatDate(stage.approvedAt, { day: "numeric", month: "short" }) }) : t(`structure.design.status.${statusKey}`)}
-            </span>
-          </p>
-          <p className="mt-1 break-words text-[15px] font-semibold leading-snug text-foreground" data-testid="brand-summary">{brand.summary ?? brand.essence}</p>
-          {brand.summary && brand.essence ? <p className="mt-0.5 break-words text-meta text-muted-foreground">{brand.essence}</p> : null}
-          {brand.mood || brand.tone ? (
-            <p className="mt-0.5 break-words text-meta text-muted-foreground" data-testid="brand-mood">
-              {brand.mood ? <><span className="font-medium text-foreground">{t("structure.designBrand.brand.mood")}</span>{" · "}{brand.mood}</> : null}
-              {brand.mood && brand.tone ? " — " : null}
-              {brand.tone ? <><span className="font-medium text-foreground">{t("structure.designBrand.sample.tone")}</span>{" · "}{brand.tone}</> : null}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
-          {approved ? (
-            <button type="button" disabled={pending} onClick={onRevoke} className="flex h-8 items-center gap-1.5 rounded-md bg-foreground/[0.08] px-3 text-body text-foreground hover:bg-foreground/[0.12] disabled:pointer-events-none disabled:opacity-50" data-testid="brand-revoke">
-              {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-              {t("structure.designBrand.approval.revoke")}
-            </button>
-          ) : (
-            <button type="button" disabled={pending || stage.files === 0 || blocked} title={blocked ? t("structure.designBrand.approval.blockedHint") : undefined} onClick={onApprove} className="flex h-8 items-center gap-1.5 rounded-md bg-[#0034FF] px-4 text-body font-medium text-white hover:bg-[#0034FF]/90 disabled:pointer-events-none disabled:opacity-50" data-testid="brand-approve">
+    <section className="flex min-w-0 flex-col gap-2.5" data-testid="brand-card" data-status={stage.status}>
+      <p className="break-words text-body font-medium leading-snug text-foreground" data-testid="brand-summary">{brand.summary ?? brand.essence}</p>
+      <div className="flex min-w-0 items-center gap-1">
+        {approved ? (
+          <button type="button" disabled={pending} onClick={onRevoke} title={t("structure.designBrand.approval.revoke")} className="flex h-7 min-w-0 items-center gap-1.5 rounded-md bg-foreground/[0.08] px-2.5 text-caption text-foreground hover:bg-foreground/[0.12] disabled:pointer-events-none disabled:opacity-50" data-testid="brand-revoke">
+            {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-400" strokeWidth={2.25} />}
+            <span className="truncate" data-testid="brand-status">{stage.approvedAt ? t("structure.design.approvedAt", { date: formatDate(stage.approvedAt, { day: "numeric", month: "short" }) }) : t(`structure.design.status.${statusKey}`)}</span>
+          </button>
+        ) : (
+          <>
+            <button type="button" disabled={pending || stage.files === 0 || blocked} title={blocked ? t("structure.designBrand.approval.blockedHint") : undefined} onClick={onApprove} className="flex h-7 items-center gap-1.5 rounded-md bg-[#0034FF] px-3 text-caption font-medium text-white hover:bg-[#0034FF]/90 disabled:pointer-events-none disabled:opacity-50" data-testid="brand-approve">
               {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
               {t("structure.designBrand.approval.approve")}
             </button>
-          )}
-          <button type="button" disabled={!canAsk} aria-expanded={panel === "edit"} onClick={() => toggle("edit")} className={cn("flex h-8 items-center gap-1.5 rounded-md px-3 text-body text-foreground hover:bg-foreground/[0.12] disabled:pointer-events-none disabled:opacity-50", panel === "edit" ? "bg-foreground/[0.14]" : "bg-foreground/[0.08]")} data-testid="brand-edit">
-            <Pencil className="h-3.5 w-3.5" />
-            {t("structure.designBrand.brand.edit")}
-          </button>
-          <button type="button" disabled={!canAsk} aria-expanded={panel === "regenerate"} onClick={() => toggle("regenerate")} className={cn("flex h-8 items-center gap-1.5 rounded-md px-3 text-body text-foreground hover:bg-foreground/[0.12] disabled:pointer-events-none disabled:opacity-50", panel === "regenerate" ? "bg-foreground/[0.14]" : "bg-foreground/[0.08]")} data-testid="brand-regenerate">
-            <RefreshCw className="h-3.5 w-3.5" />
-            {t("structure.designBrand.brand.regenerate")}
-          </button>
-        </div>
+            <span className={cn("truncate px-1 text-meta", statusKey === "changed" ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")} data-testid="brand-status">{t(`structure.design.status.${statusKey}`)}</span>
+          </>
+        )}
+        <span className="min-w-0 flex-1" />
+        <button type="button" disabled={!canAsk} aria-expanded={panel === "edit"} onClick={() => toggle("edit")} title={t("structure.designBrand.brand.edit")} aria-label={t("structure.designBrand.brand.edit")} className={cn("flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-foreground/80 hover:bg-foreground/[0.08] hover:text-foreground disabled:pointer-events-none disabled:opacity-50", panel === "edit" && "bg-foreground/[0.1]")} data-testid="brand-edit"><Pencil className="h-3.5 w-3.5" /></button>
+        <button type="button" disabled={!canAsk} aria-expanded={panel === "regenerate"} onClick={() => toggle("regenerate")} title={t("structure.designBrand.brand.regenerate")} aria-label={t("structure.designBrand.brand.regenerate")} className={cn("flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-foreground/80 hover:bg-foreground/[0.08] hover:text-foreground disabled:pointer-events-none disabled:opacity-50", panel === "regenerate" && "bg-foreground/[0.1]")} data-testid="brand-regenerate"><RefreshCw className="h-3.5 w-3.5" /></button>
       </div>
 
       {blocked && !approved ? (

@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useState, type ComponentType } from "react"
-import { STRUCTURE_POLL, structurePollOptions } from "./structure-poll"
+import { STRUCTURE_POLL, useStructurePollOptions } from "./structure-poll"
 import {
   Loader2,
   AlertTriangle,
@@ -78,7 +78,7 @@ const ERROR_TEXT = "text-rose-600 dark:text-rose-400"
 
 /** The server flow of one endpoint, polled while the panel is open. */
 export function useFlow(projectId: string, key: string) {
-  return trpc.structure.flow.useQuery(withBranch({ projectId, key }, useViewBranch()), structurePollOptions(STRUCTURE_POLL.flow))
+  return trpc.structure.flow.useQuery(withBranch({ projectId, key }, useViewBranch()), useStructurePollOptions(STRUCTURE_POLL.flow))
 }
 
 function findStep(steps: FlowStepView[], id: string): FlowStepView | null {
@@ -310,7 +310,7 @@ function Diagram({ view }: { view: FlowView }) {
               "absolute flex cursor-pointer items-center gap-2 text-left outline-none transition-colors",
               diamond ? "justify-center px-[64px]" : "rounded-md border bg-background px-2.5 hover:bg-foreground/[0.04]",
               !diamond && (n.planned ? "border-dashed border-hairline-strong bg-muted/30" : n.error ? "border-rose-500/40" : "border-hairline"),
-              ring && !diamond && "ring-1 ring-primary",
+              ring && !diamond && "ring-1 ring-foreground/60",
             )}
             style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
             title={n.title}

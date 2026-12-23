@@ -38,6 +38,7 @@ import { trpc } from "../../../lib/trpc"
 import { cn } from "../../../lib/utils"
 import { APP_META } from "../../../../shared/external-apps"
 import { translate, useT } from "../../../lib/i18n"
+import { isWebBuild } from "../../../lib/utils/platform"
 import { diffViewModeAtom } from "../../agents/ui/agent-diff-view-shared"
 import type { AgentDiffViewRef } from "../../agents/ui/agent-diff-view"
 import { usePushAction } from "../../changes/hooks/use-push-action"
@@ -350,7 +351,8 @@ export const ChangesGitBar = memo(function ChangesGitBar({
             </DropdownMenuItem>
           )}
 
-          {/* Working copy */}
+          {/* Working copy: Finder and editors are this computer's, so a browser has neither */}
+          {!isWebBuild() && <>
           <DropdownMenuSeparator />
           <DropdownMenuLabel className="truncate" title={worktreePath}>
             {t("macDock.git.folder", { folder: line.folder })}
@@ -368,6 +370,7 @@ export const ChangesGitBar = memo(function ChangesGitBar({
               {openInEditorHotkey && <Kbd className="normal-case font-sans">{openInEditorHotkey}</Kbd>}
             </DropdownMenuItem>
           )}
+          </>}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

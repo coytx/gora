@@ -11,6 +11,7 @@ import { useListKeyboardNav } from "../../components/dialogs/settings-tabs/use-l
 import { CollectionDetail, CollectionEmpty, CollectionListEmpty, CollectionGroup, CollectionItem, CollectionList, SettingsCollectionFrame } from "../settings/settings-collection"
 import { SettingsGroup, SettingsRow, SettingsSection, SettingsStatus, type SettingsStatusTone } from "../settings/settings-layout"
 import { ServerForm } from "./server-form"
+import { ServerProjectsSection } from "./server-projects-section"
 import { serverStatusLabel, StatusDot, useServersLive } from "./server-status"
 import { confirmDialog } from "../../components/ui/confirm-dialog"
 import { sweepOtherTranscriptCaches } from "../agents/lib/transcript-lifecycle"
@@ -110,6 +111,7 @@ export function ServersPane() {
               {selected.viaServerId && <SettingsRow label={t("settings.servers.pane.via")}><span>{servers.find(s => s.id === selected.viaServerId)?.name ?? selected.viaServerId}</span></SettingsRow>}
             </SettingsGroup>
           </SettingsSection>
+          <ServerProjectsSection serverId={selected.id} />
         </CollectionDetail>
       )}
       {mode === "view" && !selected && (

@@ -259,6 +259,62 @@ describe.skipIf(!process.versions.electron)("Claude turns with background work a
     expect((db.getSqlite().prepare("SELECT count(*) AS n FROM runs WHERE status = 'completed'").get() as { n: number }).n).toBe(3)
   })
 
+  it("work the server's restart cut in the background goes on by one new turn of the chat, once", async () => {
+    const { resumeCutBackgroundWork } = await import("../../engines/claude/adapter")
+    const { kv } = await import("../../db/kv")
+    const { createLogger } = await import("../../log")
+    const log = createLogger("test")
+    const noted = () => kv.listPrefix("background_open:").length
+    const first = await start(chat, "start the workflow")
+    await until(() => sdk.streams.length === 1, "the first query")
+    sdk.streams[0].push(init(SESSION_A), shellStarted, says("a1", "Working in the background."), result(SESSION_A))
+    await until(() => runRow(first).status === "completed", "the first turn")
+    expect(noted()).toBe(1)
+    expect(tails.chatsWithLiveBackground()).toEqual([chat.subChatId])
+
+    // The server goes down in the pause: no run is active, the work dies with the process, its note stays
+    tails.stopClaudeTails()
+    await settle()
+    expect(sdk.streams[0].ended).toBe(true)
+    expect(noted()).toBe(1)
+
+    // The next start tells the chat, with the options of the ended turn
+    await writeSessionFile(chat.subChatId, SESSION_A)
+    expect(resumeCutBackgroundWork(log)).toBe(1)
+    await until(() => sdk.streams.length === 2, "the follow-up query")
+    expect(await promptText(sdk.streams[1])).toMatch(/server was restarted[\s\S]*"Run the crawler" \(b1\)/)
+    expect(sdk.streams[1].request.options.resume).toBe(SESSION_A)
+    sdk.streams[1].push(init(SESSION_A), says("a2", "Picked it up."), result(SESSION_A))
+    sdk.streams[1].end()
+    await until(() => transcript(chat.subChatId).length === 4, "the follow-up answer")
+    expect(noted()).toBe(0)
+    expect(resumeCutBackgroundWork(log)).toBe(0)
+  })
+
+  it("nothing is left to resume when the background work reported, or when the owner wrote first after the restart", async () => {
+    const { resumeCutBackgroundWork } = await import("../../engines/claude/adapter")
+    const { createLogger } = await import("../../log")
+    const log = createLogger("test")
+    const first = await start(chat, "run it")
+    await until(() => sdk.streams.length === 1, "the first query")
+    sdk.streams[0].push(init(SESSION_A), shellStarted, says("a1", "Running."), result(SESSION_A))
+    await until(() => runRow(first).status === "completed", "the first turn")
+    await writeSessionFile(chat.subChatId, SESSION_A)
+    sdk.streams[0].push(shellFinished, init(SESSION_A))
+    await until(() => sdk.streams.length === 2, "the ordinary follow-up")
+    sdk.streams[1].push(init(SESSION_A), { ...shellStarted, task_id: "b2", tool_use_id: "toolu_2" }, says("a2", "Done, started another."), result(SESSION_A))
+    await until(() => transcript(chat.subChatId).length === 4, "its answer")
+    tails.stopClaudeTails()
+    await settle()
+    // The owner's own message reaches the chat before the start-up pass: that turn hears of the cut work from the CLI
+    const third = await start(chat, "how is it going")
+    await until(() => sdk.streams.length === 3, "the owner's query")
+    sdk.streams[2].push(init(SESSION_A), says("a3", "Continuing."), result(SESSION_A))
+    sdk.streams[2].end()
+    await until(() => runRow(third).status === "completed", "the owner's turn")
+    expect(resumeCutBackgroundWork(log)).toBe(0)
+  })
+
   it("a project task's turn stays open while its background job runs, is not failed as stalled, and then reports through a follow-up turn", async () => {
     const first = await start(task, "crawl the registry")
     await until(() => sdk.streams.length === 1, "the task's query")

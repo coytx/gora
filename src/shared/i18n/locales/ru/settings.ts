@@ -83,7 +83,7 @@ export const settings = {
         } },
       },
       server: {
-        connection: { label: "Сервер и файлы", description: "Подключение, диски и ваши серверы", keywords: "server runtime ssh host tunnel connect restart files storage сервер подключение исполнение файлы диски", anchors: {
+        connection: { label: "Сервер и файлы", description: "Подключение, диски и ваши серверы", webDescription: "Ваши серверы и доступ агентов к ним", keywords: "server runtime ssh host tunnel connect restart files storage сервер подключение исполнение файлы диски", anchors: {
           connection: { label: "Подключение", keywords: "status reconnect disconnect bootstrap статус переподключить отключить" },
           finder: { label: "Общий диск в Finder", keywords: "finder диск mount смонтировать webdav том файлы в finder" },
           vault: { label: "Личное облако", keywords: "vault encrypted cloud recovery private хранилище шифрование облако личный том" },
@@ -356,6 +356,12 @@ export const settings = {
       notVerified: "Не подтверждён",
       via: "Доступ через",
       emptyDetail: "Добавьте свой сервер, чтобы агенты могли работать на нём. Ключи хранятся в этом профиле.",
+      projects: "Проекты",
+      projectsHint: "Сервер видят только агенты отмеченных проектов. Без отметок он приватный: ни один агент о нём не знает.",
+      private: "Приватный",
+      projectsCount: { one: "{count} проект", few: "{count} проекта", many: "{count} проектов", other: "{count} проекта" },
+      noProjects: "Проектов пока нет.",
+      allowProject: "Дать проекту {name} доступ к серверу",
     },
     form: {
       titleEdit: "Изменить сервер",
@@ -416,7 +422,7 @@ export const settings = {
     },
     chat: {
       title: "Для одного чата",
-      description: "В любом чате модель можно сменить в поле ввода — это действует только на этот чат. Там же кнопка «Сделать по умолчанию», если хотите выбрать её для всего.",
+      description: "В любом чате модель можно сменить в поле ввода — это действует только на этот чат. Там же кнопка «Сделать по умолчанию», если хотите выбрать её для всего. Исключение: если для голосового режима выбрана своя модель, разговор голосом идёт на ней.",
     },
     subagents: {
       title: "Подагенты",

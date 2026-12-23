@@ -10,7 +10,8 @@ import { serverCardOf } from "../../../../../shared/design-links"
 import { regionOfAction } from "../../../../../shared/design-sketch"
 import { DetailPanel, type DetailSection } from "../../canvas"
 import { PinMarker } from "../../canvas/pins"
-import { STRUCTURE_POLL, structurePollOptions } from "../../structure-poll"
+import { STRUCTURE_POLL, useStructurePollOptions } from "../../structure-poll"
+import { useDesignSnapshot } from "../../use-design-snapshot"
 import { impactSection } from "../build/impact-section"
 import { useDesignLinks } from "../links/use-design-links"
 import type { DesignModeDetailProps } from "../registry"
@@ -67,8 +68,8 @@ function Binding({ action, nameOf }: { action: ScreenAction; nameOf: (key: strin
 export function ScreenDetail({ projectId, selectedKey, onClose, chatId, onSelectKey, onOpenServer }: DesignModeDetailProps) {
   const t = useT()
   const [activePin, setActivePin] = useState<string | null>(null)
-  const query = trpc.design.screen.useQuery({ projectId, key: selectedKey }, structurePollOptions(STRUCTURE_POLL.get))
-  const design = trpc.design.get.useQuery({ projectId }, structurePollOptions(STRUCTURE_POLL.get))
+  const query = trpc.design.screen.useQuery({ projectId, key: selectedKey }, useStructurePollOptions(STRUCTURE_POLL.get))
+  const design = useDesignSnapshot(projectId)
   const { scan, empty: scanEmpty } = useDesignScan(projectId)
   const { index: links } = useDesignLinks(projectId)
   const screen = query.data?.screen

@@ -13,7 +13,7 @@ import { ArrowUp } from "../../../icons/gora"
  * tasks and subagents keep running either way. Empty (and invisible) for every other chat.
  */
 export function useOwnerQueue(subChatId: string, enabled: boolean) {
-  const query = trpc.runs.ownerQueue.useQuery({ subChatId }, { enabled, refetchInterval: enabled ? 1500 : false })
+  const query = trpc.runs.ownerQueue.useQuery({ subChatId }, { enabled, refetchInterval: enabled ? (state) => (state.state.data?.length ? 1500 : 4000) : false })
   return query.data ?? []
 }
 

@@ -73,11 +73,14 @@ export interface ResultCardView {
 }
 
 export interface ApplyErrorView {
-  code: "conflict" | "main-dirty" | "failed"
+  /** `made-up`: waits for the owner's word on made-up facts; `unfinished`: the task has no completed report. */
+  code: "conflict" | "main-dirty" | "failed" | "made-up" | "unfinished"
   /** Files that overlap (conflict). */
   conflicts: string[]
   message?: string
   at: number
+  /** The retries of a failed merge ran out. */
+  gaveUp?: boolean
   /** The task's agent was asked to settle it. */
   agentAsked: boolean
 }

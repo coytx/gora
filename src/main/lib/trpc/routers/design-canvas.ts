@@ -7,13 +7,32 @@ import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { serializeBoard } from "../../../../shared/design-canvas/format"
 import { renderBoardPng } from "../../design/canvas-png"
+import { boardBands, measureBoardFull } from "../../design/canvas-tool-render"
+import { isUiKitBoard } from "../../../../shared/design-canvas/uikit"
 import { importFigmaFile, type FigmaFileLike } from "../../../../shared/design-canvas/figma-import"
-import { canvasRevision, mediaOfBoards, mediaOfRefs, readCanvas, writeCanvasBoard, writeCanvasDocument } from "../../design/canvas-store"
+import { canvasRevision, mediaOfBoards, mediaOfRefs, placeCanvasBoards, readCanvas, readCanvasShared, writeCanvasBoard, writeCanvasDocument } from "../../design/canvas-store"
+import { exclusive } from "../../design/canvas-turn"
 import { DesignStoreError } from "../../design/store"
 import { canvasFontCss } from "../../presentations/fonts"
 import { projectFonts } from "../../design/figma-fonts"
 import { publicProcedure, router } from "../index"
 import { ownerProcedure, projectId, projectOf, storeError } from "./design-shared"
+
+/** Pictures handed to viewers, newest last; a key holds the canvas revision, so a changed canvas never answers from here. */
+type BoardView = { png: string; width: number; height: number; boardWidth: number; boardHeight: number; fullHeight: number }
+const boardViews = new Map<string, BoardView>()
+let boardViewBytes = 0
+const BOARD_VIEW_BYTES = 96 * 1024 * 1024
+/** Boards whose bands are being drawn right now: a viewer asks for all bands at once, they are drawn from one layout. */
+const bandJobs = new Map<string, { done: Promise<void>; waiting: Map<number, Array<() => void>> }>()
+function keepView(key: string, view: BoardView): void {
+  if (!boardViews.has(key)) boardViewBytes += view.png.length
+  boardViews.set(key, view)
+  for (const [old, value] of boardViews) { if (boardViewBytes <= BOARD_VIEW_BYTES || old === key) break; boardViews.delete(old); boardViewBytes -= value.png.length }
+}
+/** Phone or computer: the device key of the board, else its width. */
+const deviceOf = (dev: string | undefined, width: number): "phone" | "desktop" | null =>
+  dev?.startsWith("m") ? "phone" : dev ? "desktop" : width >= 700 ? "desktop" : width > 0 ? "phone" : null
 
 const pageDir = z.string().regex(/^[A-Za-z0-9._-]{1,80}$/)
 const boardId = z.string().regex(/^[A-Za-z0-9_.:;~-]{1,120}$/)
@@ -38,11 +57,11 @@ export const designCanvasRouter = router({
   canvasDoc: publicProcedure.input(z.object({ projectId, known: z.record(z.string().max(300), z.string().max(60)).optional() }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     try {
-      const loaded = await readCanvas(project.path)
+      const { rev, loaded } = await readCanvasShared(project.path)
       const files = new Map(loaded.files.map((f) => [f.id, f] as const))
       const entries = loaded.doc.boards.map((b) => ({ b, f: files.get(b.header.id) }))
       return {
-        rev: (await canvasRevision(project.path)).rev,
+        rev,
         index: loaded.doc.index,
         variables: loaded.doc.variables,
         components: loaded.doc.components,
@@ -81,6 +100,21 @@ export const designCanvasRouter = router({
     }),
 
   /**
+   * Owner only: boards get another place on their page, and a section. Kept at once, not with the owner's unsaved edits: it changes no drawing,
+   * and it stands in one line with what agents are writing, so neither loses the other's work.
+   */
+  canvasPlace: ownerProcedure
+    .input(z.object({ projectId, moves: z.array(z.object({ id: boardId, x: z.number().finite().min(-1e6).max(1e6), y: z.number().finite().min(-1e6).max(1e6), section: z.string().trim().min(1).max(120).nullable().optional() }).strict()).min(1).max(1000) }).strict())
+    .mutation(async ({ ctx, input }) => {
+      const project = projectOf(ctx, input.projectId)
+      try {
+        return await exclusive(project.path, () => placeCanvasBoards(project.path, input.moves))
+      } catch (error) {
+        return storeError(error)
+      }
+    }),
+
+  /**
    * Owner only: a Figma file as JSON (the REST `GET /v1/files/:key` body, or what the export plugin writes) becomes the canvas document.
    * No network and no token here: the file is what the owner hands in. A canvas that already has boards is not replaced unless
    * `replace` says so (the three-way merge of a re-import is a later phase and must not lose what Gora added).
@@ -107,6 +141,106 @@ export const designCanvasRouter = router({
       } catch (error) {
         if (error instanceof TRPCError) throw error
         return storeError(error)
+      }
+    }),
+
+  /**
+   * The boards without their content, for a viewer that only shows pictures (the phone): the pages, and for each board its name,
+   * page, size, status and a key that changes when its file does. Pictures come from `canvasView`.
+   */
+  canvasBoards: publicProcedure.input(z.object({ projectId }).strict()).query(async ({ ctx, input }) => {
+    const project = projectOf(ctx, input.projectId)
+    try {
+      const { rev, loaded } = await readCanvasShared(project.path)
+      const keys = new Map(loaded.files.map((f) => [f.id, f.key] as const))
+      const boards = loaded.doc.boards.map((b) => {
+        const root = b.nodes[0]
+        return {
+          id: b.header.id, name: b.header.name, page: b.header.page, kit: isUiKitBoard(b),
+          width: Math.round(root?.w ?? 0), height: Math.round(root?.h ?? 0),
+          device: deviceOf(b.header.dev, Math.round(root?.w ?? 0)),
+          status: b.header.status ?? "draft", key: keys.get(b.header.id) ?? "",
+          x: b.header.x, y: b.header.y,
+        }
+      })
+      const used = new Set(boards.map((b) => b.page))
+      return { rev, pages: loaded.doc.index.pages.filter((p) => used.has(p.id)).map((p) => ({ id: p.id, name: p.name })), boards }
+    } catch (error) {
+      return storeError(error)
+    }
+  }),
+
+  /**
+   * A picture of one board sized for a screen: at most `maxWidth` pixels wide and `maxHeight` tall (a phone cannot show a bitmap of
+   * any size). `fit: "contain"` shrinks the whole board into that box; `fit: "top"` keeps the width and shows the top of the board,
+   * which is what a thumbnail in a list needs. Drawn by the warm browser of the canvas tool; the answer is kept until the canvas
+   * changes, so a list of thumbnails is cheap the second time.
+   */
+  canvasView: publicProcedure
+    .input(z.object({ projectId, id: boardId, theme: z.enum(["light", "dark"]).default("light"), maxWidth: z.number().int().min(80).max(2400).default(1080), maxHeight: z.number().int().min(80).max(8000).default(4096), fit: z.enum(["contain", "top", "slice"]).default("contain"), top: z.number().int().min(0).max(400_000).default(0) }).strict())
+    .query(async ({ ctx, input }) => {
+      const project = projectOf(ctx, input.projectId)
+      try {
+        const { rev, loaded } = await readCanvasShared(project.path)
+        const cacheKey = [project.path, rev, input.id, input.theme, input.maxWidth, input.maxHeight, input.fit, input.top].join("|")
+        const kept = boardViews.get(cacheKey)
+        if (kept) { boardViews.delete(cacheKey); boardViews.set(cacheKey, kept); return kept }
+        const board = loaded.doc.boards.find((b) => b.header.id === input.id)
+        if (!board) throw new TRPCError({ code: "NOT_FOUND", message: "No such board" })
+        // the images of this board and of the boards its instances come from, not of the whole canvas
+        // (read only by whoever really draws: the other bands of a board wait for that one drawing and load nothing)
+        const drawing = async () => {
+          const media = await mediaOfBoards(project.path, [board, ...loaded.doc.boards.filter((b) => b !== board && b.nodes.some((n) => n.type === "COMPONENT" || n.type === "COMPONENT_SET"))])
+          const pf = await projectFonts(project.path)
+          return { theme: input.theme, doc: loaded.doc, media: (src: string) => media[src], fonts: pf.families, extraFontCss: pf.css }
+        }
+        const root = board.nodes[0]
+        const w = Math.max(1, root?.w ?? 390)
+        // "top" and "slice" keep the width and cut a band: a thumbnail shows the top, a viewer asks band after band, so a board of
+        // any height is shown sharp. "contain" shrinks the whole board into the box.
+        const banded = input.fit !== "contain"
+        const fit = (h: number) => Math.max(0.1, Math.min(input.fit === "slice" ? 4 : 3, input.maxWidth / w, !banded && h > 0 ? input.maxHeight / h : 4))
+        let scale = fit(root?.h ?? 0)
+        if (input.fit === "slice") {
+          // every band of the board from one layout; whoever asks first starts it, the others wait for their own band
+          const base = [project.path, rev, input.id, input.theme, input.maxWidth, input.maxHeight, "slice"].join("|")
+          const keyOf = (index: number) => `${base}|${index * input.maxHeight}`
+          // a band is a whole number of canvas units; the picture's height is told so that the viewer counts the same bands
+          const unit = Math.max(1, Math.floor(input.maxHeight / scale))
+          if (!Number.isInteger(input.top / input.maxHeight)) throw new TRPCError({ code: "BAD_REQUEST", message: "top is a multiple of maxHeight" })
+          let job = bandJobs.get(base)
+          if (!job) {
+            const waiting = new Map<number, Array<() => void>>()
+            const wake = (index: number) => { for (const go of waiting.get(index) ?? []) go(); waiting.delete(index) }
+            const done = drawing().then((options) => boardBands(board, { ...options, scale }, unit, (index, b) => {
+              const count = Math.ceil(b.total / unit), last = Math.max(1, Math.round((b.total - (count - 1) * unit) * input.maxHeight / unit))
+              keepView(keyOf(index), { png: `data:image/png;base64,${b.png.toString("base64")}`, width: Math.round(b.width * scale), height: index < count - 1 ? input.maxHeight : last, boardWidth: b.width, boardHeight: b.total, fullHeight: (count - 1) * input.maxHeight + last })
+              wake(index)
+            })).then(() => undefined).finally(() => { bandJobs.delete(base); for (const index of [...waiting.keys()]) wake(index) })
+            job = { done, waiting }
+            bandJobs.set(base, job)
+            done.catch(() => undefined)
+          }
+          const own = job, index = input.top / input.maxHeight
+          if (!boardViews.has(cacheKey)) await Promise.race([own.done, new Promise<void>((resolve) => { own.waiting.set(index, [...(own.waiting.get(index) ?? []), resolve]) })])
+          const band = boardViews.get(cacheKey)
+          if (band) return band
+          await own.done   // the drawing failed: its error is the answer
+          throw new TRPCError({ code: "NOT_FOUND", message: "The board has no band there" })
+        }
+        const band = () => (banded ? { band: { top: Math.floor(input.top / scale), height: Math.ceil(input.maxHeight / scale) } } : {})
+        const options = await drawing()
+        let shot = await measureBoardFull(board, { ...options, scale, ...band() })
+        // a board as tall as its content tells its height only once it is drawn
+        if (!banded && shot.height * scale > input.maxHeight + 1) { scale = fit(shot.height); shot = await measureBoardFull(board, { ...options, scale }) }
+        const total = shot.total ?? shot.height
+        const answer = { png: `data:image/png;base64,${shot.png.toString("base64")}`, width: Math.round(shot.width * scale), height: Math.round(shot.height * scale), boardWidth: shot.width, boardHeight: total, fullHeight: Math.round(total * scale) }
+        keepView(cacheKey, answer)
+        return answer
+      } catch (error) {
+        if (error instanceof TRPCError) throw error
+        if (error instanceof DesignStoreError) return storeError(error)
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: error instanceof Error ? error.message : "render failed" })
       }
     }),
 

@@ -329,7 +329,7 @@ export interface BuildPlanView {
   ok: true
   /** Nothing was created: a dry run, or `create` was refused (`blocked`). */
   dryRun: boolean
-  blocked?: { code: "brand-not-approved" | "ux-not-approved" | "nothing-designed" | "design-uncommitted"; message: string }
+  blocked?: { code: "brand-not-approved" | "ux-not-approved" | "nothing-designed" | "design-uncommitted" | "code-uncommitted"; message: string }
   /** A new project needs an approved brand; an existing one only warns. */
   warnings: string[]
   tasks: PlannedBuildTask[]

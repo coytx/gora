@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { STRUCTURE_POLL, structurePollOptions } from "./structure-poll"
+import { STRUCTURE_POLL, useStructurePollOptions } from "./structure-poll"
 import { type StructureItemView, type UnitView } from "../../../shared/structure"
 import { Popover, PopoverContent, PopoverTrigger } from "../../components/ui/popover"
 import { Focus, X, FileCode2 } from "../../icons/gora"
@@ -98,7 +98,7 @@ export function StructureMap({
 }) {
   const t = useT()
   const branch = useViewBranch()
-  const query = trpc.structure.map.useQuery(withBranch({ projectId }, branch), { enabled: projectId !== "", ...structurePollOptions(STRUCTURE_POLL.map) })
+  const query = trpc.structure.map.useQuery(withBranch({ projectId }, branch), { enabled: projectId !== "", ...useStructurePollOptions(STRUCTURE_POLL.map) })
   const wire = (query.data ?? null) as MapWire | null
 
   // The expansion is decided once per map and per set of services shown, from the first data that is not empty

@@ -119,8 +119,8 @@ export const WEB_ROUTE_DECISIONS: Readonly<Record<string, WebDecision>> = {
 
   // ── split without a server half: the Mac half is a native dialog or a file transfer ──────────────────────────
   "claude.startMcpOAuth": later("the OAuth callback comes back to the Mac; web needs the server relay", 2),
-  "diary.markdownExport": later("saves to ~/Downloads; web substitute is a browser download", 3),
-  "diary.markdownImport": later("picks files with a native dialog; web substitute is input[type=file] + /uploads", 3),
+  "diary.markdownExport": client("diary.markdownExport"),
+  "diary.markdownImport": client("diary.markdownImport"),
   "fileManager.download": mac("the tray's download goes through window.goraFiles (src/web/files), a browser download"),
   "fileManager.pickUploads": mac("the tray picks with <input type=file> through window.goraFiles (src/web/files)"),
   "fileManager.upload": client("fileManager.upload"),

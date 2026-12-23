@@ -266,6 +266,6 @@ export function resolveAttached(projectId: string | null, ref: string): ResolveA
   const hit = attached.find(s => s.id === ref) ?? attached.find(s => s.name === ref)
   if (hit) return { server: hit }
   if (!attached.length) return { error: SERVER_REFUSALS.noneAttached }
-  const known = getServer(ref) ?? getServerByName(ref)
-  return { error: known ? SERVER_REFUSALS.notAttached(known.name) : SERVER_REFUSALS.unknown(ref) }
+  // Servers of other projects stay invisible: same answer as for a name that does not exist.
+  return { error: SERVER_REFUSALS.unknown(ref) }
 }

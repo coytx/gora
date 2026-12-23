@@ -3,6 +3,8 @@ import type { structureDesignCanvasEditor as source } from "../ru/design-canvas-
 
 export const structureDesignCanvasEditor: Messages<typeof source> = {
   designCanvasEditor: {
+    uiKit: "UI kit",
+    uiKitEmpty: "Buttons, cards, fields and other elements will appear here. The agent draws an element here first, then places it on the screens.",
     pages: "Pages",
     boardKind: "Frame",
     boardName: "Name",
@@ -130,6 +132,21 @@ export const structureDesignCanvasEditor: Messages<typeof source> = {
     newName: { FRAME: "Frame", RECTANGLE: "Rectangle", ELLIPSE: "Ellipse", TEXT: "Text", GROUP: "Group", board: "Screen {n}" },
     device: { label: "Screen size", all: "All", phone: "Phone", tablet: "Tablet", web: "Web" },
     addBoard: "New screen",
+    section: {
+      one: "Section",
+      boards: "Screens: {count}",
+      none: "No section",
+      pick: "The section this screen stands in",
+      fresh: "New: {name}",
+      leave: "Take out of the section",
+      arrange: "Arrange in sections",
+      arrangeTitle: "Arrange in sections: the sizes of one page side by side, different pages apart",
+      measuring: "Measuring screens: {done} of {total}",
+      tidy: "Align",
+      tidyTitle: "Put the screens of the section in a row",
+      dissolve: "Remove section",
+      dissolveTitle: "Remove the frame, the screens stay where they are",
+    },
     approve: "Approve",
     approved: "Approved",
     approveTitle: "Approve the screen as it is now",

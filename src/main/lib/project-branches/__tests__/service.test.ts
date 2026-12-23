@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { branchSource } from "../../../../shared/project-branches"
 import type { CodeItem, CodeSnapshot } from "../../../../shared/structure"
 import { loadSnapshot, saveSnapshot } from "../../structure/kv-store"
-import { forgetBranchList } from "../list"
+import { forgetBranchList, listProjectBranches } from "../list"
 import { forgetRepoRoots } from "../repo-root"
 import * as branches from "../service"
 import { loadBranchMeta } from "../store"
@@ -73,6 +73,20 @@ describe("list", () => {
     expect(await branches.list("p", f.deps)).toBe(first)
     await branches.setMeta("p", "worktrees-design", { label: "дизайн" }, f.deps)
     expect(await branches.list("p", f.deps)).not.toBe(first)
+  })
+
+  it("answers an expired list at once and has the new one the next time", async () => {
+    let now = f.deps.now()
+    const deps = { ...f.deps, now: () => now }
+    const first = await branches.list("p", deps)
+    git(f.design, "add", "-A")
+    git(f.design, "commit", "-qm", "more")
+    now += 5 * 60_000
+    expect(await branches.list("p", deps)).toBe(first)
+    const next = await listProjectBranches("p", deps)
+    const design = next.branches.find((b) => b.branch === "design")!
+    expect(design).toMatchObject({ ahead: 2, dirty: false, changedFiles: 2 })
+    expect(await branches.list("p", deps)).toEqual(next)
   })
 })
 

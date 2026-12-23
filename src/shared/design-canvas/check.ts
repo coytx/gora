@@ -15,16 +15,20 @@
  * a text box that grows with its text.
  */
 import { setFields } from "./edit"
-import { isPressable, lintBoard } from "./lint"
+import { isPressable, lintBoard, isScenery } from "./lint"
+import { loadIssues } from "./load"
+import { isUiKitBoard } from "./uikit"
 import { CANVAS_ICON_NAMES } from "./canvas-icons"
 import type { Box } from "./geometry"
 import { modelBoxes } from "./geometry"
 import type { Board, CanvasDocument, CanvasNode, Paint } from "./model"
 import { suggestToken, type CanvasTheme } from "./tokens"
-import { colorResolver, defaultVariables, type ColorResolver } from "./variables"
+import { WEB_FROM } from "./compact"
+import { colorResolver, defaultVariables, tokenBase, type ColorResolver } from "./variables"
 
 export type Rule = "overflow" | "overlap" | "text-overflow" | "touch" | "contrast" | "unknown-token" | "unknown-component" | "link" | "font" | "icon" | "size"
-  | "xy-in-flow" | "fab-in-flow" | "pad-on-text" | "font-size" | "off-scale" | "tap-dead" | "edge" | "auto-overlap" | "button-width" | "inconsistent"
+  | "xy-in-flow" | "fab-in-flow" | "pad-on-text" | "font-size" | "off-scale" | "tap-dead" | "edge" | "auto-overlap" | "button-width" | "inconsistent" | "flat-media"
+  | "menu-load" | "filter-load" | "flat-scale"
 export interface Fix { note: string; patch: Record<string, unknown> }
 export interface Issue { rule: Rule; severity: "error" | "warn" | "hint"; id: string; name: string; message: string; fix?: Fix }
 export interface TextMetric { sw: number; sh: number; cw: number; ch: number }
@@ -41,7 +45,8 @@ export interface CheckInput {
 }
 
 const TOL = 1.5
-const TOUCH = 44
+/** The least size of something pressed with a finger, and with a mouse (boards of 900 px and wider). */
+const TOUCH_FINGER = 44, TOUCH_MOUSE = 32
 const PRESS_ROLES = new Set(["button", "input", "link", "tab", "switch", "checkbox"])
 
 // ---- colour maths ----
@@ -102,6 +107,22 @@ function backdrop(n: CanvasNode, ctx: Ctx, theme: CanvasTheme): [number, number,
   return bg
 }
 
+/** Whether a picture painted before the node lies under it (a sibling of the node or of one of its parents): its colours are not known, so no contrast is claimed. */
+function overPicture(n: CanvasNode, ctx: Ctx, boxes: Record<string, Box> | undefined): boolean {
+  const mine = boxes?.[n.id]
+  for (let c: CanvasNode | undefined = n; c?.p !== undefined; c = ctx.byId.get(c.p)) {
+    const parent = ctx.byId.get(c.p)
+    if ((parent?.fills ?? []).some((p) => p.type === "IMAGE" && p.visible !== false)) return true
+    for (const s of ctx.kids.get(c.p) ?? []) {
+      if (s === c) break
+      if (!(s.fills ?? []).some((p) => p.type === "IMAGE" && p.visible !== false) || s.visible === false) continue
+      const b = boxes?.[s.id]
+      if (!mine || !b || intersection(mine, b) > 0) return true
+    }
+  }
+  return false
+}
+
 const inside = (c: Box, p: Box): boolean => c.x >= p.x - TOL && c.y >= p.y - TOL && c.x + c.w <= p.x + p.w + TOL && c.y + c.h <= p.y + p.h + TOL
 const area = (b: Box): number => Math.max(0, b.w) * Math.max(0, b.h)
 function intersection(a: Box, b: Box): number {
@@ -151,6 +172,7 @@ export function checkBoard(input: CheckInput): Issue[] {
   const nodeIds = new Set<string>()
   for (const b of doc.boards) for (const n of b.nodes) nodeIds.add(n.id)
   const root = board.nodes[0]!
+  const TOUCH = (root.w ?? 0) >= WEB_FROM ? TOUCH_MOUSE : TOUCH_FINGER
   const visible = (n: CanvasNode): boolean => {
     for (let c: CanvasNode | undefined = n; c; c = c.p !== undefined ? ctx.byId.get(c.p) : undefined) if (c.visible === false) return false
     return true
@@ -162,7 +184,7 @@ export function checkBoard(input: CheckInput): Issue[] {
     // unknown tokens
     for (const [tok, where] of tokensOf(n)) {
       const name = tok.slice(1)
-      if (ctx.known.includes(name)) continue
+      if (ctx.known.includes(name) || ctx.known.includes(tokenBase(name))) continue
       const near = suggestToken(name, ctx.known)
       add({ rule: "unknown-token", severity: "error", id: n.id, name: nm(n), message: `${where}: token ${tok} is not defined${near ? `, did you mean $${near}?` : ` (known: ${ctx.known.slice(0, 10).map((k) => "$" + k).join(" ")})`}`, ...(near ? { fix: { note: `${tok} -> $${near}`, patch: replaceToken(n, tok, `$${near}`) } } : {}) })
     }
@@ -179,7 +201,7 @@ export function checkBoard(input: CheckInput): Issue[] {
       const large = fs >= 24 || (fs >= 18.66 && (n.style?.fontWeight ?? 400) >= 700)
       const need = large ? 3 : 4.5
       let worst: { theme: CanvasTheme; ratio: number } | null = null
-      for (const theme of themes) {
+      if (!overPicture(n, ctx, boxes)) for (const theme of themes) {
         const fg = textColors(n, theme, ctx)
         const bg = backdrop(n, ctx, theme)
         if (!fg || !bg) continue
@@ -198,6 +220,7 @@ export function checkBoard(input: CheckInput): Issue[] {
   const lint = lintBoard({ board, ...(boxes ? { boxes } : {}), ...(input.text ? { text: input.text } : {}) })
   const lintOverflow = new Set(lint.filter((i) => i.rule === "overflow").map((i) => i.id))
   issues.push(...lint)
+  if (!isUiKitBoard(board)) issues.push(...loadIssues({ board, doc, ...(boxes ? { boxes } : {}) }))
   // layout rules need real boxes
   if (!boxes) {
     issues.push({ rule: "size", severity: "hint", id: root.id, name: nm(root), message: "no browser to lay the board out: overflow, overlap, text size and touch size were not checked" })
@@ -210,6 +233,7 @@ export function checkBoard(input: CheckInput): Issue[] {
     if (!box) continue
     const parent = n.p !== undefined ? ctx.byId.get(n.p) : undefined
     const pbox = parent ? boxes[parent.id] : undefined
+    if (isScenery(n, (id) => ctx.kids.get(id) ?? [], parent)) continue
     if (parent && pbox) {
       const pb = pbox
       if (!inside(box, pb) && !(parent!.type === "GROUP")) {
@@ -225,7 +249,7 @@ export function checkBoard(input: CheckInput): Issue[] {
       if (box.h < TOUCH - 0.5) patch.minHeight = TOUCH
       if (box.w < TOUCH - 0.5) patch.minWidth = TOUCH
       const fixable = n.type !== "TEXT"
-      add({ rule: "touch", severity: "error", id: n.id, name: nm(n), message: `touch target ${Math.round(box.w)}x${Math.round(box.h)}: a finger needs ${TOUCH}x${TOUCH}`, ...(fixable ? { fix: { note: `min size ${TOUCH}`, patch } } : {}) })
+      add({ rule: "touch", severity: "error", id: n.id, name: nm(n), message: `touch target ${Math.round(box.w)}x${Math.round(box.h)}: at least ${TOUCH}x${TOUCH}`, ...(fixable ? { fix: { note: `min size ${TOUCH}`, patch } } : {}) })
     }
     // text
     const m = input.text?.[n.id]
@@ -245,6 +269,7 @@ export function checkBoard(input: CheckInput): Issue[] {
     const vis = list.filter((n) => visible(n) && boxes[n.id] && !n.isMask && n.type !== "LINE" && (n.rotation ?? 0) === 0)
     for (let i = 0; i < vis.length; i++) for (let j = i + 1; j < vis.length; j++) {
       const a = boxes[vis[i]!.id]!, b = boxes[vis[j]!.id]!
+      if (isScenery(vis[i]!, (id) => ctx.kids.get(id) ?? [], parent) || isScenery(vis[j]!, (id) => ctx.kids.get(id) ?? [], parent)) continue
       const inter = intersection(a, b)
       if (inter <= 0 || inside(a, b) || inside(b, a)) continue
       if (inter < 0.1 * Math.min(area(a), area(b))) continue

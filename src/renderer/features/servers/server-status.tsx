@@ -52,6 +52,7 @@ export function useServersLive() {
       void utils.servers.list.invalidate()
       void utils.servers.get.invalidate()
       void utils.servers.listForProject.invalidate()
+      void utils.servers.projectsForServer.invalidate()
     },
   })
 }

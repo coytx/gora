@@ -36,6 +36,11 @@ export function codexNeedsFullAccess(engine: string, env: Record<string, string 
   return engine === "codex" && isAgentDockerEnabled(env, socketExists)
 }
 
+/** Gora changed the session's mode (plan mode): full access is selected again on the next turn that works. */
+export function forgetCodexDockerMode(provider: object): void {
+  applied.delete(provider)
+}
+
 /** Selects full access on a Codex session when the Docker feature is ON; a failure is logged, never thrown. Once per provider. */
 export async function applyCodexDockerMode(
   provider: ModeProvider,

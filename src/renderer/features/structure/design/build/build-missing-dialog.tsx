@@ -46,6 +46,18 @@ function warningText(t: ReturnType<typeof useT>, w: string): string {
   if (/Could not tell whether \.gora\/design is committed/.test(w)) return t("structure.designBuild.plan.warn.commitUnknown")
   if (/server structure is not available/.test(w)) return t("structure.designBuild.plan.warn.noServer")
   if (/brand is not approved/.test(w)) return t("structure.designBuild.plan.warn.brandNotApproved")
+  const mockup = /^(screen:\S+) (is approved as a mockup|has a mockup that is not|has a mockup only partly)/.exec(w)
+  if (mockup) {
+    const screen = shortScreenName(mockup[1]!)
+    if (mockup[2] === "is approved as a mockup") return t("structure.designBuild.plan.warn.screenNotApproved", { screen })
+    if (mockup[2] === "has a mockup that is not") return t("structure.designBuild.plan.warn.mockupUnused", { screen })
+    return t("structure.designBuild.plan.warn.mockupPartial", { screen })
+  }
+  if (/^Creating the tasks writes the code/.test(w)) return t("structure.designBuild.plan.warn.willCommit")
+  const committed = /^Committed the code generated .*\((\d+) files\)/.exec(w)
+  if (committed) return t("structure.designBuild.plan.warn.committed", { files: committed[1]! })
+  const conflict = /^(\S+) was changed by hand/.exec(w)
+  if (conflict) return t("structure.designBuild.plan.warn.handEdited", { path: conflict[1]! })
   const noSource = /^(screen:\S+) has no source file/.exec(w)
   if (noSource) return t("structure.designBuild.plan.warn.noSource", { screen: shortScreenName(noSource[1]!) })
   return w

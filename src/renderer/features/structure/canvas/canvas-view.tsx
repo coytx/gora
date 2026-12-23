@@ -144,6 +144,9 @@ function extentOf(nodes: readonly LayoutSpecNode[], result: LayoutResult): { w: 
 
 /** The lines a busy drawing draws while nothing is looked at: what is built, one line between two neighbours; none when they are many. */
 const REST_LINES = 10
+/** With more cards than this the pointer must rest on one for a moment before its lines are drawn. */
+const PATIENT_FROM = 120
+const HOVER_DWELL_MS = 90
 const STREETS = { streetX: GRID_COL_GAP / 2, streetY: GRID_ROW_GAP / 2 }
 
 const defaultPlane = (n: ViewNode): MapPlane => (n.type !== "leaf" && !n.collapsed ? "floor" : "api")
@@ -174,6 +177,17 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
   const [pinned, setPinned] = useState<string | null>(null)
   /** The card clicked last: it stays where it is on screen when the drawing moves around it. */
   const [anchor, setAnchor] = useState<string | null>(null)
+
+  // On a busy drawing the lines of a card are found and routed when the pointer is on it: only once it stays, not for every card it crosses
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const patient = useRef(false)
+  const stopHover = () => clearTimeout(hoverTimer.current)
+  const onHover = useCallback((id: string | null) => {
+    clearTimeout(hoverTimer.current)
+    if (!patient.current) { setHovered(id); return }
+    hoverTimer.current = setTimeout(() => setHovered(id), HOVER_DWELL_MS)
+  }, [])
+  useEffect(() => () => clearTimeout(hoverTimer.current), [])
 
   const said = useCallback((e: EdgeSaid) => e.label ?? describeEdge?.(e) ?? "", [describeEdge])
   const textOf = useCallback((e: ViewEdge) => said({ relations: e.relations, count: e.count, label: e.source.label }), [said])
@@ -214,9 +228,11 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
   }, [layoutKey])
   const ready = laid?.result ?? null
   const busy = laid ? laid.grid : dense
+  patient.current = busy && graph.nodes.length > PATIENT_FROM
   const spec = useMemo(() => (busy || !lineSpec ? { nodes: gridSpec as LayoutSpecNode[], edges: [] as LayoutSpecEdge[], edgeText: new Map<string, string>() } : lineSpec), [busy, lineSpec, gridSpec])
 
-  const onClick = useCallback((id: string) => {
+  const clicked = (id: string) => {
+    stopHover()
     const node = graph.nodes.find((n) => n.id === id)
     if (!node) return
     setAnchor(id)
@@ -224,7 +240,11 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
     if (node.type !== "leaf") { setHovered(null); onToggleGroup(id); return }
     setPinned((prev) => (prev === id ? null : id))
     if (node.entry.type === "node" && node.entry.node.selectable !== false) onSelect(id)
-  }, [graph, onToggleGroup, onSelect])
+  }
+  // The cards keep one handler for good: a new one would draw every card again
+  const onClicked = useRef(clicked)
+  onClicked.current = clicked
+  const onClick = useCallback((id: string) => onClicked.current(id), [])
 
   // What is looked at: the lit ids of a process, else the picked card, else the card under the pointer
   const starts = useMemo(() => {
@@ -286,7 +306,7 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
       const frameOpen = n.type !== "leaf" && !n.collapsed
       // (a busy drawing steps back only around a card that is held: the pointer passing over the tiles must not make it flicker)
       const dim = busy ? held && !mine.has(n.id) && !link.has(n.id) && !frameOpen : !!path && !path.nodes.has(n.id) && !frameOpen
-      const common: NodeCommon = { dim, link: link.get(n.id), onHover: setHovered, onClick }
+      const common: NodeCommon = { dim, link: link.get(n.id), onHover, onClick }
       if (n.entry.type === "group") {
         out.push({ id: n.id, type: "cluster", rect, parent: n.parent, ...depth, data: { ...common, id: n.id, group: n.entry.group, open: !n.collapsed } satisfies GroupData })
       } else {

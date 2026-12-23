@@ -9,7 +9,8 @@ import { trpc } from "../../../../lib/trpc"
 import { cn } from "../../../../lib/utils"
 import { sendMessageToChat } from "../../../results/use-result-actions"
 import { CanvasView, type EdgeSaid } from "../../canvas"
-import { STRUCTURE_POLL, structurePollOptions } from "../../structure-poll"
+import { STRUCTURE_POLL, useStructurePollOptions } from "../../structure-poll"
+import { useDesignSnapshot } from "../../use-design-snapshot"
 import { useMeasuredWidth } from "../../use-measured-width"
 import type { DesignModeViewProps } from "../registry"
 import { useDesignScan } from "../use-design-scan"
@@ -72,8 +73,8 @@ export function ScreensView({ projectId, chatId, selectedKey, onSelectKey }: Des
   const [rootRef, rootWidth] = useMeasuredWidth<HTMLDivElement>()
   const [journey, setJourney] = useState<string | null>(null)
   const [userOpen, setUserOpen] = useState<Set<string> | null>(null)
-  const designQuery = trpc.design.get.useQuery({ projectId }, structurePollOptions(STRUCTURE_POLL.get))
-  const viewQuery = trpc.design.screens.useQuery({ projectId }, structurePollOptions(STRUCTURE_POLL.get))
+  const designQuery = useDesignSnapshot(projectId)
+  const viewQuery = trpc.design.screens.useQuery({ projectId }, useStructurePollOptions(STRUCTURE_POLL.get))
   const { scan, empty: scanEmpty } = useDesignScan(projectId)
   const overview = designQuery.data?.overview
   const view = viewQuery.data

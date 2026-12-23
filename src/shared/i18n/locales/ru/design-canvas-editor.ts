@@ -1,6 +1,8 @@
 /** Strings of the canvas editor's panels, bars and tools (inspector, layers, palette, «Спросить ИИ»). Used as `structure.designCanvasEditor.*`. */
 export const structureDesignCanvasEditor = {
   designCanvasEditor: {
+    uiKit: "UI-кит",
+    uiKitEmpty: "Здесь появятся кнопки, карточки, поля и другие элементы. Агент сначала рисует элемент здесь, а потом ставит его на экраны.",
     pages: "Страницы",
     boardKind: "Кадр",
     boardName: "Название",
@@ -128,6 +130,21 @@ export const structureDesignCanvasEditor = {
     newName: { FRAME: "Кадр", RECTANGLE: "Прямоугольник", ELLIPSE: "Эллипс", TEXT: "Текст", GROUP: "Группа", board: "Экран {n}" },
     device: { label: "Размер экрана", all: "Все", phone: "Телефон", tablet: "Планшет", web: "Веб" },
     addBoard: "Новый экран",
+    section: {
+      one: "Секция",
+      boards: "Экранов: {count}",
+      none: "Без секции",
+      pick: "В какой секции стоит экран",
+      fresh: "Новая: {name}",
+      leave: "Убрать из секции",
+      arrange: "Разложить по секциям",
+      arrangeTitle: "Разложить по секциям: версии одной страницы рядом, разные страницы отдельно",
+      measuring: "Измеряю экраны: {done} из {total}",
+      tidy: "Выровнять",
+      tidyTitle: "Поставить экраны секции в ряд",
+      dissolve: "Убрать секцию",
+      dissolveTitle: "Убрать рамку, экраны останутся на месте",
+    },
     approve: "Утвердить",
     approved: "Утверждён",
     approveTitle: "Утвердить экран таким, какой он сейчас",

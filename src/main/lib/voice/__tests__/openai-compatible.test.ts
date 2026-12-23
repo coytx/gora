@@ -248,4 +248,33 @@ describe("saved voice settings keep working", () => {
     for (const engine of ["openai", "groq", "local"] as const) expect(voiceSettingsPatchSchema.safeParse({ asrEngine: engine }).success).toBe(true)
     for (const engine of ["openai", "local"] as const) expect(voiceSettingsPatchSchema.safeParse({ ttsEngine: engine }).success).toBe(true)
   })
+
+  describe("Russian recogniser (GORA_VOICE_RU_ASR_URL)", () => {
+    const settings = { ...defaultVoiceSettings(), localUrl: "http://speech:8000" }
+    const withUrl = async <T,>(run: () => Promise<T>) => {
+      process.env.GORA_VOICE_RU_ASR_URL = "http://giga:8000"
+      try { return await run() } finally { delete process.env.GORA_VOICE_RU_ASR_URL }
+    }
+    const json = (text: string) => new Response(JSON.stringify({ text }), { status: 200 })
+
+    it("Russian speech goes there and whisper is not asked", async () => {
+      const urls: string[] = []
+      const result = await withUrl(() => transcribeWith("local", {}, settings, { ...request, language: "ru" }, (async (url: string) => { urls.push(String(url)); return json("Как дела?") }) as never))
+      expect(urls).toEqual(["http://giga:8000/v1/audio/transcriptions"])
+      expect(result).toMatchObject({ text: "Как дела?", language: "ru", engine: "local", model: "gigaam-v3" })
+    })
+
+    it("whisper takes over when it is down or heard nothing, and always takes other languages", async () => {
+      for (const [language, first] of [["ru", () => { throw new Error("ECONNREFUSED") }], ["ru", () => json("")], ["en", null]] as const) {
+        const urls: string[] = []
+        const result = await withUrl(() => transcribeWith("local", {}, settings, { ...request, language }, (async (url: string) => {
+          urls.push(String(url))
+          return String(url).startsWith("http://giga") ? first!() : json("ok")
+        }) as never))
+        expect(urls.at(-1)).toBe("http://speech:8000/v1/audio/transcriptions")
+        expect(urls.length).toBe(first ? 2 : 1)
+        expect(result.text).toBe("ok")
+      }
+    })
+  })
 })

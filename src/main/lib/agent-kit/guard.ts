@@ -14,6 +14,7 @@ import { realpathSync } from "node:fs"
 import path from "node:path"
 import { devServerCapRefusal } from "../agent-processes/tools"
 import { isPrivateSession } from "../engines/acp/codex-docker-mode"
+import { CODE_TOOL_NAME, withCodeTool } from "../code-mode"
 import { planModeDenial } from "../permissions/policy"
 import { denyReason, protectedPathReason } from "../secrets/guard"
 import { guardContextFor, logDeniedToolCall } from "../secrets/hooks"
@@ -84,8 +85,15 @@ export function decideToolCall(options: Pick<GuardOptions, "mode" | "chatId" | "
   if (toolName === "WebFetch" || toolName === "WebSearch") {
     try { if (isPrivateSession(options.cwd, options.chatId)) return "Gora blocks this call: a private project has no network access." } catch { return FAIL_CLOSED }
   }
+  // A snippet has the rights of the shell and could fetch a URL itself, so it gets the shell's rules, and a private project has none.
+  const snippet = toolName === CODE_TOOL_NAME
+  if (snippet) {
+    try { if (isPrivateSession(options.cwd, options.chatId)) return "Gora blocks this call: a private project has no code mode. Call the tools directly." } catch { return FAIL_CLOSED }
+  }
   try {
-    const why = denyReason(toolName, input, guardContextFor(options.chatId, options.cwd))
+    const why = snippet
+      ? denyReason("Bash", { command: String(args.code ?? "") }, guardContextFor(options.chatId, options.cwd))
+      : denyReason(toolName, input, guardContextFor(options.chatId, options.cwd))
     if (why) {
       logDeniedToolCall(options.chatId, toolName, input)
       return why
@@ -135,6 +143,18 @@ export function guardTools(tools: Record<string, any>, options: GuardOptions): v
     }
     definition[GUARDED] = true
   }
+}
+
+/**
+ * Code Mode for an API agent. It is added after the other tools are wrapped (a snippet calls them through their guards and hooks),
+ * so it is guarded here on its own. A private project does not get it at all.
+ */
+export function addGuardedCodeTool(tools: Record<string, any>, options: GuardOptions, signal?: AbortSignal): void {
+  let isPrivate = true
+  try { isPrivate = isPrivateSession(options.cwd, options.chatId) } catch { /* cannot be told: as private */ }
+  if (isPrivate) return
+  withCodeTool(tools, { cwd: options.cwd || null, signal })
+  if (tools[CODE_TOOL_NAME]) guardTools({ [CODE_TOOL_NAME]: tools[CODE_TOOL_NAME] }, options)
 }
 
 /** The names of the tools that can run and are not guarded. */

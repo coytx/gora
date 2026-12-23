@@ -28,7 +28,7 @@ describe("design in the role map", () => {
   it("has an entry for every procedure", () => {
     expect(paths.filter((p) => !DEVICE_PROCEDURE_AREAS[p])).toEqual([])
     expect(paths.filter((p) => !/^design\.(gen|provider)[A-Z]/.test(p)).sort()).toEqual([
-      "design.acceptScreen", "design.approve", "design.brand", "design.buildMissing", "design.canvasBoardSave", "design.canvasDoc", "design.canvasFontCss", "design.canvasImportJson", "design.canvasLinkChecks", "design.canvasLinksSync", "design.canvasMedia", "design.canvasRev", "design.canvasShot", "design.get", "design.impact", "design.links", "design.noteScreen", "design.rescan", "design.scan", "design.screen", "design.screenNotes", "design.screenShots", "design.screens", "design.unacceptScreen", "design.unapprove",
+      "design.acceptScreen", "design.approve", "design.brand", "design.brandColor", "design.brandColorRemove", "design.buildMissing", "design.canvasBoardSave", "design.canvasBoards", "design.canvasDoc", "design.canvasFontCss", "design.canvasImportJson", "design.canvasLinkChecks", "design.canvasLinksSync", "design.canvasMedia", "design.canvasPlace", "design.canvasRev", "design.canvasShot", "design.canvasView", "design.get", "design.impact", "design.links", "design.noteScreen", "design.rescan", "design.scan", "design.screen", "design.screenNotes", "design.screenShots", "design.screens", "design.unacceptScreen", "design.unapprove",
     ])
   })
 

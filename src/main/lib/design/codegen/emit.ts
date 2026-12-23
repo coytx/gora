@@ -91,6 +91,9 @@ function styleOf(rn: RNode, env: EmitEnv, o: EmitOptions): Record<string, string
       if (v.trim() === CANVAS_FONT && !o.family && !o.textOf) continue
       const fam = o.family ?? o.textOf?.style?.fontFamily
       if (v.trim() === CANVAS_FONT && fam && fam !== "PT Sans") { env.fonts.add(fam); v = `'${fam.replace(/'/g, "")}','PT Sans',sans-serif` }
+      // a family the renderer wrote itself (a loaded brand font): the app has to load it too
+      const named = /^'([^']+)',/.exec(v)?.[1]
+      if (named && named !== "Geist" && named !== "PT Sans") env.fonts.add(named)
     }
     if (v.includes("gora:media/")) v = v.replace(MEDIA_URL, (_m, ref: string) => { env.media.add(ref); return `url("/${ref}")` })
     out[k] = v

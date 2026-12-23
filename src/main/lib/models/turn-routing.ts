@@ -3,7 +3,9 @@
  * turn (no restart, whatever the client remembers): the sub-chat's own choice
  * («только этот чат», `setChatOverride`) → the purpose's override («Голосовой
  * режим» for spoken and lock-screen turns, else «Ассистент») → the default →
- * the built-in choice → what the client asked for (legacy). The exception is a
+ * the built-in choice → what the client asked for (legacy). A spoken turn
+ * takes a set «Голосовой режим» model first, ahead of the chat's own choice:
+ * the owner set it for the speed of the answer. The other exception is a
  * choice the client marks as the owner's own pick (`providerSource: "user"` with
  * an explicit provider): it wins over a stale stored override and is saved as the
  * chat's choice, so every device converges. `provider: "auto"` (the phone, the
@@ -188,8 +190,9 @@ export async function routeHubTurn(start: TurnStart, options: { sqlite?: Databas
   // The owner's own pick sent with the turn outranks a stale stored override; the stored one stays when it already says the same.
   const askedModel = typeof input.model === "string" && input.model ? input.model : null
   const explicitChoice = options.explicit && subChatId ? explicitClientChoice(start.provider, askedModel, stored) : null
-  const own = explicitChoice ?? stored
-  let adopted = explicitChoice !== null && explicitChoice !== stored
+  const spoken = purpose === "voice" ? readModelsConfig(sqlite).purposes.voice ?? null : null
+  const own = spoken ? null : explicitChoice ?? stored
+  let adopted = !spoken && explicitChoice !== null && explicitChoice !== stored
   const effective = own ? { choice: own, source: adopted ? "client" as const : "chat" as const } : effectiveChoice(readModelsConfig(sqlite), purpose)
   const keep = (reason: string): { start: TurnStart; route: TurnRoute } => {
     const route: TurnRoute = { purpose, source: effective.source, applied: false, reason, choice: effective.choice }
@@ -217,6 +220,13 @@ export async function routeHubTurn(start: TurnStart, options: { sqlite?: Databas
       adopted = false
       entry = catalog.providers.find((p) => p.id === fallback.provider)
     }
+  }
+  // The voice model can't run now: the chat's own choice is next in line, as the Models screen promises.
+  if (spoken && stored && catalog && (!entry?.available || !entry.purposes.includes(purpose))) {
+    log(`[models] hub turn sub=${subChatId.slice(-8)} voice model ${effective.choice.provider} can't run; using the chat's ${stored.provider}`)
+    effective.choice = adaptChoiceToPurpose(catalog, stored, purpose).choice
+    ;(effective as { source: string }).source = "chat"
+    entry = catalog.providers.find((p) => p.id === effective.choice!.provider)
   }
   if (catalog && !entry) return keep(`${effective.choice.provider} is not installed`)
   if (entry && !entry.available) return keep(`${entry.label}: ${entry.reason ?? "unavailable"}`)

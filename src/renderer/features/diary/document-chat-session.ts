@@ -1,4 +1,5 @@
 import { Chat } from "@ai-sdk/react"
+import { SingleStreamChat } from "../../lib/single-stream-chat"
 import type { ChatOnFinishCallback, ChatTransport, UIMessage } from "ai"
 import { selectionForDocumentSnapshot, type DocumentContext } from "../../../shared/document-context"
 import { translate } from "../../lib/i18n"
@@ -178,7 +179,7 @@ export class DocumentChatSession {
         return this.transport?.reconnectToStream(options) ?? Promise.resolve(null)
       },
     }
-    this.chat = new Chat({ id, messages, transport,
+    this.chat = new SingleStreamChat({ id, messages, transport,
       onError: error => {
         this.failedUserMessageId = [...this.chat.messages].reverse().find(message => message.role === "user")?.id ?? null
         this.onError?.(error)

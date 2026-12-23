@@ -46,7 +46,7 @@ const TableNode = framed<TableData>(function TableNode({ data }) {
       className={cn(
         "flex h-full w-full min-w-0 flex-col overflow-hidden rounded-md border transition-opacity",
         table.missing ? "border-dashed border-hairline-strong bg-transparent" : style.card,
-        data.selected ? "ring-1 ring-primary" : data.link !== undefined && "ring-1 ring-foreground/60",
+        data.selected ? "border-foreground/60 ring-1 ring-foreground/60" : data.link !== undefined && "ring-1 ring-foreground/25",
         table.dim && "gora-dim opacity-[0.55]",
       )}
       data-testid="structure-data-table"

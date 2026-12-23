@@ -8,14 +8,18 @@ import { memoryVersionStore, type VersionTarget } from "../../preview-version/gi
 const notify = vi.fn()
 const errors = new Map<string, Record<string, unknown>>()
 const applied = new Map<string, Record<string, unknown>>()
+const told = new Set<string>()
 let target: VersionTarget | null = null
+let tasks: Array<Record<string, unknown>> = []
+let lastRun: Record<string, unknown> | undefined
+let madeUp = 0
 const store = memoryVersionStore()
 
 vi.mock("../../db", () => ({
   getSqlite: () => ({
     prepare: (sql: string) => ({
-      get: () => (sql.includes("project_tasks") ? { id: "t1", orchestratorChatId: "orch1" } : { name: "Новая страница" }),
-      all: () => [],
+      get: () => (sql.includes("from runs") ? lastRun : sql.includes("project_tasks") ? { id: "t1", orchestratorChatId: "orch1" } : { name: "Новая страница" }),
+      all: () => (sql.includes("status = 'done'") ? tasks : []),
     }),
   }),
 }))
@@ -23,9 +27,10 @@ vi.mock("../../../runtime", () => ({ getRuntime: () => ({ events: { publish: vi.
 vi.mock("../../project-orchestrator/runner", () => ({ projectTaskRunner: { notifyOrchestrator: (...args: unknown[]) => notify(...args) }, projectOrchestratorEvents: { on: vi.fn() } }))
 vi.mock("../../project-workspace/settings", () => ({ isApplyHeld: () => false }))
 vi.mock("../index", () => ({
-  agentIsWorking: () => false, includedChats: async () => [], invalidateResultCaches: vi.fn(), latestCardFor: () => null, markFinal: vi.fn(), markUndone: vi.fn(), saveCapture: vi.fn(),
+  agentIsWorking: () => false, includedChats: async () => [], invalidateResultCaches: vi.fn(), latestCardFor: () => null, markFinal: vi.fn(), markUndone: vi.fn(), saveCapture: async () => ({ ok: true }), rescanCard: vi.fn(), pendingMadeUpForChat: () => madeUp,
 }))
 vi.mock("../apply-state", () => ({
+  firstTelling: (key: string) => !told.has(key) && Boolean(told.add(key)),
   appliedFor: (id: string) => applied.get(id) ?? null,
   autoShotsOn: () => false,
   errorRecordFor: (id: string) => errors.get(id) ?? null,
@@ -38,7 +43,7 @@ vi.mock("../../preview-version", async () => {
   return { ...real, chatVersionTarget: () => target, kvVersionStore: () => store }
 })
 
-import { applyChat } from "../auto-apply"
+import { applyChat, autoApplyPass } from "../auto-apply"
 
 let root = ""
 let main = ""
@@ -59,6 +64,10 @@ beforeEach(() => {
   notify.mockClear()
   errors.clear()
   applied.clear()
+  told.clear()
+  tasks = []
+  lastRun = undefined
+  madeUp = 0
 })
 
 function chatCopy(name: string): VersionTarget {
@@ -142,5 +151,69 @@ describe("auto-apply with unsaved edits in the main folder", () => {
     write(main, "owner.txt", "typing\n")
     expect(await applyChat("manual", { auto: false })).toEqual({ ok: false, code: "main-dirty" })
     git(main, "checkout", "--", "owner.txt")
+  })
+})
+
+describe("what auto-apply takes", () => {
+  const work = (name: string) => {
+    target = chatCopy(name)
+    write(target.worktreePath!, `${name}.html`, "x\n")
+    git(target.worktreePath!, "add", ".")
+    git(target.worktreePath!, "commit", "-m", name)
+  }
+  const task = (name: string, finishedAt: number, report: string) => [{ id: "t1", chatId: name, projectId: "p1", finishedAt: Math.floor(finishedAt / 1000), report }]
+
+  it("holds made-up facts and partial reports, saying why once", async () => {
+    work("held")
+    tasks = task("held", Date.now(), "partial")
+    await autoApplyPass()
+    await autoApplyPass()
+    expect(errors.get("held")).toMatchObject({ code: "unfinished" })
+    expect(notify).toHaveBeenCalledTimes(1)
+    // The record was cleaned by somebody else (the archive sweep did, every half hour): the same line is not said again
+    errors.clear()
+    await autoApplyPass()
+    expect(notify).toHaveBeenCalledTimes(1)
+    tasks = task("held", Date.now(), "completed")
+    madeUp = 1
+    await autoApplyPass()
+    expect(errors.get("held")).toMatchObject({ code: "made-up" })
+    expect(applied.has("held")).toBe(false)
+    // Confirmed eight days later: the card promised it goes in by itself
+    madeUp = 0
+    await autoApplyPass(Date.now() + 8 * 24 * 3_600_000)
+    expect(applied.has("held")).toBe(true)
+  })
+
+  it("takes a follow-up typed in a finished task's chat", async () => {
+    work("follow")
+    const finished = Date.now() - 3_600_000
+    tasks = task("follow", finished, "completed")
+    applied.set("follow", { chatId: "follow", at: finished + 1_000 })
+    await autoApplyPass()
+    expect(applied.get("follow")).not.toHaveProperty("commit")
+    lastRun = { status: "completed", finishedAt: finished + 60_000 }
+    await autoApplyPass()
+    expect(applied.get("follow")).toHaveProperty("commit")
+  })
+
+  it("tries a failed merge again a bounded number of times", async () => {
+    work("flaky")
+    tasks = task("flaky", Date.now(), "completed")
+    git(main, "checkout", "--detach")
+    let now = Date.now()
+    vi.useFakeTimers({ toFake: ["Date"] })
+    try {
+      for (let pass = 0; pass < 8; pass++) {
+        vi.setSystemTime(now)
+        await autoApplyPass(now)
+        now += 2 * 3_600_000
+      }
+    } finally {
+      vi.useRealTimers()
+      git(main, "checkout", "trunk")
+    }
+    expect(errors.get("flaky")).toMatchObject({ code: "failed", tries: 5, gaveUp: true })
+    expect(notify).toHaveBeenCalledTimes(2)
   })
 })

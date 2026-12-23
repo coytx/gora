@@ -90,6 +90,8 @@ export interface ClaudeTailWatch extends ClaudeStreamTail {
    * the process is stopped as before and the jobs still running come back as stopped.
    */
   holdMs?: number
+  /** Called once when the watch is over; `shutdown` = the server is going down with the work still open. */
+  onClosed?: (reason: "over" | "shutdown") => void
   /** Called when `maxWaitMs` ran out (before the process is stopped). */
   onWaitExpired?: () => void
 }
@@ -149,8 +151,9 @@ const STOP_WAIT_MS = 10_000
 interface LiveTail {
   sessionId: string | null
   stop(): void
-  /** Runtime shutdown: stop without a follow-up turn. */
+  /** Stop without a follow-up turn: the runtime shuts down, or the owner of the chat stopped the work. */
   discarded: boolean
+  shutdown?: boolean
 }
 
 const tails = new Map<string, Set<LiveTail>>()
@@ -166,12 +169,18 @@ export function hasAnyLiveClaudeTail(subChatId: string): boolean {
   return (tails.get(subChatId)?.size ?? 0) > 0
 }
 
+/** Chats whose ended turns still have background work in a live process: a restart would cut it, though no run is active. */
+export function chatsWithLiveBackground(): string[] {
+  return [...tails].filter(([, set]) => set.size > 0).map(([subChatId]) => subChatId)
+}
+
 /** Runtime shutdown: end every lingering CLI process; nothing is delivered. */
 export function stopClaudeTails(): number {
   let stopped = 0
   for (const set of tails.values()) {
     for (const tail of set) {
       tail.discarded = true
+      tail.shutdown = true
       tail.stop()
       stopped += 1
     }
@@ -312,6 +321,7 @@ export async function awaitClaudeTailWake(input: ClaudeTailWatch): Promise<Backg
     input.release?.()
     set.delete(tail)
     if (set.size === 0 && tails.get(input.subChatId) === set) tails.delete(input.subChatId)
+    try { input.onClosed?.(tail.shutdown ? "shutdown" : "over") } catch { /* a note only */ }
   }
   if (tail.discarded) return null
   if (ownText.trim()) cliReplies.push(ownText.trim())

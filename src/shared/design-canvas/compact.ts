@@ -18,6 +18,7 @@ import { nodeLine, sortKeys } from "./format"
 import { FIELD_DEFAULTS, FIELD_ORDER, FIELD_SCHEMAS, normalizeColor, TOKEN_RE, type CanvasNode, type FieldName, type NodeType, type Paint } from "./model"
 import { CANVAS_ICON_NAMES } from "./canvas-icons"
 import { suggestToken } from "./tokens"
+import { tokenBase } from "./variables"
 import { BUILTIN_FONT, RADIUS, SHADOWS, SHADOW_NAMES, SPACE, TEXT_STYLES, TEXT_STYLE_NAMES } from "./scales"
 
 export interface SceneIssue { line: number; message: string; hint?: string }
@@ -123,7 +124,7 @@ const ID_PREFIX: Record<string, string> = { FRAME: "f", RECTANGLE: "r", ELLIPSE:
 export const TYPE_LABEL: Record<string, string> = { FRAME: "Frame", RECTANGLE: "Rectangle", ELLIPSE: "Ellipse", LINE: "Line", REGULAR_POLYGON: "Polygon", STAR: "Star", VECTOR: "Vector", BOOLEAN_OPERATION: "Boolean", TEXT: "Text", GROUP: "Group", SECTION: "Section", COMPONENT: "Component", COMPONENT_SET: "Component set", SLICE: "Slice", UNSUPPORTED: "Unsupported", INSTANCE: "Instance" }
 const PRINT_WORD: Record<string, string> = { FRAME: "frame", RECTANGLE: "rect", ELLIPSE: "ellipse", LINE: "line", REGULAR_POLYGON: "poly", STAR: "star", VECTOR: "vec", BOOLEAN_OPERATION: "bool", TEXT: "text", GROUP: "group", SECTION: "section", COMPONENT: "component", COMPONENT_SET: "componentset", SLICE: "slice", UNSUPPORTED: "unsupported", INSTANCE: "comp" }
 
-const FLAGS = new Set(["row", "col", "column", "wrap", "abs", "grow", "clip", "noclip", "hide", "lock", "mask", "u", "underline", "strike", "italic", "i", "back", "on", "stack", "wide", "switch", "chev", "dot", "disabled", "loading", "pressed", "selected", "focus", "line", "status", "inset"])
+const FLAGS = new Set(["row", "col", "column", "wrap", "abs", "grow", "clip", "noclip", "hide", "lock", "mask", "u", "underline", "strike", "italic", "i", "back", "on", "stack", "wide", "switch", "chev", "dot", "disabled", "loading", "pressed", "selected", "focus", "line", "status", "inset", "web"])
 
 const NAMED: Record<string, string> = { white: "#ffffff", black: "#000000", red: "#e5484d", green: "#30a46c", blue: "#0034ff", gray: "#8b8d98", grey: "#8b8d98", orange: "#f76b15", yellow: "#ffc53d", transparent: "#00000000", purple: "#8e4ec6", pink: "#d6409f" }
 const WEIGHTS: Record<string, number> = { thin: 100, light: 300, regular: 400, normal: 400, medium: 500, semibold: 600, bold: 700, extrabold: 800, black: 900 }
@@ -216,6 +217,15 @@ function splitTop(v: string, sep = ","): string[] {
 const GRADIENTS: Record<string, Paint["type"]> = { lin: "GRADIENT_LINEAR", linear: "GRADIENT_LINEAR", rad: "GRADIENT_RADIAL", radial: "GRADIENT_RADIAL", ang: "GRADIENT_ANGULAR", angular: "GRADIENT_ANGULAR", dia: "GRADIENT_DIAMOND", diamond: "GRADIENT_DIAMOND" }
 const r4 = (n: number): number => Math.round(n * 10000) / 10000
 
+/** A colour of a gradient stop, with an opacity after a slash: `$bg/0` (the token follows the theme), `#ffb36b/0.4`. */
+function stopColorOf(v: string): string {
+  const m = /^(.*)\/(\d*\.?\d+%?)$/.exec(v.trim())
+  if (!m || /^rgba?\(/i.test(v.trim())) return colorOf(v)
+  const o = Math.min(1, m[2]!.endsWith("%") ? parseFloat(m[2]!) / 100 : Number(m[2]))
+  const c = colorOf(m[1]!)
+  return c.startsWith("$") ? `${c}/${r4(o)}` : `${c.slice(0, 7)}${Math.round(o * 255).toString(16).padStart(2, "0")}`
+}
+
 function gradientOf(kind: string, body: string): Paint {
   const type = GRADIENTS[kind]!
   const parts = splitTop(body).map((s) => s.trim()).filter((s) => s !== "")
@@ -225,7 +235,7 @@ function gradientOf(kind: string, body: string): Paint {
   const stops = parts.map((p, i) => {
     const at = /^(.*)@(\d*\.?\d+%?)$/.exec(p)
     const pos = at ? (at[2]!.endsWith("%") ? parseFloat(at[2]!) / 100 : Number(at[2])) : i / (parts.length - 1)
-    return { position: r4(pos), color: colorOf(at ? at[1]! : p) }
+    return { position: r4(pos), color: stopColorOf(at ? at[1]! : p) }
   })
   let handles: Array<{ x: number; y: number }>
   if (type === "GRADIENT_LINEAR") {
@@ -577,7 +587,15 @@ function finish(d: Draft, type: NodeType, parent: SceneParent | null, loc: Local
 }
 
 /** Expand a scene text into nodes. `parentId` puts the top lines under an existing node (else the first line is a root: no `p`). */
-export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: string | null; parent?: SceneParent | null } = {}): ExpandResult {
+/** A board this wide is a page for a mouse. */
+export const WEB_FROM = 900
+/** The kit elements that have a desktop size (the flag `web`). */
+const WEB_SIZED: ReadonlySet<string> = new Set(["button", "iconbutton", "input", "search", "chip", "listrow", "settingrow", "sectionheader", "segmented", "tabs", "editor"])
+
+export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: string | null; parent?: SceneParent | null; web?: boolean } = {}): ExpandResult {
+  let web = options.web === true
+  /** Lines a component wrote: the size of what is inside it is its own business. */
+  const made = new WeakSet<SceneNode>()
   const errors: SceneIssue[] = []
   const warnings: SceneIssue[] = []
   const idMap: Record<string, string> = {}
@@ -591,6 +609,7 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
     const res = expandLine(sn, parentId, parent)
     if (!res) return
     nodes.push(res.node)
+    if (parentId === null) web = (res.node.w ?? 0) >= WEB_FROM
     const pinfo = parentOf(res.node)
     for (const c of res.scene.children) walk(c, res.node.id, pinfo, depth + 1)
   }
@@ -660,14 +679,18 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
       instance = { componentId: compName }
     } else if (typeSpec === "comp") {
       if (!compName) { err(sn.no, "comp needs a component name: comp Button label=\"OK\""); return null }
+      // on a page for a mouse the controls of the kit come in their desktop size; the word stays on the line, so it reads and expands the same later
+      if (web && !made.has(sn) && !flags.has("web") && WEB_SIZED.has(compName.toLowerCase())) { flags.add("web"); sn = { ...sn, toks: [...sn.toks, { kind: "word", text: "web" } as Tok] } }
       const hit = ctx.comp?.(compName, strTok !== null ? [["_", strTok], ...kvList] : kvList, flags, parent) ?? null
-      if (!hit) { err(sn.no, `no component "${compName}"`, "kit: Button IconButton Input Search Chip Badge Avatar Divider Icon ListRow SettingRow SectionHeader Card Section AppBar TabBar Segmented Screen Sheet Dialog Fab Bubble ToolStep Composer QuestionCard EmptyState Banner Skeleton Toast StatusDot; yours: declare with the component action, then comp <name>"); return null }
+      if (!hit) { err(sn.no, `no component "${compName}"`, "kit: Button IconButton Input Search Chip Badge Avatar Divider Icon ListRow SettingRow SectionHeader Card Section AppBar TabBar Segmented Tabs Editor Screen Sheet Dialog Fab Bubble ToolStep Composer QuestionCard EmptyState Banner Skeleton Toast StatusDot; yours: declare with the component action, then comp <name>"); return null }
       if (hit.kind === "error") { err(sn.no, hit.message, hit.hint); return null }
       if (hit.kind === "macro") {
         // the macro's lines replace this line; the keys of this line are appended to its first line, its children go under it
         const sub = parseSceneTree(hit.scene)
         if (!sub.length) { err(sn.no, `component ${compName} is empty`); return null }
         const head = sub[0]!
+        const own0 = (x: SceneNode): void => { made.add(x); x.children.forEach(own0) }
+        own0(head)
         const extra: Tok[] = []
         const own = sn.toks.slice(1)
         let skipped = false
@@ -690,10 +713,10 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
         for (const m of marks.sort((x, y) => (x.at.parent === y.at.parent ? y.at.index - x.at.index : 0))) m.at.parent.children.splice(m.at.index, 1, ...m.kids)
         const tag = (n: SceneNode): void => { n.no = sn.no; n.children.forEach(tag) }
         tag(head)
-        const made = expandLine(head, parentId, parent)
+        const out = expandLine(head, parentId, parent)
         // the call is kept on the root (`gora.kit`), so a read prints the one line again while the subtree is still what the call makes
-        if (made) made.node = { ...made.node, gora: { ...(made.node.gora ?? {}), kit: kitCallText(sn.toks, compName) } } as CanvasNode
-        return made
+        if (out) out.node = { ...out.node, gora: { ...(out.node.gora ?? {}), kit: kitCallText(sn.toks, compName) } } as CanvasNode
+        return out
       }
       instance = { componentId: hit.componentId, ...(hit.overrides ? { overrides: hit.overrides } : {}), ...(hit.own ? { own: hit.own } : {}) }
       activeKvs = hit.rest
@@ -741,7 +764,7 @@ export function expandScene(text: string, ctx: ExpandCtx, options: { parentId?: 
     delete draft.__remove
     if (ctx.vars) {
       const known = ctx.vars
-      const check = (c: unknown): void => { if (typeof c === "string" && c.startsWith("$") && !known.includes(c.slice(1))) { const s = suggestToken(c.slice(1), known); warn(`unknown token ${c}`, s ? `did you mean $${s}?` : `known: ${known.slice(0, 12).map((v) => "$" + v).join(" ")}`) } }
+      const check = (c: unknown): void => { if (typeof c === "string" && c.startsWith("$") && !known.includes(c.slice(1)) && !known.includes(tokenBase(c.slice(1)))) { const s = suggestToken(c.slice(1), known); warn(`unknown token ${c}`, s ? `did you mean $${s}?` : `known: ${known.slice(0, 12).map((v) => "$" + v).join(" ")}`) } }
       for (const p of [...((draft.fills as Paint[]) ?? []), ...((draft.strokes as Paint[]) ?? [])]) { check(p.color); for (const st of p.gradientStops ?? []) check(st.color) }
     }
     const id = idTok ? ctx.claimId(idTok) : ctx.newId(ID_PREFIX[type] ?? "n")

@@ -30,6 +30,17 @@ afterAll(() => rmSync(base, { recursive: true, force: true }))
 
 const bash = (command: string) => denyReason("Bash", { command }, ctx)
 
+describe("guard: brackets of a glob", () => {
+  it("text of a program that only looks like a glob does not break the check", () => {
+    expect(bash("python3 -I - <<'EOF'\nR(**SHELL,filters=[filter-bar],list=[feed-card,skeleton,empty-state],**{right-rail:[rail-widget]})\nEOF")).toBeNull()
+    expect(bash("echo [z-a] [] [!] [[:nope:] [\\]")).toBeNull()
+  })
+  it("a bracket still finds the protected file behind it, negated, reversed and POSIX ones too", () => {
+    for (const glob of [".[e]nv", ".[a-f]nv", ".[!x]nv", ".[^x]nv", ".[[:alpha:]]nv", ".[]e]nv", ".[z-a]nv"]) expect(bash(`cat ${glob}`), glob).toContain(GUARD_PREFIX)
+    expect(bash("cat .[!e]nv")).toBeNull()
+  })
+})
+
 describe("guard: the chat's own pasted folder", () => {
   let own = ""
   let other = ""

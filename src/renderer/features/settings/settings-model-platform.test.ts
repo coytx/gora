@@ -26,3 +26,14 @@ describe("Mac-only settings", () => {
     expect(model.SETTINGS_SECTIONS.find(section => section.id === "server:devices")!.anchors.map(anchor => anchor.id)).toContain("mac-access")
   })
 })
+
+describe("the browser build", () => {
+  it("keeps «My servers» and leaves this Mac's parts of the page out", async () => {
+    ;setPlatform("darwin"); ;(window as unknown as { goraWeb?: unknown }).goraWeb = { web: true }
+    const model = await import("./settings-model")
+    expect(model.SETTINGS_TABS["server:connection"]!.map(tab => tab.id)).toEqual(["servers"])
+    expect(model.SETTINGS_SECTIONS.find(section => section.id === "server:connection")!.anchors.map(anchor => anchor.id)).toEqual(["servers"])
+    expect(model.settingsTabForRoute("server:connection")).toBe("servers")
+    ;(window as unknown as { goraWeb?: unknown }).goraWeb = undefined
+  })
+})

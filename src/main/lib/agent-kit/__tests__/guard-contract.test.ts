@@ -10,12 +10,15 @@ import { tool } from "ai"
 import { z } from "zod"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { createWorkspaceTools, type WorkspaceAccess } from "../../openai-compatible/workspace-tools"
-import { assertAllGuarded, guardTools, GUARDED, unguardedTools } from "../guard"
+import { assertAllGuarded, guardTools, addGuardedCodeTool, GUARDED, unguardedTools } from "../guard"
 import { createAskUserQuestionTool, createExitPlanModeTool } from "../session-tools"
 import { createSkillTool } from "../../agent-skills/api-skills"
 import { childManagedTools } from "../toolbox"
 import { streamCompatibleTurn } from "../../openai-compatible/stream"
 import { planModeDenial, EXIT_PLAN_MODE_DENIAL } from "../../permissions/policy"
+
+const session = vi.hoisted(() => ({ isPrivate: false }))
+vi.mock("../../engines/acp/codex-docker-mode", async (original) => ({ ...(await original<Record<string, unknown>>()), isPrivateSession: () => session.isPrivate }))
 
 describe("no tool executes without passing the guard", () => {
   let root: string
@@ -62,6 +65,24 @@ describe("no tool executes without passing the guard", () => {
     expect(() => streamCompatibleTurn(options as any)).toThrow(/Tools without the guard: Bash/)
     guardTools(loose, { mode: "agent", chatId: "c", subChatId: "s", cwd: root, decide: () => null, redact: (v) => v })
     expect(() => assertAllGuarded(loose)).not.toThrow()
+  })
+
+  it("code mode is added guarded, so the loop starts, and a refused snippet never runs", async () => {
+    const tools: Record<string, any> = { Bash: tool({ description: "b", inputSchema: z.object({ command: z.string() }), execute: async () => "ran" }) }
+    const seen: string[] = []
+    const options = { mode: "agent" as const, chatId: "c", subChatId: "s", cwd: root, decide: (name: string) => { seen.push(name); return "denied for the test" }, redact: <T,>(v: T): T => v }
+    guardTools(tools, options)
+    addGuardedCodeTool(tools, options)
+    expect(Object.keys(tools)).toContain("code")
+    expect(() => assertAllGuarded(tools)).not.toThrow()
+    await expect(tools.code.execute({ code: "return 1" }, {})).rejects.toThrow("denied for the test")
+    expect(seen).toEqual(["code"])
+    session.isPrivate = true
+    try {
+      const own: Record<string, any> = { Bash: tools.Bash }
+      addGuardedCodeTool(own, options)
+      expect(Object.keys(own)).toEqual(["Bash"])
+    } finally { session.isPrivate = false }
   })
 
   it("lets an allowed call through and redacts its result and its error", async () => {

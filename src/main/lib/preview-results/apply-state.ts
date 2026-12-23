@@ -37,6 +37,8 @@ export interface ApplyErrorRecord extends ApplyErrorView {
   firstAt?: number
   /** The project's main agent was woken about it (once). */
   mainWoken?: boolean
+  /** Gora's own attempts that failed on this state of the work (bounds the retries). */
+  tries?: number
 }
 
 function ids(value: unknown): string[] {
@@ -104,6 +106,26 @@ export function setApplyError(chatId: string, error: ApplyErrorRecord | null): v
   if (error) map[chatId] = error
   else delete map[chatId]
   writeMap(ERRORS_KEY, map)
+}
+
+const TOLD_KEY = "results.told"
+/** A line about the same work and of the same kind is not repeated sooner than this, even when the work changed a little. */
+const TELL_AGAIN_MS = 12 * 60 * 60_000
+const REPEATED_KINDS = new Set(["wait", "made-up", "unfinished"])
+
+/**
+ * Whether a line for the project's main chat is new (and remembers it). The error records cannot answer that: they are cleaned and
+ * rewritten for their own reasons, and a cleaned one made the same line appear every half hour. `key` is `<kind>:<chat>:<state>`.
+ */
+export function firstTelling(key: string, now = Date.now()): boolean {
+  const map = readMap<{ at: number; key: string }>(TOLD_KEY)
+  const [kind = "", chat = ""] = key.split(":")
+  const slot = REPEATED_KINDS.has(kind) ? `${kind}:${chat}` : key
+  const told = map[slot]
+  if (told && (told.key === key || now - told.at < TELL_AGAIN_MS)) return false
+  map[slot] = { at: now, key }
+  writeMap(TOLD_KEY, map)
+  return true
 }
 
 const AUTO_SHOTS_KEY = "results.autoShots"

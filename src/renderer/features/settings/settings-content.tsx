@@ -1,5 +1,5 @@
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
-import { shortcutLabel } from "../../lib/utils/platform"
+import { isWebBuild, shortcutLabel } from "../../lib/utils/platform"
 import { UnfoldSidebarButton } from "../sidebar/unfold-sidebar-button"
 import { ModelsSettingsPane } from "./models/models-settings-pane"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -172,7 +172,7 @@ function DesktopSettingsContent() {
     {menuOpen && <div className="settings-mobile-navigation"><SettingsGroupNavigation onNavigate={() => setMenuOpen(false)} /></div>}
     {query && <div className="settings-search-results" aria-live="polite"><div className="settings-search-heading"><h1>{t("settings.content.searchHeading")}</h1></div><p>{results.length ? t("settings.content.results") : t("settings.content.noMatches")}</p>{results.map((item, index) => <button type="button" key={item.id} data-settings-result={item.id} onClick={() => openResult(index)}><span>{item.label}</span><small>{item.trail}</small></button>)}</div>}
     <div className="settings-panes" hidden={!!query}>
-      {blocked && !reachableWhileBlocked && <div className="settings-runtime-unavailable"><h2>{t("settings.content.unavailable.title")}</h2><p>{isProfileFenced(runtime.target) ? t("settings.content.unavailable.fenced") : t("settings.content.unavailable.down")}</p><Button type="button" variant="outline" onClick={() => setRoute({group:"server",section:"connection"})}>{t("settings.content.unavailable.openConnection")}</Button></div>}
+      {blocked && !reachableWhileBlocked && <div className="settings-runtime-unavailable"><h2>{t("settings.content.unavailable.title")}</h2><p>{isProfileFenced(runtime.target) ? t("settings.content.unavailable.fenced") : t("settings.content.unavailable.down")}</p>{!isWebBuild() && <Button type="button" variant="outline" onClick={() => setRoute({group:"server",section:"connection"})}>{t("settings.content.unavailable.openConnection")}</Button>}</div>}
       {[...panes].map(([paneKey, savedRoute]) => {
         const active = paneKey === key
         const liveRoute = active ? route : savedRoute

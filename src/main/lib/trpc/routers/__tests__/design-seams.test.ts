@@ -20,15 +20,15 @@ describe("design sub-routers", () => {
     const merged = new Set(names(designRouter))
     for (const sub of [designScanRouter, designDirectionRouter, designLinksRouter, designPipelineRouter, designCanvasRouter, designCanvasLinksRouter, designProviderRouter]) for (const n of names(sub)) expect(merged.has(n)).toBe(true)
     expect([...merged].filter((n) => !names(designProviderRouter).includes(n)).sort()).toEqual([
-      "acceptScreen", "approve", "brand", "buildMissing", "canvasBoardSave", "canvasDoc", "canvasFontCss", "canvasImportJson", "canvasLinkChecks", "canvasLinksSync", "canvasMedia", "canvasRev", "canvasShot", "get", "impact", "links", "noteScreen", "rescan", "scan", "screen", "screenNotes", "screenShots", "screens", "unacceptScreen", "unapprove",
+      "acceptScreen", "approve", "brand", "brandColor", "brandColorRemove", "buildMissing", "canvasBoardSave", "canvasBoards", "canvasDoc", "canvasFontCss", "canvasImportJson", "canvasLinkChecks", "canvasLinksSync", "canvasMedia", "canvasPlace", "canvasRev", "canvasShot", "canvasView", "get", "impact", "links", "noteScreen", "rescan", "scan", "screen", "screenNotes", "screenShots", "screens", "unacceptScreen", "unapprove",
     ])
   })
 
   it("keeps scan, the brand view's reads, links and the layout pipeline in their own files", () => {
     expect(names(designScanRouter)).toEqual(["scan", "rescan"])
-    expect(names(designDirectionRouter).sort()).toEqual(["brand", "screen", "screens"])
+    expect(names(designDirectionRouter).sort()).toEqual(["brand", "brandColor", "brandColorRemove", "screen", "screens"])
     expect(names(designLinksRouter)).toEqual(["links"])
-    expect(names(designCanvasRouter).sort()).toEqual(["canvasBoardSave", "canvasDoc", "canvasFontCss", "canvasImportJson", "canvasMedia", "canvasRev", "canvasShot"])
+    expect(names(designCanvasRouter).sort()).toEqual(["canvasBoardSave", "canvasBoards", "canvasDoc", "canvasFontCss", "canvasImportJson", "canvasMedia", "canvasPlace", "canvasRev", "canvasShot", "canvasView"])
     expect(names(designCanvasLinksRouter).sort()).toEqual(["canvasLinkChecks", "canvasLinksSync"])
     expect(names(designPipelineRouter).sort()).toEqual(["acceptScreen", "buildMissing", "impact", "noteScreen", "screenNotes", "screenShots", "unacceptScreen"])
   })

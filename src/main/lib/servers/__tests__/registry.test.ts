@@ -119,7 +119,7 @@ describe("attach / detach / scope", () => {
     registry.attachServer("p1", a.id)
     expect(registry.resolveAttached("p1", "alpha")).toMatchObject({ server: { id: a.id } })
     expect(registry.resolveAttached("p1", a.id)).toMatchObject({ server: { name: "alpha" } })
-    expect(registry.resolveAttached("p1", "beta")).toEqual({ error: SERVER_REFUSALS.notAttached("beta") })
+    expect(registry.resolveAttached("p1", "beta")).toEqual({ error: SERVER_REFUSALS.unknown("beta") })
     expect(registry.resolveAttached("p1", "ghost")).toEqual({ error: SERVER_REFUSALS.unknown("ghost") })
     expect(b.id).toBeTruthy()
   })

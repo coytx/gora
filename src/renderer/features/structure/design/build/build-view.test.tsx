@@ -51,6 +51,7 @@ vi.mock("../../../../lib/trpc", () => ({
     },
   },
 }))
+vi.mock("../canvas/board-thumb", () => ({ useCanvasLibrary: () => null, looseScreens: () => [], boardsOfScreen: () => [], ScreenMockup: () => null }))
 vi.mock("sonner", () => ({ toast: h.toast }))
 vi.mock("../../../results/use-result-actions", () => ({ sendMessageToChat: (c: string, m: string) => h.send(c, m) }))
 vi.mock("jotai", async (orig) => ({ ...(await orig<typeof import("jotai")>()), useSetAtom: () => h.select }))

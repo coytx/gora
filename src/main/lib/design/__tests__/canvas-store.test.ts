@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { fixtureImagePng, loadFixtures } from "../../../../shared/design-canvas/__tests__/fixtures"
 import { sampleFrameTexts } from "../../../../shared/design-canvas/__tests__/sample-frames"
 import { CANVAS_LIMITS, boardFileName, parseBoard, serializeBoard } from "../../../../shared/design-canvas/format"
-import { canvasRevision, deleteCanvasBoard, mediaOfBoards, mediaOfRefs, readCanvas, readCanvasMedia, writeCanvasBoard, writeCanvasDocument, writeCanvasMedia, writeParsedBoard } from "../canvas-store"
+import { canvasRevision, deleteCanvasBoard, mediaOfBoards, mediaOfRefs, placeCanvasBoards, readCanvas, readCanvasMedia, readCanvasShared, readCanvasVariables, writeCanvasBoard, writeCanvasDocument, writeCanvasMedia, writeParsedBoard } from "../canvas-store"
 import { emptyDocument, type Board } from "../../../../shared/design-canvas/model"
 import { DesignStoreError } from "../store"
 
@@ -30,6 +30,26 @@ describe("canvas store: the document on disk", () => {
     expect(back.files.every((f) => f.errors.length === 0 && f.warnings.length === 0 && !f.v1)).toBe(true)
   })
 
+  it("an unchanged board is not parsed again, and each reader still gets its own copy", async () => {
+    await writeCanvasDocument(root, fx.doc)
+    const first = await readCanvas(root)
+    const kept = serializeBoard(first.doc.boards[0]!)
+    // what one reader does to its copy is not seen by the next
+    first.doc.boards[0]!.header.name = "changed by a reader"
+    first.doc.boards[0]!.nodes.length = 0
+    const second = await readCanvas(root)
+    expect(second.doc.boards[0]).not.toBe(first.doc.boards[0])
+    expect(serializeBoard(second.doc.boards[0]!)).toBe(kept)
+    // the polled reading shares the kept boards and sees a write at once
+    const shared = await readCanvasShared(root)
+    expect(shared.loaded.doc.boards.map((b) => serializeBoard(b)).sort()).toEqual(fx.doc.boards.map((b) => serializeBoard(b)).sort())
+    const b = fx.board("2:1")
+    await writeParsedBoard(root, "ekrany", { ...b, header: { ...b.header, name: "Renamed" } })
+    expect((await readCanvas(root)).doc.boards.find((x) => x.header.id === "2:1")?.header.name).toBe("Renamed")
+    expect((await readCanvasShared(root)).loaded.doc.boards.find((x) => x.header.id === "2:1")?.header.name).toBe("Renamed")
+    expect((await readCanvasVariables(root))?.collections.map((c) => c.name)).toEqual(["Theme"])
+  })
+
   it("a second write changes no bytes", async () => {
     await writeCanvasDocument(root, fx.doc)
     const snapshot = async () => Object.fromEntries(await Promise.all((await readdir(canvas("pages", "ekrany"))).map(async (f) => [f, await readFile(canvas("pages", "ekrany", f), "utf8")])))
@@ -38,6 +58,27 @@ describe("canvas store: the document on disk", () => {
     await writeCanvasDocument(root, (await readCanvas(root)).doc)
     expect(await snapshot()).toEqual(a)
     expect(await readFile(canvas("index.json"), "utf8")).toBe(idx)
+  })
+
+  it("placing boards rewrites their header line only, answers with the new keys, and skips what is gone", async () => {
+    await writeCanvasDocument(root, fx.doc)
+    const before = await readCanvas(root)
+    const fileOf = (id: string) => before.files.find((f) => f.id === id)!
+    const text = async (id: string) => (await readFile(join(root, ".gora", "design", fileOf(id).path), "utf8")).split("\n")
+    const old = await text("1:1")
+    const done = await placeCanvasBoards(root, [{ id: "1:1", x: 40, y: -7, section: "Главная" }, { id: "gone", x: 1, y: 1 }])
+    expect(done.moved).toBe(1)
+    const now = await text("1:1")
+    expect(now.slice(1)).toEqual(old.slice(1))
+    expect(JSON.parse(now[0]!)).toMatchObject({ x: 40, y: -7, section: "Главная" })
+    const after = await readCanvas(root)
+    expect(after.doc.boards.find((b) => b.header.id === "1:1")!.header).toMatchObject({ x: 40, y: -7, section: "Главная" })
+    expect(done.keys).toEqual({ [fileOf("1:1").path]: after.files.find((f) => f.id === "1:1")!.key })
+    expect(done.rev).toBe((await canvasRevision(root)).rev)
+    // the same place again writes nothing; null takes the board out of its section
+    expect((await placeCanvasBoards(root, [{ id: "1:1", x: 40, y: -7 }])).moved).toBe(0)
+    await placeCanvasBoards(root, [{ id: "1:1", x: 40, y: -7, section: null }])
+    expect((await readCanvas(root)).doc.boards.find((b) => b.header.id === "1:1")!.header.section).toBeUndefined()
   })
 
   it("renaming a board leaves one file, not two", async () => {

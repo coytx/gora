@@ -1,8 +1,11 @@
 /** Strings of the «Бренд» view of the Схема tab. Used as `structure.designBrand.*`. */
 export const structureDesignBrand = {
   designBrand: {
+    close: "Закрыть бренд",
+    more: "Почему так, замечания и прошлые бренды",
     failed: "Не удалось выполнить действие",
     theme: { label: "Тема образцов", light: "Светлая", dark: "Тёмная", lightPalette: "Светлая тема", darkPalette: "Тёмная тема" },
+    colors: { title: "Цвета", add: "Добавить цвет", name: "Имя, например cover", save: "Сохранить", cancel: "Отменить", remove: "Убрать цвет", inUse: "Цвет ещё используется на холсте" },
     swatch: { bg: "Фон", surface: "Панель", fg: "Текст", muted: "Серый", border: "Линии", accent: "Акцент" },
     fonts: { display: "заголовки", body: "текст", mono: "код" },
     mock: {

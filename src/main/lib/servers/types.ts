@@ -176,9 +176,7 @@ export interface ServerScopeApi {
 export const SERVER_REFUSALS = {
   noProject: "This chat has no project; server tools are unavailable.",
   noneAttached: "No servers are attached to this project. The owner attaches servers in Settings → Серверы. This says nothing about your own working folder: work there with your own shell and file tools.", // i18n-ignore: tool refusal read by the model; names the Settings section as the UI shows it
-  unknown: (ref: string) => `Unknown server "${ref}". Use action=list to see attached servers.`,
-  notAttached: (name: string) =>
-    `Server "${name}" is not attached to this project. Ask the owner to attach it in Settings → Серверы → Серверы проекта.`, // i18n-ignore: tool refusal read by the model; names the Settings section as the UI shows it
+  unknown: (ref: string) => `Unknown server "${ref}". Use action=list to see the servers this project may use; the owner gives a project access in Settings → Серверы.`,
   notReachable: (name: string, status: string, detail: string) =>
     `Server "${name}" is ${status}: ${detail}. The owner can test and fix it in Settings → Серверы.`, // i18n-ignore: tool refusal read by the model; names the Settings section as the UI shows it
 } as const

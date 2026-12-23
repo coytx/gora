@@ -44,7 +44,6 @@ vi.mock("../../structure-data", () => ({ StructureData: () => <div /> }))
 vi.mock("../../structure-processes", () => ({ StructureProcesses: () => <div /> }))
 vi.mock("../../structure-gaps", () => ({ StructureGaps: () => <div /> }))
 vi.mock("../../structure-flow-panel", () => ({ FlowPanel: () => <div /> }))
-vi.mock("../../design-list", () => ({ DesignList: () => <div /> }))
 vi.mock("../../structure-detail", () => ({ StructureDetail: ({ item }: { item: { key: string } }) => <div data-testid="server-detail" data-key={item.key} /> }))
 
 import { StructureTab } from "../../structure-tab"

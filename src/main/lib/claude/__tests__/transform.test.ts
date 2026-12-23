@@ -106,3 +106,12 @@ it("result metadata carries the last main call's context and the main model's wi
   const zeroed = finish([call("d", { input_tokens: 0, output_tokens: 0 }), { type: "result", subtype: "success", session_id: "s1", usage: {}, total_cost_usd: 0 }])
   expect(zeroed?.contextTokens).toBeUndefined()
 })
+
+it("one compaction is one card, however often the CLI repeats that it is compacting", () => {
+  const transform = createTransformer()
+  const busy = { type: "system", subtype: "status", status: "compacting" }
+  const chunks = [busy, busy, busy, { type: "system", subtype: "compact_boundary", compact_metadata: { trigger: "auto", pre_tokens: 190_000 } }]
+    .flatMap((msg) => Array.from(transform(msg))).filter((chunk): chunk is ToolChunk => "toolCallId" in chunk)
+  expect(chunks.map((c) => c.type)).toEqual(["tool-input-available", "tool-output-available"])
+  expect(chunks[0]!.toolCallId).toBe(chunks[1]!.toolCallId)
+})

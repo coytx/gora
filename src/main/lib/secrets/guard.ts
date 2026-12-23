@@ -6,6 +6,7 @@
  */
 import { readdirSync, realpathSync } from "node:fs"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { wideFolderReason, wideSearchReason } from "./wide-search"
 
 export interface GuardContext {
   /** Working folder of the turn: relative paths resolve against it. */
@@ -22,8 +23,8 @@ export interface GuardContext {
   /** Folders inside a protected dir that this chat may read AND write (its own project's task evidence). */
   ownWritableDirs?: string[]
   /**
-   * The isolated Claude config dir of this very session (`<claudeSessions>/<subChatId>`). Only two places inside
-   * it open up: `projects/<slug>/memory/**` (the agent's own memory: read and write) and
+   * The isolated Claude config dir of this very session (`<claudeSessions>/<subChatId>`). Only three places inside
+   * it open up: `plans/<name>.md` (its plan in plan mode: read and write), `projects/<slug>/memory/**` (the agent's own memory: read and write) and
    * `projects/<slug>/<session>/tool-results/**` (its saved overflow results: read). Credentials, settings and
    * everything else in it stay closed, and so does any other session's dir.
    */
@@ -36,6 +37,8 @@ export interface GuardContext {
    * that stay open (its own project and the projects granted to it). Absent = nothing to enforce.
    */
   scope?: { forbiddenRoots: readonly string[]; allowedRoots: readonly string[] } | null
+  /** Folders that hold every project (the storage): no recursive search may start at or above them (wide-search.ts). */
+  wideRoots?: readonly string[]
   /** The scope could not be computed: every call is refused (fail closed). */
   scopeFailed?: boolean
 }
@@ -152,6 +155,8 @@ function ownSessionAllows(abs: string, ctx: GuardContext, mode: "read" | "write"
   const root = real(ctx.ownSessionDir)
   if (!within(root, abs)) return false
   const parts = relative(root, abs).split(/[\\/]/)
+  // The plan of a chat in plan mode: `plans/<name>.md`, written by the agent and shown in the plan panel.
+  if (parts[0] === "plans") return parts.length === 2 && SEGMENT.test(parts[1]!) && parts[1]!.endsWith(".md")
   if (parts[0] !== "projects" || parts.length < 3) return false
   if (parts.slice(1, 3).some(p => p === "." || p === ".." || !SEGMENT.test(p))) return false
   if (parts[2] === "memory") return true
@@ -223,13 +228,33 @@ function firstWord(tokens: string[]): { word: string; rest: string[] } {
   return { word: basename(tokens[i] ?? ""), rest: tokens.slice(i + 1) }
 }
 
+/**
+ * The bracket of a glob that starts at `i`, as a regular expression, and where it ends; null when nothing closes it. `[!a]` negates
+ * like the shell's. A set that is no valid range (`[feed-card]`, text of a program rather than a glob) or a POSIX class stands for any
+ * character: it may only match more than the shell would, never less, and never throws.
+ */
+function globClass(glob: string, i: number): { src: string; end: number } | null {
+  const negated = glob[i + 1] === "!" || glob[i + 1] === "^"
+  const from = i + (negated ? 2 : 1)
+  const posix = glob.slice(from).search(/\[[:.=]/)
+  let end = glob.indexOf("]", from + 1)
+  if (end < 0) return null
+  if (posix >= 0 && from + posix < end) {
+    const close = glob.slice(from + posix + 2).search(/[:.=]\]/)
+    if (close >= 0) end = glob.indexOf("]", from + posix + 2 + close + 2)
+    return end < 0 ? null : { src: "[^/]", end }
+  }
+  const src = `[${negated ? "^" : ""}${glob.slice(from, end).replace(/[\\\]\[^]/g, "\\$&")}]`
+  try { new RegExp(src); return { src, end } } catch { return { src: "[^/]", end } }
+}
+
 function globToRegex(glob: string): RegExp {
   let src = ""
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!
     if (c === "*") src += "[^/]*"
     else if (c === "?") src += "[^/]"
-    else if (c === "[") { const j = glob.indexOf("]", i); if (j > i) { src += glob.slice(i, j + 1); i = j } else src += "\\[" }
+    else if (c === "[") { const set = globClass(glob, i); if (set) { src += set.src; i = set.end } else src += "\\[" }
     else src += c.replace(/[.+^${}()|\\]/g, "\\$&")
   }
   return new RegExp(`^${src}$`)
@@ -307,7 +332,7 @@ export function bashDenyReason(command: string, ctx: GuardContext, depth = 0): s
       const allowed = (ctx.allowedSubdirs ?? []).some(sub => command.includes(`${d}/${sub}`))
         || (ctx.ownDirs ?? []).some(own => command.includes(own))
         || (ctx.ownWritableDirs ?? []).some(own => command.includes(own))
-        || (ctx.ownSessionDir ? command.includes(`${ctx.ownSessionDir}/projects/`) : false)
+        || (ctx.ownSessionDir ? command.includes(`${ctx.ownSessionDir}/projects/`) || command.includes(`${ctx.ownSessionDir}/plans/`) : false)
       if (!allowed) return reason("the Gora data and session directories are off limits")
     }
   }
@@ -395,7 +420,7 @@ export function denyReason(toolName: string, input: unknown, ctx: GuardContext):
   switch (toolName) {
     case "Bash":
     case "BashOutput":
-      return str(args.command) ? bashDenyReason(args.command as string, ctx) : null
+      return str(args.command) ? bashDenyReason(args.command as string, ctx) ?? wideSearchReason(args.command as string, ctx) : null
     case "Read":
     case "NotebookRead":
       return protectedPathReason(str(args.file_path) ?? str(args.notebook_path) ?? "", ctx, "read")
@@ -407,7 +432,9 @@ export function denyReason(toolName: string, input: unknown, ctx: GuardContext):
       if (byPath) return byPath
       // Glob's pattern may itself be an absolute path (`/srv/files/private/**`).
       const pattern = str(args.pattern)
-      return pattern && /^[/~]|^\$\{?HOME/.test(pattern) ? tokenReason(pattern, ctx) : null
+      const hit = pattern && /^[/~]|^\$\{?HOME/.test(pattern) ? tokenReason(pattern, ctx) : null
+      if (hit || !pattern?.includes("**")) return hit
+      return wideFolderReason(/^[/~$]/.test(pattern) ? pattern.slice(0, pattern.indexOf("**")) : str(args.path) ?? ".", ctx)
     }
     case "Grep": {
       const byPath = protectedPathReason(str(args.path) ?? "", ctx, "read")
@@ -416,7 +443,7 @@ export function denyReason(toolName: string, input: unknown, ctx: GuardContext):
       // covered (ripgrep skips what .gitignore hides, and write_env gitignores the file).
       const g = str(args.glob)
       if (g && /(^|\/)\*{0,2}\.env/.test(g) && !ENV_SAFE_SUFFIX.test(g)) return reason("searching .env files is blocked")
-      return null
+      return wideFolderReason(str(args.path) ?? ".", ctx)
     }
     case "Write":
       return protectedPathReason(str(args.file_path) ?? "", ctx, "write")

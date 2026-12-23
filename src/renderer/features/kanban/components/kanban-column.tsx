@@ -30,6 +30,7 @@ export const STATUS_DOT: Record<SubChatStatus, string> = {
   draft: "bg-fill-3",
   "in-progress": "bg-blue-500",
   "needs-input": "bg-wait",
+  unfinished: "bg-red-500",
   done: "bg-emerald-500",
 }
 
@@ -37,6 +38,7 @@ export const STATUS_TITLE_KEY: Record<SubChatStatus, string> = {
   draft: "shell.board.column.draft",
   "in-progress": "shell.board.column.inProgress",
   "needs-input": "shell.board.column.needsInput",
+  unfinished: "shell.board.column.unfinished",
   done: "shell.board.column.done",
 }
 

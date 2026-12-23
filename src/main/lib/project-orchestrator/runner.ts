@@ -42,6 +42,10 @@ import {
 } from "./repository"
 import { getTaskExecutionView, getTaskExecutionViews } from "./execution-view"
 import { isProjectTaskProvider, type ProjectTaskProvider, type ProjectTaskView, type TaskReport } from "./types"
+import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
+import type { ReasoningSelection } from "../../../shared/model-config"
+import { isStorableSubChatProvider } from "../runs/sub-chat-engine"
+import { lastOwnerReasoning } from "./task-reasoning"
 import { isTaskEffort, taskEffortSelection } from "../../../shared/task-effort"
 import { originOfTaskUpdates, originStatusOfTaskStatus, type AgentOrigin } from "../../../shared/agent-origin"
 import { buildDelegationText, hubNotices, HUB_DELEGATION_KIND, relayDelegationAnswer, rememberDelegation, routeTaskUpdateToHub } from "./hub-link"
@@ -111,7 +115,7 @@ import { getEffectiveRoutingPolicy } from "../subagents/routing-store"
 import { childrenOnSlot } from "../subagents/child-slots"
 import { MAX_CHILDREN_GLOBAL } from "../subagents/limits"
 import { describeDependencyMerge, mergeDependencyWork, type DependencyWork } from "./git"
-import { hasAnyLiveClaudeTail, onBackgroundFollowUpStarted, stopClaudeTailsOf, takeBackgroundExit, type BackgroundFollowUpStart } from "../engines/claude/background-tail"
+import { chatsWithLiveBackground, hasAnyLiveClaudeTail, onBackgroundFollowUpStarted, stopClaudeTailsOf, takeBackgroundExit, type BackgroundFollowUpStart } from "../engines/claude/background-tail"
 import { questionBroker, type BrokerHost, type QuestionBroker } from "./question-broker"
 import {
   addPendingMessage, chatsWithUndeliveredInbox, discardUndeliveredInbox, enqueueInbox, getQuestion, listPendingMessages, listUndeliveredInbox,
@@ -177,8 +181,11 @@ export interface EngineTurnInput {
   chatId: string
   subChatId: string
   prompt: string
-  provider: ProjectTaskProvider
+  /** A task's engine, or the project main chat's own: that one may be an API or local model (`openai:<id>`). */
+  provider: ProjectTaskProvider | `openai:${string}`
   model?: string | null
+  /** A chat's own reasoning selection, for a turn that carries no task level (`effort`). */
+  reasoning?: ReasoningSelection
   /** The task's reasoning level, `ultra` or `ultra:<level>` (Codex carries the level in the model id; Claude gets `--effort`, Kimi its `thinking` option). */
   effort?: string | null
   mode: "plan" | "agent"
@@ -229,11 +236,18 @@ export async function startEngineTurn(input: EngineTurnInput): Promise<EngineTur
     mode: input.mode,
     ...(input.model ? { model: input.model } : {}),
     ...(input.origin ? { origin: input.origin } : {}),
+    ...(input.reasoning ? { reasoning: input.reasoning } : {}),
   }
   const options = { clientMessageId, target: "project-task" as const, ...(input.onlyIfIdle ? { onlyIfIdle: true } : {}) }
   let started: StartRunResult
   const { startEngineRun } = await import("../runs/engine")
-  if (input.provider === "claude-code") {
+  if (isOpenAICompatibleProviderId(input.provider)) {
+    const { openaiCompatibleAdapter } = await import("../openai-compatible/chat")
+    // A managed local model that was stopped (idle) starts now, as for the owner's own message.
+    await (await import("../local-models/idle")).ensureLocalModelForProvider(input.provider)
+    const model = input.model || (await (await import("../openai-compatible/config")).getOpenAICompatibleProvider(input.provider)).models[0]!
+    started = await startEngineRun(openaiCompatibleAdapter, { ...base, runId, providerId: input.provider, userMessageId: clientMessageId, model }, options)
+  } else if (input.provider === "claude-code") {
     const { claudeAdapter } = await import("../engines/claude/adapter")
     started = await startEngineRun(claudeAdapter, {
       ...base,
@@ -2355,6 +2369,7 @@ export class ProjectTaskRunner {
       parked: [...this.drained],
       openQuestions,
       heldMessages,
+      backgroundChats: chatsWithLiveBackground(),
     }
   }
 
@@ -3036,9 +3051,11 @@ export class ProjectTaskRunner {
         subChatId: subChat.id,
         prompt,
         origin: originOfTaskUpdates(texts),
-        provider: isProjectTaskProvider(subChat.provider) ? subChat.provider : "claude-code",
+        // The chat's own engine, mode and reasoning level: the report never goes to another provider.
+        provider: isStorableSubChatProvider(subChat.provider) ? subChat.provider as EngineTurnInput["provider"] : "claude-code",
         model: subChat.model,
-        mode: "agent",
+        mode: subChat.mode === "plan" ? "plan" : "agent",
+        reasoning: lastOwnerReasoning(subChat.id, subChat.provider ?? "claude-code"),
         cwd: project?.path ?? projectChat.worktreePath ?? process.cwd(),
         projectPath: project?.path,
         sessionId: subChat.sessionId,
@@ -3124,6 +3141,8 @@ export interface DrainStatus {
   parked: string[]
   openQuestions: number
   heldMessages: number
+  /** Chats with no turn in flight whose helpers or workflows still work in the background: a restart cuts them (they go on by a new turn). */
+  backgroundChats: string[]
 }
 
 function defaultActiveRuns(): Array<{ id: string; status: string; target: string; parentRunId: string | null; chatId: string | null }> {

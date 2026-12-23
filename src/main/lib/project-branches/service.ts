@@ -40,7 +40,7 @@ async function load(projectId: string, id: string, deps: BranchDeps, fresh = fal
   return { list, branch, main }
 }
 
-export const list = (projectId: string, deps: BranchDeps) => listProjectBranches(projectId, deps)
+export const list = (projectId: string, deps: BranchDeps) => listProjectBranches(projectId, deps, true)
 
 export function setMeta(projectId: string, id: string, patch: { label?: string | null; purpose?: string | null; role?: ProjectBranch["role"] }, deps: BranchDeps): Promise<Result<{ branch: ProjectBranch }>> {
   return (async () => {

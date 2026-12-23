@@ -323,6 +323,7 @@ export const settingsAgents: Messages<typeof source> = {
     args: "Arguments",
     argsHint: "Space-separated",
     authorize: "Authorize",
+    signInDesktop: "Sign in from the desktop app",
     builtinGroup: "Built-in · all agents",
     builtinSubtitle: "Browser and interface · built into Gora",
     builtinBadge: "Built in",

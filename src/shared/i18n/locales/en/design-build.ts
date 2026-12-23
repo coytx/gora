@@ -3,6 +3,7 @@ import type { structureDesignBuild as source } from "../ru/design-build"
 
 export const structureDesignBuild: Messages<typeof source> = {
   designBuild: {
+    mockup: "Open the mockup of this screen",
     retry: "Retry",
     summary: "{accepted} of {total} accepted",
     more: { one: "Show {count} more screen", other: "Show {count} more screens" },
@@ -26,7 +27,7 @@ export const structureDesignBuild: Messages<typeof source> = {
     filter: { label: "Screen status", all: "All", empty: "No screens with this status" },
     empty: {
       title: "No screens to lay out yet",
-      hint: "Describe and approve the screens in the Screens tab first: the layout tasks are made from them.",
+      hint: "Describe and approve the screens in the Mockups tab first: the layout tasks are made from them.",
       ask: "Ask to describe the screens",
       prompt: "Describe the screens of the future interface in the design model (the design tool: screens, states, actions) and propose them for approval.",
     },
@@ -121,16 +122,17 @@ export const structureDesignBuild: Messages<typeof source> = {
       kind: { base: "Base", server: "Server", screen: "Screen" },
       skipped: { one: "{count} screen skipped", other: "{count} screens skipped" },
       skip: {
-        "not-approved": "The screen is not approved: you approve it in the Screens tab",
+        "not-approved": "The screen is not approved: you approve it in the Mockups tab",
         "changed-after-approval": "The screen was changed after approval: approve it again",
         "already-built": "The screen already has code",
         "request-missing": "A request the screen needs is not described",
         "request-not-approved": "The screen's request is not approved yet",
         "server-task-missing": "There is no server task for the screen's request",
       },
-      warn: { uncommitted: "The .gora/design files have changes no commit holds, so a task in its own working copy would not find the screens. Commit them first, then plan again.", commitUnknown: "Could not tell whether .gora/design is committed: tasks only see screens in the branch they start from.", noServer: "The server structure is not available: the screens' requests were not checked and no screen waits for a server task.", brandNotApproved: "The brand is not approved. This is an existing project, so the plan goes on.", noSource: "The screen “{screen}” has no source file: its task has no scope." },
-      blockedHint: { "brand-not-approved": "Approve the brand in the Brand tab: for a new project no task is made without it.", "ux-not-approved": "Approve the screens in the Screens tab: tasks are made only from what is approved.", "nothing-designed": "Describe the screens first (the project's agent does it with the design tool).", "design-uncommitted": "Commit .gora/design (git add .gora/design && git commit) and plan again." },
+      warn: { screenNotApproved: "The mockup of “{screen}” is approved but the screen is not: there is no task until you approve the screen on the screens map in the Mockups tab.", mockupUnused: "The screen “{screen}” has a mockup that is not approved: it is built without it.", mockupPartial: "Not every frame of the mockup of “{screen}” is approved: the others are not used.", willCommit: "Creating the tasks writes the code of the approved mockups into the project and commits it.", committed: "The code of the approved mockups is committed ({files} files).", handEdited: "{path} was changed by hand and was not generated again.", uncommitted: "The .gora/design files have changes no commit holds, so a task in its own working copy would not find the screens. Commit them first, then plan again.", commitUnknown: "Could not tell whether .gora/design is committed: tasks only see screens in the branch they start from.", noServer: "The server structure is not available: the screens' requests were not checked and no screen waits for a server task.", brandNotApproved: "The brand is not approved. This is an existing project, so the plan goes on.", noSource: "The screen “{screen}” has no source file: its task has no scope." },
+      blockedHint: { "code-uncommitted": "Commit src, public and .gora/design/codegen, then plan again.", "brand-not-approved": "Approve the brand in the Mockups tab: for a new project no task is made without it.", "ux-not-approved": "Approve the screens in the Mockups tab: tasks are made only from what is approved.", "nothing-designed": "Describe the screens first (the project's agent does it with the design tool).", "design-uncommitted": "Commit .gora/design (git add .gora/design && git commit) and plan again." },
       blocked: {
+        "code-uncommitted": "The code from the mockups is not committed to git",
         "brand-not-approved": "The brand is not approved",
         "ux-not-approved": "The screens are not approved",
         "nothing-designed": "There are no screens in the design",

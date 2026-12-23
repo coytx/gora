@@ -70,6 +70,10 @@ export interface QueuedPastedText {
 export type AgentQueueItem = {
   id: string
   message: string // Serialized value with @[id] tokens for mentions
+  /** What is sent instead of `message` when it is a custom slash command: the command's text, expanded when it was queued. */
+  expandedText?: string
+  /** Contents of the dropped text files, sent to the agent as hidden parts. */
+  fileContents?: FileContentPart[]
   images?: QueuedImage[]
   files?: QueuedFile[]
   textContexts?: QueuedTextContext[]
@@ -77,6 +81,17 @@ export type AgentQueueItem = {
   pastedTexts?: QueuedPastedText[]
   timestamp: Date
   status: "pending" | "processing"
+}
+
+export interface FileContentPart {
+  type: "file-content"
+  filePath: string
+  content: string
+}
+
+/** The composer's cached file contents (keyed `file:local:<path>` / `file:external:<path>`) as message parts. */
+export function toFileContentParts(contents: ReadonlyMap<string, string>): FileContentPart[] {
+  return [...contents].map(([mentionId, content]) => ({ type: "file-content", filePath: mentionId.replace(/^file:(local|external):/, ""), content }))
 }
 
 export function generateQueueId(): string {

@@ -11,6 +11,9 @@ import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
 import type { UIMessageChunk } from "../claude/types"
 import { isDatabaseOpen } from "../db"
 import { isDemoMode, runDemoEngineTurn } from "../demo"
+import { buildAgentPersonaBlock, chatAgentId, isAgentChat } from "../gora-agents/prompt"
+import { findAgentRow, toView } from "../gora-agents/store"
+import { prepareMentionedPrompt, type MentionContext } from "../mentions"
 import { isLockedTurn } from "../life/locked-turn"
 import { createLifeAcpTools } from "../life/mcp-server"
 import { turnMessageWrap } from "../life/turn-context"
@@ -20,6 +23,7 @@ import {
   engineTurnInputSchema,
   imageAttachmentSchema,
   startEngineRun,
+  storedUserMessageText,
   type EngineAdapter,
   type EngineTurn,
 } from "../runs/engine"
@@ -38,7 +42,7 @@ import { routingGuideForChat } from "../subagents/policy-guide"
 import { isPrivateSession } from "../engines/acp/codex-docker-mode"
 import { previewGuideForChat } from "../preview-tools/guide"
 import { agentKitEnabled, agentMaxSteps } from "../agent-kit/flag"
-import { guardTools, readFilterFor } from "../agent-kit/guard"
+import { addGuardedCodeTool, guardTools, readFilterFor } from "../agent-kit/guard"
 import { kitSystemGuides } from "../agent-kit/prompt"
 import { createAskUserQuestionTool, createExitPlanModeTool } from "../agent-kit/session-tools"
 import { backgroundShellsNote } from "../agent-kit/background-bash"
@@ -48,9 +52,11 @@ import { LEAN_MAX_STEPS } from "../agent-kit/profile"
 import { leanSystemPrompt, trimToolsForLean } from "../agent-kit/lean"
 import { planTurnModel, turnLanguageModel } from "../agent-kit/turn-model"
 import { pickFallback } from "../agent-kit/fallback"
+import { LONG_ANSWER_TOKENS, MAX_NUDGES, nudgeText, unfinishedReason, type PassEnd } from "../agent-kit/unfinished"
+import { hostedWindow, rememberLimit, type ModelWindow } from "../agent-kit/window"
 import { parseLimitError, withLimitTag } from "../../../shared/usage-limits-parse"
 import { getOpenAICompatibleProvider } from "./config"
-import { compatibleError, compatibleHistory, compatibleReasoningOptions, historyTokenBudget, promptReserveTokens, windowCompatibleHistory, withTurnContext } from "./runtime"
+import { compatibleError, compatibleHistory, compatibleReasoningOptions, contextOverflow, estimateMessageTokens, historyTokenBudget, promptReserveTokens, windowCompatibleHistory, withTurnContext } from "./runtime"
 import { isLocalBaseUrl, probeModelContextSize, probeOpenAICompatibleContextSize } from "./context-size"
 import { rawProviderErrorText, runOpenAICompatibleChild } from "./child"
 import { streamCompatibleTurn } from "./stream"
@@ -117,6 +123,32 @@ export function startOpenAICompatibleRun(
 /** A stream the provider failed carries its message into the run row (`error_text`), not only into the event log. */
 export function failureOutcome(failed: boolean, aborted: boolean, streamErrorText: string | undefined): { errorText?: string } {
   return failed && !aborted ? { errorText: streamErrorText || "Provider request failed" } : {}
+}
+
+/** A lean or tool-less model cannot coordinate anything: of the workspace context it gets only who it is. */
+function personaOf(chatId: string): string {
+  try {
+    const agentId = chatAgentId(chatId)
+    const row = agentId ? findAgentRow(agentId) : null
+    return row ? buildAgentPersonaBlock(toView(row), { direct: isAgentChat(chatId) }) : ""
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * The transcript keeps the owner's mention tokens and hidden file parts, and this engine replays the transcript. His
+ * messages are read as the other engines get them; the one being answered is the turn's prompt (with the job results).
+ */
+function readOwnerMessages(messages: any[], current: { id: string | undefined; prompt: string }, context: MentionContext): any[] {
+  return messages.map((message) => {
+    if (message?.role !== "user" || !Array.isArray(message.parts)) return message
+    const stored = storedUserMessageText(message)
+    const text = message.id === current.id ? current.prompt : prepareMentionedPrompt(stored, context)
+    if (text === stored && !message.parts.some((part: any) => part?.type === "file-content")) return message
+    const others = message.parts.filter((part: any) => part?.type !== "text" && part?.type !== "file-content")
+    return { ...message, parts: [{ type: "text", text }, ...others] }
+  })
 }
 
 async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInput, CompatibleProvider>): Promise<RunOutcome> {
@@ -216,6 +248,8 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
         return result
       }
     }
+    // Code Mode: one snippet calls the tools above (their guards and hooks included); not for lean, chat-only or plan turns.
+    if (!lean && !chatOnly && input.mode !== "plan") addGuardedCodeTool(tools, { mode: input.mode, chatId: input.chatId, subChatId: input.subChatId, cwd: scope.cwd ?? "" }, abort.signal)
     // The Preview panel section: project chats only (no hub, no document turn, not on a locked phone), and only when its tools can work.
     const previewGuide = documentPrompt || hub || isLockedTurn(input.deviceContext) ? "" : previewGuideForChat(input.chatId, input.providerId)
     const previewSection = previewGuide ? `\n\n${previewGuide}` : ""
@@ -234,19 +268,30 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       const leanPrompt = lean ? leanSystemPrompt({ access, cwd: scope.cwd ?? "", plan: input.mode === "plan" && access === "plan", delegates: Boolean(tools.Task) }) : ""
       const guide = workspaceGuide(access, scope.cwd)
       const pluginGuide = [plugins!.guide, mcpFailureNote(plugins!.failedServers), kit ? backgroundShellsNote(input.chatId) : ""].filter(Boolean).join("\n\n")
+      // What the Claude and ACP engines add too: the main chat's guide, providers and task ledger, a task's brief, an agent's persona, RUN.md.
+      const workspace = lean || chatOnly ? personaOf(input.chatId) : await turn.workspaceContext()
       // The sections the other engines share (how Gora's agents work, Docker and agent tools, RUN.md, the structure map) and the kit's working rules.
-      const kitGuide = kit && !lean && !chatOnly ? await kitSystemGuides({ cwd: scope.cwd ?? "", workspaceTurn: access !== "none" && !documentPrompt && !hub && !isLockedTurn(input.deviceContext) }) : ""
+      const kitGuide = kit && !lean && !chatOnly ? await kitSystemGuides({ cwd: scope.cwd ?? "", workspaceTurn: access !== "none" && !documentPrompt && !hub && !isLockedTurn(input.deviceContext), runGuide: !workspace.includes("# Project run guide") }) : ""
       const basePrompt = documentPrompt ?? hub?.systemPrompt ?? (lean ? leanPrompt : `${DEFAULT_SYSTEM_PROMPT}${guide && !chatOnly ? `\n\n${guide}` : ""}${pluginGuide && !chatOnly ? `\n\n${pluginGuide}` : ""}${kitGuide ? `\n\n${kitGuide}` : ""}${chatOnly ? `\n\n${CHAT_ONLY_NOTE}` : ""}`)
-      return `${basePrompt}${started.additionalContext.length ? `\n\n${started.additionalContext.join("\n\n")}` : ""}${lean || chatOnly ? "" : `\n\n${MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}${previewSection}`}`
+      return `${basePrompt}${workspace ? `\n\n${workspace}` : ""}${started.additionalContext.length ? `\n\n${started.additionalContext.join("\n\n")}` : ""}${lean || chatOnly ? "" : `\n\n${MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}${previewSection}`}`
     }
     let system = await buildSystem()
     // What the model can take: the server's context size less the system prompt and tools; older messages and big tool outputs go first.
     const propsSize = await probeOpenAICompatibleContextSize(provider).catch(() => null)
-    // A hosted endpoint states its window in its model list (OpenRouter, vLLM): with the kit it is used instead of the blanket cap.
-    const hostedSize = kit && propsSize === null && !isLocalBaseUrl(provider.baseUrl) ? await probeModelContextSize(provider, input.model).catch(() => null) : null
-    const contextSize = propsSize ?? hostedSize
-    let historyBudget = historyTokenBudget(contextSize, promptReserveTokens(system, tools), { local: propsSize !== null || isLocalBaseUrl(provider.baseUrl), realContext: kit })
-    const replay = (messages: any[]) => windowCompatibleHistory(compatibleHistory(messages, { toolChars: Math.min(16_000, historyBudget), oldToolChars: 2_000, nativeTools: kit }), historyBudget).messages
+    // A hosted endpoint may state its window in its model list (OpenRouter, vLLM); most routers do not, and Gora knows the model otherwise (window.ts).
+    const hosted = kit && propsSize === null && !isLocalBaseUrl(provider.baseUrl)
+    const windowOf = async (model: string): Promise<ModelWindow | null> => (hosted ? hostedWindow(provider.id, model, await probeModelContextSize(provider, model).catch(() => null)) : null)
+    let window = await windowOf(input.model)
+    let contextSize = propsSize ?? window?.size ?? null
+    const budgetOf = (reserve: number): number => {
+      const budget = historyTokenBudget(contextSize, reserve, { local: propsSize !== null || isLocalBaseUrl(provider.baseUrl), realContext: kit })
+      // earlier messages leave the turn room to work before it is condensed for the first time
+      return window ? Math.min(budget, Math.max(2_000, Math.floor(window.working * 0.55) - reserve)) : budget
+    }
+    let historyBudget = budgetOf(promptReserveTokens(system, tools))
+    const currentId = run.userMessage?.id ?? originalMessages.findLast((message: any) => message?.role === "user")?.id
+    const mentions = { adapterId: openaiCompatibleAdapter.id, chatId: input.chatId, chatKind: scope.chat.kind, subChatId: input.subChatId }
+    const replay = (messages: any[]) => windowCompatibleHistory(compatibleHistory(readOwnerMessages(messages, { id: currentId, prompt: input.prompt }, mentions), { toolChars: Math.min(16_000, historyBudget), oldToolChars: 2_000, nativeTools: kit }), historyBudget).messages
     let reserveTokens = promptReserveTokens(system, tools)
     const history = withPromptContext(replay(originalMessages), submitted.additionalContext.join("\n\n"))
     let lastResponse: any = null
@@ -255,16 +300,25 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
     // The model of this turn; a usage limit may move the turn to the connection's fallback model (opt-in, once).
     let currentModel = input.model
     let limitSeen = false
+    // What the model was sent last, how its pass ended, and whether the endpoint refused the request as too long.
+    const last: { sent: any[]; end: (PassEnd & { messages: any[] }) | null; overflow: { prompt?: number; limit?: number } | null } = { sent: [], end: null, overflow: null }
+    /** Requests refused as too long that were made again, condensed; the third refusal is told. */
+    let condensedAgain = 0
+    const canCondense = () => window !== null && condensedAgain < 2
+    let longAnswers = false
     const open = (messages: any[], originals: any[]) => streamCompatibleTurn({
+      ...(longAnswers ? { maxOutputTokens: LONG_ANSWER_TOKENS } : {}),
       model: turnLanguageModel(provider, currentModel, plan, kit, { onQueued: (ahead) => announce("queued", ahead), onDequeued: () => announce("request") }),
       system,
       messages,
       tools,
       kit: kit ? {
         maxSteps: lean ? Math.min(agentMaxSteps(), LEAN_MAX_STEPS) : agentMaxSteps(), shouldStop: () => stopRequest.stop,
+        onSent: (sent) => { last.sent = sent },
+        onEnd: (end) => { last.end = end },
         // A long turn is condensed before it reaches the window: the model's own size, else what the history budget implies;
         // on a local server the window the prefill time allows, not the whole of it.
-        compaction: { windowTokens: contextSize ? (plan.local ? Math.min(contextSize, historyBudget + reserveTokens + 4_096) : contextSize) : historyBudget + reserveTokens + 4_096, reserveTokens },
+        compaction: { windowTokens: contextSize ? (plan.local ? Math.min(contextSize, historyBudget + reserveTokens + 4_096) : window?.working ?? contextSize) : historyBudget + reserveTokens + 4_096, reserveTokens, hosted: !plan.local },
       } : undefined,
       // Вкл/Выкл in the composer → the template's enable_thinking (only offered where the template has it); a level → the endpoint's effort parameter where it has one.
       providerOptions: compatibleReasoningOptions(provider.id, input.reasoning, { baseUrl: provider.baseUrl, model: currentModel }).providerOptions,
@@ -277,6 +331,8 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       onStreamError: () => { failed = true },
       // A provider limit is tagged, so the limits service marks the connection as limited (and the next turn is routed elsewhere).
       errorText: (error) => {
+        // (the stream reports its error more than once, the later times without the endpoint's words)
+        if (kit) last.overflow = contextOverflow(error) ?? last.overflow
         const limit = kit ? parseLimitError(rawProviderErrorText(error), { now: Date.now() }) : null
         if (limit) limitSeen = true
         streamErrorText = kit ? withLimitTag(compatibleError(error, provider.apiKey), limit) : compatibleError(error, provider.apiKey)
@@ -300,12 +356,45 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
         if (done) break
         if (abort.signal.aborted) { await settleCancelledUiStream(reader!); break }
         turn.requireActive()
+        // a request that was too long is made again, condensed: it is an error only when that does not help
+        if (value.type === "error" && last.overflow && canCondense()) continue
         if (value.type === "finish") pendingFinish = value as UIMessageChunk
         else send(value)
       }
     }
     reader = open(turnWrap ? withTurnContext(history, turnWrap.before, turnWrap.after) : history, originalMessages)
     await pump()
+    /** The answer so far without the calls that never got a result: a further pass must not find half a call. */
+    const settledAnswer = () => (lastResponse ? { ...lastResponse, parts: (lastResponse.parts ?? []).filter((part: any) => !(typeof part?.type === "string" && (part.type.startsWith("tool-") || part.type === "dynamic-tool") && part.state !== "output-available" && part.state !== "output-error")) } : null)
+    const further = async (messages: any[], add: any[]) => {
+      const settled = settledAnswer()
+      const originals = [...originalMessages, ...(settled?.parts.length ? [settled] : []), ...add]
+      // the end of this pass is not the end of the turn: what it says about its answer (tokens, condensings) is still told
+      const said = (pendingFinish as { messageMetadata?: unknown } | null)?.messageMetadata
+      if (said) send({ type: "message-metadata", messageMetadata: said })
+      pendingFinish = null
+      lastResponse = null
+      last.end = null
+      last.overflow = null
+      reader!.releaseLock()
+      reader = open(messages, originals)
+      await pump()
+    }
+    // The endpoint refused the conversation as too long: its limit is remembered and the turn goes on, condensed to it.
+    const condenseToLimit = async () => {
+      while (failed && last.overflow && canCondense() && !abort.signal.aborted) {
+        condensedAgain += 1
+        const sent = last.sent.reduce((sum: number, message: any) => sum + estimateMessageTokens(message), 0) + reserveTokens
+        rememberLimit(provider.id, currentModel, { ...last.overflow, estimated: sent }, window!.working)
+        window = await windowOf(currentModel)
+        contextSize = window?.size ?? null
+        historyBudget = budgetOf(reserveTokens)
+        failed = false
+        streamErrorText = undefined
+        await further(last.sent, [{ id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text: "" }] }])
+      }
+    }
+    await condenseToLimit()
     // Opt-in: the model hit a usage limit and the owner named another model of this connection to go on with.
     let fallback = kit && failed && limitSeen && !abort.signal.aborted ? pickFallback(provider.id, currentModel) : null
     if (fallback) {
@@ -314,12 +403,15 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       if (next.toolMode === "none" && workspaceTurn) fallback = null
       else {
         plan = next
+        window = await windowOf(fallback)
+        contextSize = propsSize ?? window?.size ?? null
+        historyBudget = budgetOf(reserveTokens)
         if (workspaceTurn && next.lean && !lean && !chatOnly) {
           lean = true
           trimToolsForLean(tools)
           system = await buildSystem()
           reserveTokens = promptReserveTokens(system, tools)
-          historyBudget = historyTokenBudget(contextSize, reserveTokens, { local: propsSize !== null || isLocalBaseUrl(provider.baseUrl), realContext: kit })
+          historyBudget = budgetOf(reserveTokens)
         }
       }
     }
@@ -331,13 +423,21 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       for (const chunk of quietNoticeChunks(tm("srvMisc.compat.fellBack", { model: fallback }))) send(chunk)
       // What the first model already wrote is kept; the new one goes on from it.
       const goOn = { id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text: FALLBACK_CONTINUE }] }
-      // A call the first model began and never finished (no result) is dropped from what is replayed.
-      const settled = lastResponse ? { ...lastResponse, parts: (lastResponse.parts ?? []).filter((part: any) => !(typeof part?.type === "string" && (part.type.startsWith("tool-") || part.type === "dynamic-tool") && part.state !== "output-available" && part.state !== "output-error" && part.state !== "output-denied")) } : null
+      const settled = settledAnswer()
       const originals = settled?.parts.length ? [...originalMessages, settled, goOn] : originalMessages
       lastResponse = null
       reader.releaseLock()
       reader = open(replay(originals), originals)
       await pump()
+    }
+    // The model stopped although the work did not: its answer was cut, or it lost the thread when the conversation was condensed.
+    for (let nudges = 0; kit && nudges < MAX_NUDGES && !failed && !abort.signal.aborted && !stopRequest.stop && lastResponse; nudges += 1) {
+      const why = unfinishedReason(last.end)
+      if (!why) break
+      if (why === "cut") longAnswers = true
+      const text = nudgeText(why)
+      await further([...last.end!.messages, { role: "user", content: text }], [{ id: crypto.randomUUID(), role: "user", parts: [{ type: "text", text }] }])
+      await condenseToLimit()
     }
     // Stop: Gora knows the turn is about to end. A hook that asks the agent to go on gets its reason sent as the next
     // message (a second pass in this run); the hook session caps how many times (the loop guard).

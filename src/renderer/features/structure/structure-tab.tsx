@@ -1,11 +1,12 @@
 "use client"
 
-import { STRUCTURE_POLL, structurePollOptions } from "./structure-poll"
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { STRUCTURE_POLL, StructureOnScreen, useOnScreen, useProbedOptions, useRefetchOnRev, useStructurePollOptions } from "./structure-poll"
+import { useDesignSnapshot } from "./use-design-snapshot"
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from "react"
 import { toast } from "sonner"
 import { Button } from "../../components/ui/button"
 import { MAIN_BRANCH_ID } from "../../../shared/project-branches"
-import { LayerLinks, LayerServer, LayoutGrid, Layers3, List, Loader2, MoreHorizontal, PanelLeft, RefreshCw, Screens, Server, Sparkle, Table, Workflow, Zap } from "../../icons/gora"
+import { LayerLinks, LayerServer, LayoutGrid, Layers3, Loader2, RefreshCw, Screens, Server, Table, Workflow, Zap } from "../../icons/gora"
 import { useLocale, useT } from "../../lib/i18n"
 import { cn } from "../../lib/utils"
 import { trpc } from "../../lib/trpc"
@@ -15,29 +16,26 @@ import { applyFilters, defaultFilterState, homeMode, loadFilterState, loadViewMo
 import { DetailPanelFrame } from "./canvas/detail-panel"
 import { getDesignMode, resolveDesignModeView, type DesignModeId } from "./design/registry"
 import { stageBarModel } from "./design/stage-bar"
-import { SchemaRail, type RailItem, type RailMark } from "./structure-rail"
-import { headerBtn, headerIcon, MenuRow, TextMenu } from "./text-menu"
+import { CanvasLeftContext } from "./structure-chrome"
+import { railRoom, SchemaRail, SchemaRailHandle, type RailItem, type RailMark } from "./structure-rail"
+import { MenuLine, MenuRow, TextMenu } from "./text-menu"
 import { StructureChromeContext, type StructureChrome } from "./structure-chrome"
 import { LayerEmpty } from "./layer-empty"
-import { FigmaImportPopover } from "./figma-import-popover"
 import { homeInterfaceMode, layerHasContent, loadInterfaceMode, loadLayer, saveInterfaceMode, saveLayer, type InterfaceMode, type StructureLayer } from "./layers-model"
 import { DeviationChip } from "./status-chip"
 import { countDeviations, DEVIATION_ORDER, deviationOf, type Deviation } from "./structure-deviation"
 import { StructureDetail } from "./structure-detail"
-import { LARGE_DATA } from "./structure-er-model"
-import { dismissPartsSuggestion, PartsMenu, PartsSuggestion, partsSuggestionDismissed, shouldHintGroups } from "./structure-groups"
+import { dismissPartsSuggestion, PartsSuggestion, partsSuggestionDismissed, shouldHintGroups } from "./structure-groups"
 import { BranchContext, withBranch } from "./structure-branch-context"
 import { BranchesView, BranchSwitch, BranchUnread, useProjectBranches } from "./structure-branches"
 import { branchArg, loadBranchPick, pickedBranch, saveBranchPick } from "./structure-branches-model"
 import { PlanControl } from "./structure-plan"
 import { StructureSearch } from "./structure-search"
-import { StructureInfo } from "./structure-info"
-import { StructureViewTabs, type StructureViewTab } from "./structure-view-tabs"
 import { StructureList } from "./structure-list"
 import { relativeTime } from "./structure-style"
 import { ServiceSwitch } from "./structure-units"
 import { activeUnits, selectedUnits } from "./structure-units-model"
-import { isNarrow, isStacked, isTiny, useMeasuredWidth } from "./use-measured-width"
+import { isStacked, isTiny, useMeasuredWidth } from "./use-measured-width"
 import { DesignState } from "./design-state"
 import { useDesignLinks } from "./design/links/use-design-links"
 
@@ -48,18 +46,16 @@ const StructureProcesses = lazy(() => import("./structure-processes").then((m) =
 const StructureGaps = lazy(() => import("./structure-gaps").then((m) => ({ default: m.StructureGaps })))
 const FlowPanel = lazy(() => import("./structure-flow-panel").then((m) => ({ default: m.FlowPanel })))
 
-/** A section of the tab: what stands in the rail. The server, the four modes of the interface layer, the links. */
+/** A view of the server as a row of its menu: the word, and the number it is about. */
+interface ServerView { value: StructureViewMode; icon: ComponentType<{ className?: string }>; count: number | null; label: string; tip: string; testId: string }
+
+/** A section of the tab: what stands in the rail. The server, the mockups (with the brand and the UI kit), their code, the links. */
 type SchemaSection = "server" | InterfaceMode | "links"
 /** Below this width of the tab (a phone) the rail lies across the top. */
 const ACROSS_BELOW = 440
 /** Below this width the rail is 56 px instead of 64. */
 const SLIM_BELOW = 640
-/** From this width the panel of the server's views stands beside the content. */
-const PANEL_FROM = 900
-const PANEL_KEY = "gora:structure:panel"
-/** From this width of the tab the server's views are named by their words in the strip (narrower: icons with numbers); from the second, each with its number. */
-const WORDS_FROM = 340
-const WORDS_COUNTS_FROM = 560
+const RAIL_KEY = "gora:structure:rail"
 
 const fallback = <Loader2 className="m-4 h-4 w-4 animate-spin text-muted-foreground" />
 
@@ -80,15 +76,11 @@ function stepsKind(key: string): string {
  * «Структура»: what the project backend is made of.
  *
  * The layout is the one of a design tool, the same for every section:
- * - at the left edge the rail: every section of the tab (the server, the four steps of the interface layer, the links) as an icon
- *   with its word under it and a dot for where its stage stands. Nothing of the navigation is behind a menu. A phone-wide tab lays
- *   the rail across its top;
- * - beside it the panel of the section, where there is room: the server's views with their counts (narrower, they are tabs of the
- *   strip); the canvas editor of «Экраны» brings its own (pages and layers);
- * - the content: one strip on top (the section's name and where it stands, then its own controls: for the server what deviates,
- *   the branch picker, the services switch, the plan control, the search and the «i»; for the interface sections a «⋯» of named rare
- *   actions), then the view, with the detail panel of the picked card beside it as the inspector (under it in a narrow tab). A view
- *   that fills the section with its own strips (the canvas editor) claims the strip: the tab draws none then;
+ * - at the left edge the rail: the four sections of the tab as an icon with its word under it and a dot for where its stage stands, on a
+ *   floating sheet the owner can hide. A phone-wide tab lays the rail across its top;
+ * - the content: for the server one strip on top: its view as a menu of words («Карта ▾», with what one does rarely at the end of it), then
+ *   what deviates, the branch picker, the services switch, the plan control and the search. The other sections have no strip: the canvas
+ *   brings its own tools. Then the view, with the detail panel of the picked card beside it (under it in a narrow tab);
  * - for the server a quiet last line: when the code was read, and the hidden processes toggle.
  *
  * The tab draws no frame, padding or background of its own around all this: the dock it stands in is the frame.
@@ -98,6 +90,16 @@ function stepsKind(key: string): string {
  * is remembered. Nothing that simply works is marked; the AI's help is offered once, as one suggestion.
  */
 export const StructureTab = memo(function StructureTab({ chatId }: { chatId: string }) {
+  const [onScreen, watch] = useOnScreen()
+  return (
+    <StructureOnScreen.Provider value={onScreen}>
+      <StructureTabBody chatId={chatId} />
+      <span ref={watch} className="pointer-events-none absolute h-0 w-0" aria-hidden />
+    </StructureOnScreen.Provider>
+  )
+})
+
+function StructureTabBody({ chatId }: { chatId: string }) {
   const t = useT()
   const locale = useLocale()
   const utils = trpc.useUtils()
@@ -111,7 +113,10 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
   const [pickLoadedFor, setPickLoadedFor] = useState<string | null>(null)
   const branchId = pickedBranch(branchList?.branches ?? [], savedBranch)
   const branch = branchArg(branchId)
-  const query = trpc.structure.get.useQuery(withBranch({ projectId: projectId ?? "" }, branch), { enabled: projectId !== null, ...structurePollOptions(STRUCTURE_POLL.get) })
+  const viewInput = withBranch({ projectId: projectId ?? "" }, branch)
+  const probe = trpc.structure.get.useQuery({ ...viewInput, revOnly: true }, { enabled: projectId !== null, ...useStructurePollOptions(STRUCTURE_POLL.get) })
+  const query = trpc.structure.get.useQuery(viewInput, { enabled: projectId !== null, ...useProbedOptions(probe, STRUCTURE_POLL.get) })
+  useRefetchOnRev(`structure.get:${projectId}:${branch ?? ""}`, probe.data, query.refetch)
   const view = query.data
   const refreshMutation = trpc.structure.refresh.useMutation()
   const draftMutation = trpc.structure.requestDraft.useMutation()
@@ -134,15 +139,14 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
   // a view that draws one header row of its own (the canvas editor) holds the header while it is shown; the tab's rare actions open from its menu
   const [claims, setClaims] = useState(0)
   const claim = useCallback(() => { setClaims((n) => n + 1); return () => setClaims((n) => Math.max(0, n - 1)) }, [])
-  const [figmaOpen, setFigmaOpen] = useState(false)
-  const [infoOpen, setInfoOpen] = useState(false)
-  // the panel of the server's views: open unless the owner folded it (remembered)
-  const [panelPick, setPanelPick] = useState<boolean>(() => { try { return window.localStorage.getItem(PANEL_KEY) !== "0" } catch { return true } })
+  // the rail of sections: on screen unless the owner hid it (remembered)
+  const [railShown, setRailShown] = useState<boolean>(() => { try { return window.localStorage.getItem(RAIL_KEY) !== "0" } catch { return true } })
+  const showRail = (next: boolean) => { setRailShown(next); try { window.localStorage.setItem(RAIL_KEY, next ? "1" : "0") } catch { /* not remembered */ } }
   // The layer (server / interface / links) and the interface mode the owner picked, per project; the design key picked in an interface view
   const [layerPick, setLayerPick] = useState<StructureLayer | null>(null)
   const [interfacePick, setInterfacePick] = useState<InterfaceMode | null>(null)
   const [designKey, setDesignKey] = useState<string | null>(null)
-  const designQuery = trpc.design.get.useQuery({ projectId: projectId ?? "" }, { enabled: projectId !== null, ...structurePollOptions(STRUCTURE_POLL.get) })
+  const designQuery = useDesignSnapshot(projectId ?? "", projectId !== null)
   const design = designQuery.data
   // the header's «Связи» number is the layer's own: the screen → request pairs (one query, shared with the layer's view)
   const designLinks = useDesignLinks(design?.exists === true ? projectId : null)
@@ -282,13 +286,13 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
   // Hidden processes are counted for the footer; nothing is polled while another view shows
   const hiddenQuery = trpc.structure.processes.useQuery(
     { projectId: projectId ?? "", includeHidden: true },
-    { enabled: projectId !== null && view?.enabled === true, ...structurePollOptions(mode === "processes" ? STRUCTURE_POLL.processes : false) },
+    { enabled: projectId !== null && view?.enabled === true, ...useStructurePollOptions(mode === "processes" ? STRUCTURE_POLL.processes : false) },
   )
   const hiddenCount = (hiddenQuery.data ?? []).filter((p) => p.hidden).length
   // the number on the «Процессы» tab: the processes shown (null until they are known)
   const processCount = hiddenQuery.data ? hiddenQuery.data.length - hiddenCount : null
   // Scanner gaps: what an agent found in code that the scanner did not; a developer note in the footer
-  const gapsQuery = trpc.structure.scannerGaps.useQuery({ projectId: projectId ?? "" }, { enabled: projectId !== null && view?.enabled === true, ...structurePollOptions(STRUCTURE_POLL.gaps) })
+  const gapsQuery = trpc.structure.scannerGaps.useQuery({ projectId: projectId ?? "" }, { enabled: projectId !== null && view?.enabled === true, ...useStructurePollOptions(STRUCTURE_POLL.gaps) })
   const openGaps = gapsQuery.data?.open ?? 0
   const selected = selectedKey ? (nodeItems.find((i) => i.key === selectedKey) ?? null) : null
 
@@ -383,15 +387,16 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
     changeFilters({ ...filters, search: "", units: [] })
   }
   const branches = branchList?.hasRepo ? branchList.branches : []
-  const narrow = isNarrow(width)
   const tiny = isTiny(width)
+  // the two sheets of the server\'s strip stand in one row: from here the pickers say it short
+  const snug = width > 0 && width < 1000
   // The layers: the server's views are the tab as it always was; the interface and links layers are the design's (see design/registry.ts)
   const layer: StructureLayer = layerPick ?? "server"
   const server = layer === "server"
   const hasClientApp = (view.logic?.apps ?? 0) > 0
   const hasDesignFiles = design?.exists === true
   const layerFilled = layerHasContent({ layer, hasClientApp, hasDesignFiles })
-  const interfaceMode: InterfaceMode = interfacePick ?? homeInterfaceMode({ brandApproved: design?.stages.brand.status === "approved", uxApproved: design?.stages.ux.status === "approved", screens: design?.overview.screens.length ?? 0 })
+  const interfaceMode: InterfaceMode = interfacePick ?? homeInterfaceMode({ uxApproved: design?.stages.ux.status === "approved", screens: design?.overview.screens.length ?? 0 })
   const designMode: DesignModeId = layer === "links" ? "links" : interfaceMode
   const designEntry = server ? undefined : getDesignMode(designMode)
   const DesignView = resolveDesignModeView(designMode)
@@ -419,8 +424,8 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
   // each view carries the count it is about; the map's is the services (or the parts when the project has one service)
   const serviceCount = pickedUnits.length || units.length
   const mapByServices = units.length > 0
-  const tab = (value: StructureViewMode, icon: StructureViewTab["icon"], count: number | null, label: string, what: string | null, testId: string): StructureViewTab => ({ value, icon, count, label, tip: what ? `${label} · ${what}` : label, testId })
-  const tabs: StructureViewTab[] = [
+  const tab = (value: StructureViewMode, icon: ServerView["icon"], count: number | null, label: string, what: string | null, testId: string): ServerView => ({ value, icon, count, label, tip: what ? `${label} · ${what}` : label, testId })
+  const tabs: ServerView[] = [
     mapByServices
       ? tab("map", Server, serviceCount, t("structure.view.map"), t("structure.summary.services", { count: serviceCount }), "structure-count-services")
       : tab("map", Layers3, summary.parts > 0 ? summary.parts : null, t("structure.view.map"), summary.parts > 0 ? t("structure.summary.parts", { count: summary.parts }) : null, "structure-count-parts"),
@@ -447,7 +452,7 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
     )
   ) : gapsOpen ? (
     <Suspense fallback={fallback}>
-      <StructureGaps projectId={projectId} onClose={() => setGapsOpen(false)} />
+      <StructureGaps projectId={projectId} notes={warnings} onClose={() => setGapsOpen(false)} />
     </Suspense>
   ) : flowItem ? (
     <Suspense fallback={fallback}>
@@ -524,20 +529,8 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
   // The map and the data view own their scroll (pan and zoom); the others scroll as a column
   const drawing = server && !overlay && hasItems && (mode === "map" || mode === "data") && visibleRows.length > 0
   const designCanvas = !server && layerFilled && !!designEntry?.canvas
-  // the view fills the section with its own strips: the tab draws no header strip and lends it its own rare actions
+  // the view fills the section with its own strips: the tab lends it the rail and draws nothing over it
   const lent = claims > 0 && designCanvas && !(DesignDetail && designKey)
-  const tabActions = [
-    ...(projectId !== null ? [{ id: "figma", label: t("structure.figmaImport.label"), onSelect: () => setFigmaOpen(true) }] : []),
-    { id: "info", label: t("structure.info.label"), onSelect: () => setInfoOpen(true) },
-  ]
-  const tabPopovers = (
-    <>
-      {projectId !== null ? <FigmaImportPopover projectId={projectId} anchored={{ open: figmaOpen, onOpenChange: setFigmaOpen }} /> : null}
-      <StructureInfo legend={null} frames={false} warnings={[]} gaps={0} onOpenGaps={() => undefined} layers anchored={{ open: infoOpen, onOpenChange: setInfoOpen }} />
-    </>
-  )
-  const chrome: StructureChrome = { claim, actions: tabActions, popovers: lent ? tabPopovers : null }
-
   // ---- the shell: the rail of sections, the panel of the section, the content with its strip ----
   const section: SchemaSection = server ? "server" : layer === "links" ? "links" : interfaceMode
   const pickSection = (next: SchemaSection) => {
@@ -546,7 +539,8 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
     changeInterfaceMode(next)
   }
   const steps = design?.exists && overview ? stageBarModel(design.stages, overview, design.pipeline?.counts) : []
-  const stageNote = (m: InterfaceMode): string | undefined => {
+  type Stage = InterfaceMode | "brand"
+  const stageNote = (m: Stage): string | undefined => {
     const step = steps.find((s) => s.id === m)
     if (step?.progress) return t("structure.layers.stage.progress", { built: step.progress.built, total: step.progress.total })
     if (step?.state === "review") return t("structure.layers.stage.proposed")
@@ -554,29 +548,25 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
     if (step?.state === "done") return t("structure.layers.stage.approved")
     return undefined
   }
-  const stageMark = (m: InterfaceMode): RailMark => {
+  const stageMark = (m: Stage): RailMark => {
     const state = steps.find((s) => s.id === m)?.state
     return state === "done" ? "done" : state === "review" || state === "changed" ? "review" : null
   }
   const deviationCount = DEVIATION_ORDER.filter((d) => d !== "planned").reduce((sum, d) => sum + deviations[d], 0)
-  const railItem = (value: InterfaceMode, icon: RailItem["icon"], count: number | null): RailItem<SchemaSection> => ({ value, icon, count, label: t(`structure.layers.mode.${value}`), testId: `structure-mode-${value}`, mark: stageMark(value), note: stageNote(value), layer: "interface" })
   const railItems: RailItem<SchemaSection>[] = [
     { value: "server", icon: LayerServer, label: t("structure.layers.server"), testId: "structure-layer-server", layer: "server", mark: deviationCount > 0 ? "review" : null, note: deviationCount > 0 ? t("structure.layers.note.deviations", { count: deviationCount }) : undefined },
-    railItem("brand", Sparkle, design?.counts.tokens || null),
-    railItem("screens", Screens, overview?.screens.length || null),
-    railItem("layout", LayoutGrid, overview?.screens.filter((x) => x.built).length || null),
-    railItem("list", List, null),
+    // one section for the mockups, the brand and the UI kit: the dot is whichever of the two stages waits for the owner
+    { value: "screens", icon: Screens, count: overview?.screens.length || null, label: t("structure.layers.mode.screens"), testId: "structure-mode-screens", layer: "interface", mark: stageMark("brand") === "review" || stageMark("screens") === "review" ? "review" : stageMark("screens"), note: stageMark("brand") === "review" ? `${t("structure.layers.stage.brand")}: ${stageNote("brand") ?? ""}` : stageNote("screens") },
+    { value: "layout", icon: LayoutGrid, count: overview?.screens.filter((x) => x.built).length || null, label: t("structure.layers.mode.layout"), testId: "structure-mode-layout", layer: "interface", mark: stageMark("layout"), note: stageNote("layout") },
     { value: "links", icon: LayerLinks, label: t("structure.layers.links"), testId: "structure-layer-links", layer: "links", count: layerCounts.links, note: layerCounts.links ? t("structure.layers.note.links", { count: layerCounts.links }) : undefined },
   ]
   // a phone-wide tab lays the rail across its top; the dock at its usual width keeps it at the side, a little slimmer
   const across = width > 0 && width < ACROSS_BELOW
-  // the panel of the server's views stands beside the content only where there is room for it; narrower, the views are tabs of the strip
-  const panelRoom = server && width >= PANEL_FROM
-  const panelOpen = panelRoom && panelPick
-  const togglePanel = () => { const next = !panelPick; setPanelPick(next); try { window.localStorage.setItem(PANEL_KEY, next ? "1" : "0") } catch { /* not remembered */ } }
-  const activeTab = tabs.find((x) => x.value === mode)
-  const title = server ? (panelOpen && activeTab && mode !== "branches" ? activeTab.label : t("structure.layers.server")) : layer === "links" ? t("structure.layers.links") : t(`structure.layers.mode.${interfaceMode}`)
-  const titleNote = server ? null : layer === "links" ? (layerCounts.links ? t("structure.layers.note.links", { count: layerCounts.links }) : null) : (stageNote(interfaceMode) ?? null)
+  const activeTab = mode === "branches" ? undefined : tabs.find((x) => x.value === mode)
+  const ActiveIcon = activeTab?.icon ?? LayerServer
+  // what one does rarely with the server's drawing, under its views in the same menu
+  const partsBusy = draftMutation.isPending || partsWaiting
+  const scannerNotes = openGaps + warnings.length
   const flush = drawing || designCanvas
   const readLine = (
     <div className="flex min-w-0 flex-shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
@@ -598,92 +588,74 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
     </button>
   ) : null
 
+  // the rail floats over the content and takes no column: a view with corners of its own (the canvas editor) puts it there itself
+  const slim = width > 0 && width < SLIM_BELOW
+  const railNode = (place?: string) => railShown
+    ? <SchemaRail items={railItems} value={section} onChange={pickSection} across={across} slim={slim} ariaLabel={t("structure.layers.rail")} onHide={() => showRail(false)} hideLabel={t("structure.layers.hideRail")} place={place} />
+    : <SchemaRailHandle label={t("structure.layers.showRail")} onShow={() => showRail(true)} />
+  const besideRail = railShown && !across ? railRoom(slim) : 0
+  const chrome: StructureChrome = { claim, rail: lent && !across ? railNode : null, railRoom: besideRail }
+  const sheet = "flex min-w-0 items-center rounded-lg bg-background p-1 shadow-md ring-1 ring-border"
+
   return (
     <BranchContext.Provider value={branch}>
     <StructureChromeContext.Provider value={chrome}>
-    <div ref={rootRef} className={cn("flex h-full min-h-0 min-w-0 overflow-hidden bg-tl-background", across ? "flex-col" : "flex-row")} data-testid="structure-tab" data-layer={layer} data-mode={server ? mode : designMode} data-branch={branchId}>
-      <SchemaRail items={railItems} value={section} onChange={pickSection} across={across} slim={width > 0 && width < SLIM_BELOW} ariaLabel={t("structure.layers.rail")} />
-
-      {panelOpen ? (
-        <aside className="flex w-[240px] min-w-0 flex-shrink-0 flex-col border-r border-border" data-testid="structure-panel">
-          <div className="flex h-10 flex-shrink-0 items-center gap-1 pl-3 pr-1.5">
-            <p className="min-w-0 flex-1 truncate text-caption font-medium text-foreground">{t("structure.layers.server")}</p>
-            <button type="button" className={cn(headerBtn, "w-7")} onClick={togglePanel} title={t("structure.layers.hidePanel")} aria-label={t("structure.layers.hidePanel")} data-testid="structure-panel-hide"><PanelLeft {...headerIcon} /></button>
-          </div>
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto border-t border-border pb-1">
-            <h3 className="flex h-8 flex-shrink-0 items-center px-3 text-[0.6875rem] font-medium text-muted-foreground">{t("structure.layers.views")}</h3>
-            <div role="tablist" aria-orientation="vertical" aria-label={t("structure.view.label")} data-testid="structure-view-list">
-              {tabs.map((tab) => {
-                const on = tab.value === mode
-                const Icon = tab.icon
-                return (
-                  <button key={tab.value} type="button" role="tab" aria-selected={on} title={tab.tip} onClick={() => changeMode(tab.value)} className={cn("flex h-8 w-full items-center gap-2 px-3 text-left text-caption", on ? "bg-foreground/[0.08] font-medium text-foreground" : "text-foreground/80 hover:bg-foreground/[0.05]")} data-value={tab.value} data-testid={tab.testId} data-count={tab.count ?? undefined}>
-                    <Icon className="h-4 w-4 flex-shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{tab.label}</span>
-                    {tab.count !== null ? <span className="flex-shrink-0 text-meta font-normal tabular-nums text-muted-foreground">{tab.count}</span> : null}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-          {!overlay ? <div className="flex h-8 flex-shrink-0 items-center gap-2 border-t border-border px-3" data-testid="structure-footer">{readLine}{hiddenToggle}</div> : null}
-        </aside>
-      ) : null}
+    <div ref={rootRef} className={cn("relative flex h-full min-h-0 min-w-0 overflow-hidden bg-tl-background", across ? "flex-col" : "flex-row")} data-testid="structure-tab" data-layer={layer} data-mode={server ? mode : designMode} data-branch={branchId}>
+      {across ? railNode() : null}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="structure-main">
-      <div className={cn("min-h-10 min-w-0 max-w-full flex-shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-1", lent ? "hidden" : "flex")} data-testid="structure-header" data-lent={lent ? "1" : undefined}>
-        <div className="flex min-w-0 flex-shrink-0 items-center gap-1.5" data-testid="structure-toolbar">
-          {panelRoom && !panelOpen ? <button type="button" className={cn(headerBtn, "-ml-1.5 w-7")} onClick={togglePanel} title={t("structure.layers.showPanel")} aria-label={t("structure.layers.showPanel")} data-testid="structure-panel-show"><PanelLeft {...headerIcon} /></button> : null}
-          {server && !panelOpen ? null : (
-            <h2 className="flex min-w-0 items-baseline gap-1.5 whitespace-nowrap text-caption font-medium text-foreground" data-testid="structure-title">
-              {title}
-              {titleNote ? <span className="text-meta font-normal tabular-nums text-muted-foreground" data-testid="structure-title-note">{titleNote}</span> : null}
-            </h2>
-          )}
-          {server && !panelOpen ? <StructureViewTabs tabs={tabs} value={mode} onChange={changeMode} showLabel={!tiny} words={width >= WORDS_COUNTS_FROM ? "counts" : width >= WORDS_FROM ? "plain" : undefined} ariaLabel={t("structure.view.label")} /> : null}
-          {server ? headerSlot : null}
-          {server && hasItems && !tiny ? <PartsMenu hasAi={!!view.aiGroups} busy={draftMutation.isPending || partsWaiting} count={mapByServices ? summary.parts : null} onAsk={() => void askGroups()} onReset={() => void resetGroups()} /> : null}
+      {server ? (
+      <div className={cn("relative z-[35] min-w-0 max-w-full flex-shrink-0", across ? "px-2 pt-2" : "px-3 pt-3")}>
+      <div className="flex min-w-0 max-w-full flex-wrap items-start justify-between gap-2" data-testid="structure-header">
+        <div className={cn(sheet, "flex-shrink-0 gap-0.5")} data-testid="structure-toolbar">
+          <TextMenu
+            label={<span className="flex min-w-0 items-center gap-1.5"><ActiveIcon className="h-4 w-4 flex-shrink-0 text-foreground/70" /><span className="truncate" data-testid="structure-title">{activeTab?.label ?? t("structure.branches.tab")}</span></span>}
+            title={t("structure.view.label")} testId="structure-views" width={256} className="text-caption font-medium"
+          >
+            {(close) => (
+              <>
+                {tabs.map((v) => { const Icon = v.icon; return <MenuRow key={v.value} current={v.value === mode} label={<span className="flex min-w-0 items-center gap-2" title={v.tip}><Icon className="h-4 w-4 flex-shrink-0 text-muted-foreground" /><span className="truncate">{v.label}</span></span>} note={v.count} onSelect={() => { close(); changeMode(v.value) }} testId={v.testId} /> })}
+                {hasItems || scannerNotes > 0 ? <MenuLine /> : null}
+                {hasItems ? <MenuRow disabled={partsBusy} label={t(view.aiGroups ? "structure.parts.regroup" : "structure.parts.suggest")} onSelect={() => { close(); void askGroups() }} testId="structure-parts-regroup" /> : null}
+                {hasItems && view.aiGroups ? <MenuRow label={t("structure.parts.reset")} onSelect={() => { close(); void resetGroups() }} testId="structure-parts-reset" /> : null}
+                {scannerNotes > 0 ? <MenuRow label={t("structure.gaps.title")} note={scannerNotes} onSelect={() => { close(); setGapsOpen(true) }} testId="structure-gaps-signal" /> : null}
+              </>
+            )}
+          </TextMenu>
+          {headerSlot}
         </div>
-        <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5" data-testid="structure-header-actions">
-          {server ? (
-            <>
+        <div className={cn(sheet, "ml-auto max-w-full flex-wrap justify-end gap-0.5")} data-testid="structure-header-actions">
             {DEVIATION_ORDER.filter((d) => d !== "planned" && deviations[d] > 0).map((d) => (
               <button key={d} type="button" className={cn("flex-shrink-0 rounded-full", onlyDeviation === d && "ring-1 ring-foreground/40")} aria-pressed={onlyDeviation === d} title={t(onlyDeviation === d ? "structure.deviation.clear" : "structure.deviation.only")} onClick={() => { const on = onlyDeviation !== d; setOnlyDeviation(on ? d : null); if (on && mode !== "list") changeMode("list") }} data-testid="structure-deviation-filter" data-deviation={d}>
                 <DeviationChip deviation={d} count={deviations[d]} />
               </button>
             ))}
-            <BranchSwitch branches={branches} selectedId={branchId} onSelect={changeBranch} onManage={() => changeMode("branches")} compact={narrow} iconOnly={tiny} active={mode === "branches"} />
-            <ServiceSwitch units={units} copies={view?.copies} selected={pickedUnits} onSelect={(keys) => changeFilters({ ...filters, units: keys })} onDescribe={() => void startDraft()} describeBusy={drafting || draftMutation.isPending} compact={narrow} />
+            <BranchSwitch branches={branches} selectedId={branchId} onSelect={changeBranch} onManage={() => changeMode("branches")} compact={snug} iconOnly={tiny} active={mode === "branches"} />
+            <ServiceSwitch units={units} copies={view?.copies} selected={pickedUnits} onSelect={(keys) => changeFilters({ ...filters, units: keys })} onDescribe={() => void startDraft()} describeBusy={drafting || draftMutation.isPending} compact={snug} />
             {view.plan.exists ? <PlanControl projectId={projectId} plan={view.plan} items={nodeItems} onChanged={refetch} /> : null}
             <StructureSearch value={filters.search} onChange={setSearch} />
             {suggestParts && tiny ? <PartsSuggestion compact waiting={partsWaiting} busy={draftMutation.isPending} onOpenHelper={groupsJob ? () => jobs.open(groupsJob.runId) : undefined} onAsk={() => void askGroups()} onLater={() => { setPartsLater(true); dismissPartsSuggestion(projectId) }} /> : null}
-            <StructureInfo parts={hasItems && tiny ? { hasAi: !!view.aiGroups, busy: draftMutation.isPending || partsWaiting, count: mapByServices ? summary.parts : null, onAsk: () => void askGroups(), onReset: () => void resetGroups() } : undefined} legend={drawing ? (mode === "data" ? "data" : "map") : null} frames={mode === "data" && (units.length > 0 || summary.tables > LARGE_DATA)} warnings={warnings} gaps={openGaps} onOpenGaps={() => setGapsOpen(true)} layers={hasDesignFiles || hasClientApp} />
-            </>
-          ) : lent ? null : (
-            // the rare actions of the interface sections, each by its name (the same rows the canvas editor shows in its own menu)
-            <span className="relative flex flex-shrink-0" data-testid="structure-more-box">
-              <TextMenu label={<MoreHorizontal {...headerIcon} strokeWidth={2.5} />} title={t("structure.layers.more")} testId="structure-more" align="end" chevron={false} width={236} className="text-foreground">
-                {(close) => tabActions.map((a) => <MenuRow key={a.id} label={a.label} onSelect={() => { close(); a.onSelect() }} testId={`structure-more-${a.id}`} />)}
-              </TextMenu>
-              {tabPopovers}
-            </span>
-          )}
         </div>
       </div>
+      </div>
+      ) : null}
 
       {jobProblem ? (
-        <p className="min-w-0 flex-shrink-0 truncate border-b border-border px-3 py-1.5 text-meta text-muted-foreground" title={jobProblem} data-testid="structure-job-problem">{jobProblem}</p>
+        <p className="min-w-0 flex-shrink-0 truncate border-b border-hairline px-3 py-1.5 text-meta text-muted-foreground" title={jobProblem} data-testid="structure-job-problem">{jobProblem}</p>
       ) : null}
 
       {suggestParts && !tiny ? (
-        <div className="flex-shrink-0 border-b border-border px-3 py-2">
+        <div className="flex-shrink-0 border-b border-hairline px-3 py-2">
           <PartsSuggestion compact={width > 0 && width < 560} waiting={partsWaiting} busy={draftMutation.isPending} onOpenHelper={groupsJob ? () => jobs.open(groupsJob.runId) : undefined} onAsk={() => void askGroups()} onLater={() => { setPartsLater(true); dismissPartsSuggestion(projectId) }} />
         </div>
       ) : null}
 
       <div className={`flex min-h-0 min-w-0 flex-1 ${stacked ? "flex-col" : "flex-row"}`}>
         {/* a drawing (a map, a canvas) runs to the edges of the content: the rail, the strip and the dock are its frame; a column of cards keeps a padding */}
-        <div className={cn("min-h-0 min-w-0 flex-1", flush ? "overflow-hidden" : "overflow-y-auto p-3")} data-testid="structure-body" data-flush={flush ? "1" : undefined}>{body}</div>
+        <div className="relative flex min-h-0 min-w-0 flex-1" style={server && flush && besideRail ? { "--canvas-corner": `${besideRail + 8}px` } as CSSProperties : undefined} data-testid="structure-stage">
+        {!across && !lent ? railNode(server ? "bottom-2 left-3 top-2" : flush ? "bottom-2 left-3 top-14" : undefined) : null}
+        <div className={cn("min-h-0 min-w-0 flex-1", flush ? "overflow-hidden" : "overflow-y-auto p-3")} style={!flush && besideRail ? { paddingLeft: besideRail + 8 } : undefined} data-testid="structure-body" data-flush={flush ? "1" : undefined}><CanvasLeftContext.Provider value={flush ? besideRail : 0}>{body}</CanvasLeftContext.Provider></div>
+        </div>
         {!server && DesignDetail && designKey ? (
           <DetailPanelFrame stacked={stacked}>
             <DesignDetail projectId={projectId} selectedKey={designKey} chatId={chatId} onClose={() => setDesignKey(null)} onSelectKey={setDesignKey} onOpenServer={openServerCard} />
@@ -707,8 +679,8 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
         ) : null}
       </div>
 
-      {server && !overlay && !panelOpen ? (
-        <div className="flex h-7 min-w-0 flex-shrink-0 items-center gap-x-4 border-t border-border px-3" data-testid="structure-footer">
+      {server && !overlay ? (
+        <div className="flex h-7 min-w-0 flex-shrink-0 items-center gap-x-4 border-t border-hairline px-3" data-testid="structure-footer">
           {readLine}
           {hiddenToggle}
         </div>
@@ -718,4 +690,4 @@ export const StructureTab = memo(function StructureTab({ chatId }: { chatId: str
     </StructureChromeContext.Provider>
     </BranchContext.Provider>
   )
-})
+}

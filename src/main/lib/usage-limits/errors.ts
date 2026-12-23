@@ -33,6 +33,15 @@ export function limitedText(until: number | null, timeZone?: string | null): str
 }
 
 /**
+ * An engine refused the owner's account itself (not a usage window): the subscription has no access to it, the login is
+ * gone or the key is invalid. Such an engine takes no work until the owner fixes it, so routing leaves it for a while.
+ */
+export function isEngineAccessRefusal(text: string | null | undefined): boolean {
+  if (!text) return false
+  return /authentication required|subscription does not have access|does not have access to .{0,40}(right now|code)|upgrade your (plan|subscription)|(not|isn't) (logged|signed) in|log ?in required|invalid api key|api key (is )?(missing|invalid)/i.test(text)
+}
+
+/**
  * What a failed child run reports instead of a generic line: the provider's
  * own error text, with its limit (when it is one) tagged so the run row, the
  * parent's tool answer and the task list all read the same reset moment.

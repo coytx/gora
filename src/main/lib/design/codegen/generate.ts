@@ -29,6 +29,8 @@ export interface CodegenOptions {
   theme?: "light" | "dark"
   /** The bytes of a `media/...` ref of the document; null when the file is missing (a placeholder is drawn). */
   media?: (src: string) => { bytes: Uint8Array; ext: string } | null
+  /** The project's downloaded fonts (`projectFonts`): `@font-face` rules with data: URLs and their families. The ones used go into the app. */
+  fonts?: { css: string; families: readonly string[] }
   /** The route of a screen key; default: from the key (`screen:web/orders.list` is `/orders/list`). */
   routeOf?: (screenKey: string) => string | null
   /** Endpoints (`POST /api/orders`) the server plan has not built yet: their hooks carry `TODO(server)`. */
@@ -147,7 +149,7 @@ export function generate(docIn: CanvasDocument, options: CodegenOptions = {}): G
     routeOf, screenOfBoard: (id) => boardScreen.get(id) || undefined,
     components: null, uses: new Set(), data: new Map(), actions: new Map(), samples: new Map(), flags: { data: false, actions: false, go: false },
   }
-  const registry = new ComponentRegistry(doc, { media: mediaMarker, nodeIds: !!options.nodeIds, warnings })
+  const registry = new ComponentRegistry(doc, { media: mediaMarker, fonts: options.fonts?.families, nodeIds: !!options.nodeIds, warnings })
   baseEnv.components = registry
 
   const allReads: DataUse[] = []
@@ -168,7 +170,7 @@ export function generate(docIn: CanvasDocument, options: CodegenOptions = {}): G
       if (seenDev.has(rank)) { warnings.push(`${screen.key}: a second ${rank} frame (${board.header.name}) is not generated: one frame per size`); continue }
       seenDev.add(rank)
       const root = board.nodes[0]!
-      const tree: RNode = renderBoard(board, { doc, theme: options.theme, media: mediaMarker })
+      const tree: RNode = renderBoard(board, { doc, theme: options.theme, media: mediaMarker, fonts: options.fonts?.families })
       const byId = new Map(flattenResolved(resolveBoard(board, { doc })).map((e) => [e.n.id, e.n]))
       env.flags = { data: false, actions: false, go: false }
       const lines = emitNode(tree, env, { byId, inComponent: false }, 2, { fluidRoot: true })
@@ -252,7 +254,9 @@ export function generate(docIn: CanvasDocument, options: CodegenOptions = {}): G
     // merge the fields of every screen that reads the resource, and drop repeated hooks
     files.push({ path: `src/api/${resource}.ts`, content: apiFile({ resource, reads: b.reads, actions: dedupeActions(b.actions), planned: plannedSet }), kind: "api", owner: "generated" })
   }
-  files.push({ path: "src/styles/tokens.css", content: tokens.css, kind: "tokens", owner: "generated" })
+  const faces = fontFiles(options.fonts?.css ?? "", baseEnv.fonts)
+  for (const f of faces.files) files.push({ path: f.path, content: f.bytes, kind: "media", owner: "generated" })
+  files.push({ path: "src/styles/tokens.css", content: faces.css ? `${tokens.css}\n${faces.css}\n` : tokens.css, kind: "tokens", owner: "generated" })
   files.push({ path: "src/lib/cx.ts", content: `// @gora-generated: joins class names\nexport const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(" ")\n`, kind: "support", owner: "generated" })
   files.push({ path: "src/styles/globals.css", content: `@import "tailwindcss";\n@import "./tokens.css";\n\n/* the project's own global styles go below: this file is yours */\n`, kind: "support", owner: "agent" })
 
@@ -264,6 +268,21 @@ export function generate(docIn: CanvasDocument, options: CodegenOptions = {}): G
   }
   files.push({ path: MANIFEST_PATH, content: `${JSON.stringify(manifest, null, 2)}\n`, kind: "manifest", owner: "generated" })
   return { files, screens: outScreens, manifest, warnings: manifest.warnings }
+}
+
+/** The `@font-face` rules of the families the markup names, with each font as a file of the app instead of a data: URL. */
+function fontFiles(css: string, used: ReadonlySet<string>): { css: string; files: Array<{ path: string; bytes: Buffer }> } {
+  const files = new Map<string, Buffer>()
+  const rules: string[] = []
+  for (const [rule] of css.matchAll(/@font-face\{[^}]*\}/g)) {
+    const family = /font-family:'([^']*)'/.exec(rule)?.[1]
+    const data = /url\(data:font\/woff2;base64,([A-Za-z0-9+/=]+)\)/.exec(rule)
+    if (!family || !data || !used.has(family)) continue
+    const name = `fonts/${sha256Hex(data[1]!).slice(0, 12)}.woff2`
+    files.set(`public/${name}`, Buffer.from(data[1]!, "base64"))
+    rules.push(rule.replace(data[0], () => `url("/${name}")`))
+  }
+  return { css: rules.join("\n"), files: [...files].map(([path, bytes]) => ({ path, bytes })) }
 }
 
 function dedupeActions(list: ActionUse[]): ActionUse[] {

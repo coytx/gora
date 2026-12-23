@@ -162,6 +162,10 @@ export const serversRouter = router({
     .input(z.object({ projectId: z.string().min(1), serverId: z.string().min(1) }))
     .mutation(({ input }) => guard(() => { svc().registry.detachServer(input.projectId, input.serverId); return { ok: true as const } })),
 
+  /** Projects whose agents may use this server; none = private, no agent sees it. */
+  projectsForServer: ownerProcedure.input(idInput).query(({ input }): string[] =>
+    guard(() => { svc().registry.requireServer(input.id); return svc().registry.projectIdsForServer(input.id) })),
+
   listForProject: ownerProcedure
     .input(z.object({ projectId: z.string().min(1) }))
     .query(({ input }): ServerRecord[] => guard(() => svc().registry.attachedServers(input.projectId))),

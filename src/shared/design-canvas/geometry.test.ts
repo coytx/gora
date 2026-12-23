@@ -20,8 +20,8 @@ describe("view maths at 25 to 400 percent", () => {
     const after = screenToWorld(zoomAt(v, target, anchor), anchor)
     close(before.x, after.x); close(before.y, after.y)
   })
-  it("clamps the zoom to 10..400 percent and fits a box whole, never above 100 percent", () => {
-    expect(clampZoom(0.01)).toBe(0.1); expect(clampZoom(40)).toBe(4)
+  it("clamps the zoom to 3..400 percent (a page of a hundred screens in sections still fits) and fits a box whole, never above 100 percent", () => {
+    expect(clampZoom(0.01)).toBe(0.03); expect(clampZoom(40)).toBe(4)
     const v = fitView({ x: 0, y: 0, w: 2000, h: 1000 }, { w: 1000, h: 600 })
     expect(v.zoom).toBeLessThan(1)
     const small = fitView({ x: 0, y: 0, w: 100, h: 100 }, { w: 1000, h: 600 })

@@ -20,27 +20,39 @@ export function isStorableSubChatProvider(value: unknown): value is string {
   return isProjectTaskProvider(value) || isChatProviderId(value)
 }
 
-/**
- * Provider of the sub-chat's latest top-level run, and the model its newest
- * user message names for that provider (the picker id, e.g. "opus").
- */
-export function latestRunEngine(
-  subChatId: string,
-  db: Database = getDatabase(),
-): { provider: string; model: string | null } | null {
+/** Provider of the sub-chat's latest top-level run. Does not touch the transcript. */
+function latestRunProvider(subChatId: string, db: Database): string | null {
   const run = db.get<{ provider: string } | undefined>(sql`
     SELECT provider FROM runs
     WHERE sub_chat_id = ${subChatId} AND parent_run_id IS NULL
     ORDER BY created_at DESC LIMIT 1`)
-  if (!run || !isStorableSubChatProvider(run.provider)) return null
+  return run && isStorableSubChatProvider(run.provider) ? run.provider : null
+}
+
+/**
+ * SQLite parses the whole transcript to find the model (seconds for a huge one, on the server's only JS thread),
+ * so the answer is kept until the transcript or the run's provider changes.
+ */
+const namedModels = new WeakMap<Database, Map<string, { key: string; model: string | null }>>()
+
+/** The model (the picker id, e.g. "opus") the newest user message names for `provider`. */
+function modelNamedFor(subChatId: string, provider: string, db: Database): string | null {
+  const head = db.get<{ revision: number | null } | undefined>(sql`SELECT message_revision AS revision FROM sub_chats WHERE id = ${subChatId}`)
+  const key = `${head?.revision ?? 0}\0${provider}`
+  let known = namedModels.get(db)
+  if (!known) namedModels.set(db, (known = new Map()))
+  const hit = known.get(subChatId)
+  if (hit?.key === key) return hit.model
   const message = db.get<{ model: unknown } | undefined>(sql`
     SELECT json_extract(m.value, '$.metadata.model') AS model
     FROM sub_chats s, json_each(CASE WHEN json_valid(s.messages) THEN s.messages ELSE '[]' END) m
     WHERE s.id = ${subChatId}
       AND json_extract(m.value, '$.role') = 'user'
-      AND json_extract(m.value, '$.metadata.provider') = ${run.provider}
+      AND json_extract(m.value, '$.metadata.provider') = ${provider}
     ORDER BY CAST(m.key AS INTEGER) DESC LIMIT 1`)
-  return { provider: run.provider, model: typeof message?.model === "string" && message.model ? message.model : null }
+  const model = typeof message?.model === "string" && message.model ? message.model : null
+  known.set(subChatId, { key, model })
+  return model
 }
 
 /**
@@ -54,9 +66,9 @@ export function withRunEngine<T extends { id: string; provider: string | null; m
 ): T {
   if (!row.provider) return row
   try {
-    const latest = latestRunEngine(row.id, db)
-    if (!latest || latest.provider === row.provider) return row
-    return { ...row, provider: latest.provider, model: latest.model }
+    const provider = latestRunProvider(row.id, db)
+    if (!provider || provider === row.provider) return row
+    return { ...row, provider, model: modelNamedFor(row.id, provider, db) }
   } catch {
     return row
   }

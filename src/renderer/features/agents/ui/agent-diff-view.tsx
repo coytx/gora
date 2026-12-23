@@ -1,6 +1,6 @@
 "use client"
 
-import { hasPrimaryModifier } from "../../../lib/utils/platform"
+import { hasPrimaryModifier, isWebBuild } from "../../../lib/utils/platform"
 import {
   Component,
   memo,
@@ -695,18 +695,20 @@ const FileDiffCard = memo(function FileDiffCard({
               <ClipboardIcon className="mr-2 size-4" />
               {t("chatTools.diffView.copyRelativePath")}
             </ContextMenuItem>
+            {!isWebBuild() && <>
             <ContextMenuSeparator />
             <ContextMenuItem onClick={handleRevealInFinder} className="text-meta">
               <FolderIcon className="mr-2 size-4" />
               {t("chatTools.diffView.revealInFinder")}
             </ContextMenuItem>
+            </>}
             <ContextMenuSeparator />
             <ContextMenuItem onClick={handleOpenInFilePreview} className="text-meta">
               {t("chatTools.diffView.openInPreview")}
             </ContextMenuItem>
-            <ContextMenuItem onClick={handleOpenInPreferredEditor} className="text-meta">
+            {!isWebBuild() && <ContextMenuItem onClick={handleOpenInPreferredEditor} className="text-meta">
               {t("chatTools.diffView.openInEditor", { editor: editorMeta.label })}
-            </ContextMenuItem>
+            </ContextMenuItem>}
             <ContextMenuSeparator />
             <ContextMenuItem
               onClick={() => onToggleViewed(file.key, file.diffText)}
@@ -745,7 +747,7 @@ const FileDiffCard = memo(function FileDiffCard({
                 <div className="min-w-0 flex-1">
                   {t("chatTools.diffView.tooLarge")}
                 </div>
-                {absolutePath && (
+                {absolutePath && !isWebBuild() && (
                   <div className="flex shrink-0 items-center gap-0.5">
                     <IconAction label={t("chatTools.diffView.revealInFinder")} onClick={handleRevealInFinder}>
                       <FolderIcon />

@@ -41,7 +41,7 @@ function UnitCard({ group, open, dim, link, onClick, onHover }: GroupCardProps) 
       title={empty ? undefined : t("structure.group.expand")}
       data-testid="structure-map-unit"
       data-unit={data.unitKey}
-      className={cn(CARD, "rounded-xl border bg-background hover:bg-foreground/[0.04]", planned ? "border-dashed border-foreground/30" : "border-solid border-foreground/40", link && LINKED, dim && "gora-dim opacity-[0.55]")}
+      className={cn(CARD, "rounded-xl border bg-background hover:bg-foreground/[0.04]", "border-border", planned ? "border-dashed" : "border-solid", link && LINKED, dim && "gora-dim opacity-[0.55]")}
     >
       <LookText
         kind={!empty ? t("structure.group.items", { count: data.count }) : data.recognised ? t("structure.units.empty") : t("structure.units.unknownShort")}

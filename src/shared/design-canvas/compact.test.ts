@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { colorResolver } from "./variables"
 import { compactNode, compactTree, expandScene, parentOf, tokenizeLine, type CompactCtx, type ExpandCtx } from "./compact"
 import { loadFixtures } from "./__tests__/fixtures"
 import { nodeLine } from "./format"
@@ -169,5 +170,18 @@ describe("size words", () => {
       const back = expandScene(line, { ...mk(), newId: () => n.id, claimId: (i) => i }, { parent: p }).nodes[0] as CanvasNode
       expect({ ...back, p: undefined }).toEqual({ ...n, p: undefined })
     }
+  })
+})
+
+describe("gradient stops with an opacity", () => {
+  it("a token keeps following the theme, a hex becomes #rrggbbaa", () => {
+    const used = new Set<string>()
+    let i = 0
+    const r = expandScene("frame #s 390x800\n  rect #x abs 0,0 10x10 fill=lin(180,$bg/0,$bg)\n  rect #y abs 0,0 10x10 fill=rad(#ffb36b,#ffb36b/0)", { newId: (p: string) => `${p}${++i}`, claimId: (id: string) => { used.add(id); return id } } as never)
+    expect(r.errors).toEqual([])
+    const stops = (id: string) => (r.nodes.find((n) => n.id === id)!.fills![0] as { gradientStops: Array<{ color: string }> }).gradientStops.map((s) => s.color)
+    expect(stops("x")).toEqual(["$bg/0", "$bg"])
+    expect(stops("y")).toEqual(["#ffb36b", "#ffb36b00"])
+    expect(colorResolver(undefined, "dark").hex("$bg/0.5")).toMatch(/^#[0-9a-f]{6}80$/)
   })
 })

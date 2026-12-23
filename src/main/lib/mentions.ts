@@ -5,6 +5,7 @@
  *   (in a project chat: delegate to that agent; in the Home chat: the same through project_manager; off: say so).
  * - `@[agent:x]`, `@[skill:x]`, `@[tool:x]`, files and folders: Claude reads these itself (parseMentions); every
  *   other engine got the raw tokens before. They become plain text and hints here.
+ * - `@[quote:…]` and `@[diff:…]`: text the owner selected, carried as base64. No engine decodes it; it becomes a quoted block.
  */
 import { eq } from "drizzle-orm"
 import { SYSAGENT_MENTION_TYPE } from "../../shared/gora-agents"
@@ -67,8 +68,26 @@ function withPastedText(prompt: string, context: MentionContext): string {
   }
 }
 
+// The preview has no ":" or brackets (the composer strips them); a diff path may have both (app/[id]/page.tsx).
+const SELECTION_RE = /@\[(?:quote|diff:(.+?):(\d+)):[^:\[\]]*:([A-Za-z0-9+/=]*)\] ?/g
+
+/** Selections the owner added to the message, decoded into quoted blocks. */
+function expandSelectionMentions(prompt: string): string {
+  return prompt.replace(SELECTION_RE, (_all, path: string | undefined, line: string | undefined, encoded: string) => {
+    const quoted = Buffer.from(encoded, "base64").toString("utf-8").split("\n").map((part) => `> ${part}`).join("\n")
+    // i18n-ignore: a label inside the model prompt
+    const label = path ? `Selected in the diff of ${path}${Number(line) > 0 ? `, line ${line}` : ""}` : "Quoted by the owner from the conversation"
+    return `[${label}]\n${quoted}\n\n`
+  })
+}
+
 /** The prompt the model gets. Unchanged when there is nothing to read. */
 export function prepareMentionedPrompt(rawPrompt: string, context: MentionContext): string {
+  // Decoded last: what is inside a selection is quoted text, never a mention of its own.
+  return expandSelectionMentions(readMentions(rawPrompt, context))
+}
+
+function readMentions(rawPrompt: string, context: MentionContext): string {
   const prompt = withPastedText(rawPrompt, context)
   if (!prompt.includes("@[")) return prompt
   let text = context.adapterId === "claude" ? prompt : neutralizeEngineMentions(prompt)

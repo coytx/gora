@@ -81,6 +81,8 @@ export const toolDeps = (root: string, over: Partial<DesignToolDeps> & { project
     sqlite: memoryKv(), enabled: true, now: () => 1_000_000,
     resolveRoot: () => ({ projectId: "p1", root, projectPath: projectPath ?? "/project-main" }),
     endpoints: (_p, ref) => ({ exact: /GET \/api\/orders$/.test(ref) ? "endpoint:GET /api/orders" : null, candidates: ["endpoint:GET /api/orders", "endpoint:POST /api/orders"] }),
+    // plan and UI kit gates have tests of their own (canvas-gates.test.ts)
+    ...({ gates: false } as object),
     ...rest,
   }
 }

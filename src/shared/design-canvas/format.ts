@@ -48,7 +48,8 @@ const HeaderSchema = z.object({
   qa: z.object({
     check: z.object({ rev: z.string().max(40), errors: z.number().int().min(0), warns: z.number().int().min(0), measured: z.boolean(), at: z.number() }).optional(),
     shots: z.object({ light: z.object({ rev: z.string().max(40), scale: z.number(), at: z.number() }).optional(), dark: z.object({ rev: z.string().max(40), scale: z.number(), at: z.number() }).optional() }).optional(),
-    critic: z.object({ rev: z.string().max(40), blockers: z.number().int().min(0), majors: z.number().int().min(0), at: z.number(), summary: z.string().max(4000) }).optional(),
+    critic: z.object({ rev: z.string().max(40), blockers: z.number().int().min(0), majors: z.number().int().min(0), at: z.number(), summary: z.string().max(4000), rounds: z.number().int().min(0).optional() }).optional(),
+    comps: z.object({ light: z.record(z.string().max(40)).optional(), dark: z.record(z.string().max(40)).optional(), critic: z.record(z.string().max(40)).optional() }).optional(),
   }).optional().catch(undefined),
 }).passthrough()
 

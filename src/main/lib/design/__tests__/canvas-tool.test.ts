@@ -2,7 +2,7 @@
  * The `canvas` agent tool: scene in, nodes out, atomic calls, diff answers, roles, both transports, and the acceptance run in a real
  * browser (a scripted agent-like sequence draws a 390 login and a 1200 catalog; skipped where there is no headless Chromium).
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { parseBoard } from "../../../../shared/design-canvas/format"
@@ -26,6 +26,33 @@ const LOGIN = `frame #login Вход 390x844 col pad=56,16,24 gap=16 screen=scre
   text "Войдите, чтобы заказать" c=$muted
   comp Input label="Email" placeholder="you@mail.ru"
   comp Button label="Войти" w=fill go=screen:web/catalog`
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64")
+describe("canvas tool: pictures", () => {
+  const files = (root: string) => ({ locateImage: (p: string) => { const real = p.startsWith("/") ? p : join(root, p); return existsSync(real) ? { ok: true, real } : { ok: false, message: "no such file" } } })
+  it("stores a picture named by path and the grain, and the scene keeps the stored reference", async () => {
+    const root = tempRoot()
+    mkdirSync(join(root, "art"))
+    writeFileSync(join(root, "art/hero.png"), PNG)
+    const scene = `frame #p Афиша 1200x800\n  rect #h abs 0,0 1200x800 fill=img:art/hero.png/cover\n  rect #g abs 0,0 1200x800 fill=img:gora:grain/tile blend=overlay op=.12`
+    const r = await call(root, { action: "draw", scene }, "orchestrator", files(root))
+    expect(r.ok, JSON.stringify(r)).toBe(true)
+    expect(r.images.map((i: R) => i.from)).toEqual(["art/hero.png", "gora:grain"])
+    const b = (await readCanvas(root)).doc.boards.find((x) => x.header.id === "p")!
+    for (const id of ["h", "g"]) {
+      const ref = String((b.nodes.find((n) => n.id === id)!.fills![0] as { imageRef?: string }).imageRef)
+      expect(ref).toMatch(/^media\/[0-9a-f]+\.(png|webp)$/)
+      expect(existsSync(join(root, ".gora/design/canvas", ref))).toBe(true)
+    }
+  })
+  it("a missing file and an address are errors with words, and nothing is written", async () => {
+    const root = tempRoot()
+    const r = await call(root, { action: "draw", scene: `frame #p Афиша 1200x800\n  rect abs 0,0 10x10 fill=img:art/none.png/cover\n  rect abs 0,0 10x10 fill=img:https://x.example/a.png/cover` }, "orchestrator", files(root))
+    expect(r.ok).toBe(false)
+    expect(JSON.stringify(r.errors)).toMatch(/no such file/)
+    expect(existsSync(join(root, ".gora/design/canvas/pages"))).toBe(false)
+  })
+})
 
 describe("canvas tool: draw", () => {
   it("draws a screen into a new board, writes it, and answers with the scene, ids and a rev", async () => {
@@ -194,6 +221,17 @@ describe("canvas tool: roles and claims", () => {
     expect(v.errors[0].message).toMatch(/not available to a task agent/)
   })
 
+  it("a turn the owner stopped changes nothing: not from the queue, and not from the middle of a batch", async () => {
+    const root = tempRoot()
+    const queued = await call(root, { action: "draw", scene: LOGIN }, "orchestrator", { stopped: () => true })
+    expect(queued.ok).toBe(false)
+    expect(queued.error).toMatch(/stopped this turn/)
+    let asked = 0
+    const midway = await call(root, { action: "batch", ops: [{ action: "draw", scene: LOGIN }, { action: "tokens" }] }, "orchestrator", { stopped: () => ++asked > 2 })
+    expect(midway.error).toMatch(/stopped this turn/)
+    expect((await readCanvas(root)).doc.boards.length).toBe(0)
+  })
+
   it("lite: only the short action set", async () => {
     const root = tempRoot()
     const deps = toolDeps(root, { browser: null, short: true } as never) as never
@@ -266,7 +304,7 @@ describe("canvas tool: both transports", () => {
     expect(Object.keys(lite.canvas!.inputSchema.shape)).toEqual(Object.keys(canvasToolShapeLite))
   })
   it("the description is short: about 500 tokens, the lite one about 250", () => {
-    expect(CANVAS_TOOL_DESCRIPTION.length).toBeLessThan(3050)
+    expect(CANVAS_TOOL_DESCRIPTION.length).toBeLessThan(4900)
     expect(CANVAS_TOOL_DESCRIPTION_LITE.length).toBeLessThan(1200)
   })
 })

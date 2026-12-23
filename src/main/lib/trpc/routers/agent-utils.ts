@@ -41,7 +41,7 @@ export const BUILTIN_SUBAGENTS: ParsedAgent[] = [
   {
     name: "explore",
     description:
-      "Fast codebase exploration agent. Use for searching/analyzing code, finding definitions, mapping architecture. Returns a concise summary — does not edit files.",
+      "Fast codebase exploration agent. Use for searching/analyzing code, finding definitions, mapping architecture. Returns a concise summary — does not edit files and cannot clone, download or run commands (it reads only what is already on disk).",
     prompt: `You are the Explore subagent. Your job is to investigate the codebase and return a concise, accurate summary.
 
 Rules:

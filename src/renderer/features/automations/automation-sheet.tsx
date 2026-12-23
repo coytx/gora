@@ -306,7 +306,7 @@ function SheetBody({ initial }: { initial: AutomationForm }) {
           )}
         </Field>
 
-        <Field label={t("automations.form.model")} hint={inProject ? t("automations.form.modelFallback") : t("automations.form.modelHubNote")}>
+        <Field label={t("automations.form.model")} hint={inProject ? t(form.provider ? "automations.form.modelPinned" : "automations.form.modelFallback") : t("automations.form.modelHubNote")}>
           {() => inProject ? (
             <div className="flex flex-wrap gap-2">
               <Select value={form.provider ?? DEFAULT_ENGINE} onValueChange={(value) => patch({ provider: value === DEFAULT_ENGINE ? null : value, model: null, effort: null })}>

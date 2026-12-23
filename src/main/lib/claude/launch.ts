@@ -9,6 +9,7 @@ import { demoBlocked, isDemoMode } from "../demo"
 import { createLogger } from "../log"
 import { getStoredClaudeOAuthToken } from "./credentials"
 import { buildClaudeEnv, getBundledClaudeBinaryPath } from "./env"
+import { helperModelFor } from "./helper-model"
 
 const log = createLogger("claude-launch")
 
@@ -78,6 +79,8 @@ export function createClaudeLaunch(input: ClaudeLaunchOptions): ClaudeLaunch {
     ? (!custom.baseUrl || custom.baseUrl.includes("anthropic.com") ? "api-key" : "custom-model")
     : "claude-subscription"
   const model = custom?.model || input.model || undefined
+  const helperModel = hasExistingApiConfig ? null : helperModelFor(model)
+  if (helperModel && !env.CLAUDE_CODE_SUBAGENT_MODEL) env.CLAUDE_CODE_SUBAGENT_MODEL = helperModel
   const binaryPath = getBundledClaudeBinaryPath()
   log.debug(`auth=${connectionMethod} existingApiConfig=${hasExistingApiConfig} oauth=${Boolean(token)} baseUrl=${env.ANTHROPIC_BASE_URL ?? "(default)"} model=${model ?? "default"} configDir=${input.configDir}`)
   return {

@@ -94,7 +94,13 @@
    moves). It shows on hover, on keyboard focus and while its menu is open; folded, the right click is the way in. */
 .gora-sb-prow { position: relative; display: flex; flex: none; }
 .gora-sb-prow > .gora-sb-row { padding-right: calc(20px * (1 - var(--r))); }
-.gora-main-sidebar .gora-sb-pmenu { position: absolute; right: 0; top: 2px; width: 20px; height: 20px; border-radius: 6px; opacity: 0; color: hsl(var(--text-secondary)); transition: opacity 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out); }
+.gora-sb-prow:hover > .gora-sb-row, .gora-sb-prow:focus-within > .gora-sb-row, .gora-sb-prow:has(> .gora-sb-pmenu[data-state="open"]) > .gora-sb-row { padding-right: calc(42px * (1 - var(--r))); }
+/* «+» at the very end: a new chat in this project. On hover like «…» beside it; of the open project it always shows, quietly */
+.gora-main-sidebar .gora-sb-new { position: absolute; right: 0; top: 2px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; opacity: 0; color: hsl(var(--text-secondary)); transition: opacity 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out); }
+.gora-sb-prow:hover > .gora-sb-new, .gora-sb-prow[data-open] > .gora-sb-new, .gora-sb-prow:has(> .gora-sb-pmenu[data-state="open"]) > .gora-sb-new, .gora-main-sidebar .gora-sb-new:focus-visible { opacity: 1; }
+.gora-main-sidebar .gora-sb-new:hover { background: hsl(var(--foreground) / .09); color: hsl(var(--foreground)); }
+[data-folded] .gora-sb-new { display: none; }
+.gora-main-sidebar .gora-sb-pmenu { position: absolute; right: 21px; top: 2px; width: 20px; height: 20px; border-radius: 6px; opacity: 0; color: hsl(var(--text-secondary)); transition: opacity 120ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out); }
 .gora-sb-prow:hover > .gora-sb-pmenu, .gora-main-sidebar .gora-sb-pmenu:focus-visible, .gora-main-sidebar .gora-sb-pmenu[data-state="open"] { opacity: 1; }
 .gora-main-sidebar .gora-sb-pmenu:hover, .gora-main-sidebar .gora-sb-pmenu[data-state="open"] { background: hsl(var(--foreground) / .09); color: hsl(var(--foreground)); }
 /* while either menu of the row is open (the button's or the right click's) the row reads picked */
@@ -130,9 +136,22 @@
 [data-folded] .gora-sb-lb { animation: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
-  .gora-sb-lb, .gora-sb-row, .gora-sb-chat, .gora-sb-fold, .gora-sb-mode button, .gora-sb-mini button, .gora-sb-add, .gora-sb-pmenu { transition: none !important; animation: none !important; }
+  .gora-sb-lb, .gora-sb-row, .gora-sb-chat, .gora-sb-fold, .gora-sb-mode button, .gora-sb-mini button, .gora-sb-add, .gora-sb-pmenu, .gora-sb-new { transition: none !important; animation: none !important; }
 }
-.gora-sb-new svg { flex: none; }
+/* the folded rail: a project's chats beside its icon */
+.gora-rail-chats { width: 248px; padding: 5px; }
+.gora-rail-top { display: flex; align-items: center; gap: 2px; }
+.gora-rail-item { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; height: 28px; padding: 0 8px; border-radius: 7px; text-align: left; font-size: 13px; color: hsl(var(--text-secondary)); }
+.gora-rail-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gora-rail-item > .gora-sb-dot { margin-left: auto; }
+.gora-rail-item:hover, .gora-rail-new:hover { background: hsl(var(--foreground) / .06); color: hsl(var(--foreground)); }
+.gora-rail-item[aria-current] { background: hsl(var(--foreground) / .09); color: hsl(var(--foreground)); }
+.gora-rail-item:focus-visible, .gora-rail-new:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
+.gora-rail-name { font-weight: 600; color: hsl(var(--foreground)); }
+.gora-rail-new { display: grid; place-items: center; flex: none; width: 28px; height: 28px; border-radius: 7px; color: hsl(var(--text-secondary)); }
+.gora-rail-list { display: flex; flex-direction: column; gap: 1px; max-height: min(420px, 60vh); margin-top: 4px; padding-top: 4px; border-top: 1px solid hsl(var(--foreground) / .07); overflow-y: auto; scrollbar-width: none; }
+.gora-rail-list > * { flex: none; }
+@media (pointer: coarse) { .gora-rail-item, .gora-rail-new { height: 38px; } .gora-rail-new { width: 38px; } }
 
 /* «Развернуть меню» at the start of a content top row: 32px when the sidebar is folded, nothing when it is open */
 .gora-unfold-sidebar { display: flex; align-items: center; justify-content: center; flex: none; overflow: hidden; height: 32px; border-radius: var(--radius-md); color: hsl(var(--muted-foreground)); -webkit-app-region: no-drag; transition: width 260ms var(--ease-out), opacity 200ms var(--ease-out), background-color 120ms var(--ease-out), color 120ms var(--ease-out); }

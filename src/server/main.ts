@@ -31,6 +31,7 @@ import {
 } from "../main/bootstrap/domain-runtime"
 import { getAssetStore } from "../main/lib/assets/service"
 import { closeDatabase, getSqlite } from "../main/lib/db"
+import { startCheckpointer } from "../main/lib/db/checkpointer"
 import { kv } from "../main/lib/db/kv"
 import { recoverInterruptedRunsOnStartup } from "../main/lib/runs/recovery"
 import { startDayAnalyticsRunner } from "../main/lib/life/day-analytics"
@@ -303,6 +304,7 @@ async function main(): Promise<void> {
   )
 
   openProfileDatabase()
+  startCheckpointer(getSqlite(), { onCheckpoint: ({ ms, log, done }) => { if (ms > 5_000) console.log(`[perf] checkpoint ${ms}ms ${done}/${log} pages`) } })
   const sqlite = getSqlite()
 
   let lease: RuntimeLease
@@ -495,6 +497,11 @@ async function main(): Promise<void> {
   // A «Удалить навсегда» job a restart interrupted goes on from its snapshot
   void import("../main/lib/projects/purge").then(({ resumeProjectPurges }) => resumeProjectPurges()).catch((error) => console.warn(`[projects-purge] boot resume failed: ${error instanceof Error ? error.message : String(error)}`))
   void import("../main/lib/design/provider/boot").then(({ resumeDesignJobsAtBoot }) => resumeDesignJobsAtBoot()).catch((error) => console.warn(`[design-plugin] boot resume failed: ${error instanceof Error ? error.message : String(error)}`))
+  // Helpers and workflows that were still working for a chat when the process stopped: the chat goes on by itself
+  setTimeout(() => {
+    void Promise.all([import("../main/lib/engines/claude/adapter"), import("../main/lib/log")]).then(([{ resumeCutBackgroundWork }, { createLogger }]) => resumeCutBackgroundWork(createLogger("claude")))
+      .catch((error) => console.warn(`[server] cut background work was not resumed: ${error instanceof Error ? error.message : String(error)}`))
+  }, 15_000).unref()
   // Finished chats quiet for the board's chosen days go to the archive by themselves
   void import("../main/lib/kanban/auto-archive").then(({ startAutoArchive }) => startAutoArchive())
   // Cleanup of what agents leave behind: task containers and the idle local model every few minutes, the whole pass nightly (the self-cleaning agent)

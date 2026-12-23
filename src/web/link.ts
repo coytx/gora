@@ -16,7 +16,7 @@ import { createWSClient, httpBatchStreamLink, httpLink, splitLink, wsLink, type 
 import type { AnyRouter } from "@trpc/server"
 import { observable, type Observable } from "@trpc/server/observable"
 import superjson from "superjson"
-import { HEAVY_SERVER_PATHS, WS_CLOSE_SERVICE_RESTART, WS_MUTATION_PATHS } from "../shared/server-transport-paths"
+import { HEAVY_SERVER_PATHS, WS_CLOSE_SERVICE_RESTART, WS_MUTATION_PATHS, isLargeQuery } from "../shared/server-transport-paths"
 import type { ClientHandler } from "./client-handlers"
 import { WEB_ROUTE_DECISIONS, WEB_UNAVAILABLE, type WebDecision } from "./route-decisions"
 import { toRendererError, webClientError, classifyTransportError, type TransportFailure } from "./errors"
@@ -85,9 +85,14 @@ function createTransport(options: WebLinkOptions): { link: TRPCLink<AnyRouter>; 
     condition: (op) => op.type === "subscription" || (WS_MUTATION_PATHS.has(op.path) && getWs().connection?.state === "open"),
     true: (runtime) => wsLink<AnyRouter>({ client: getWs(), transformer: superjson })(runtime),
     false: splitLink<AnyRouter>({
-      condition: (op) => HEAVY_SERVER_PATHS.has(op.path),
-      true: httpLink<AnyRouter>(httpOptions),
-      false: httpBatchStreamLink<AnyRouter>({ ...httpOptions, maxItems: 12 }),
+      // a query whose input does not fit a URL goes as a POST of its own
+      condition: isLargeQuery,
+      true: httpLink<AnyRouter>({ ...httpOptions, methodOverride: "POST" }),
+      false: splitLink<AnyRouter>({
+        condition: (op) => HEAVY_SERVER_PATHS.has(op.path),
+        true: httpLink<AnyRouter>(httpOptions),
+        false: httpBatchStreamLink<AnyRouter>({ ...httpOptions, maxItems: 12 }),
+      }),
     }),
   })
   return { link, close: () => { wsClient?.close(); wsClient = null } }

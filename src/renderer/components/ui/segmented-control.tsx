@@ -95,7 +95,7 @@ export function SegmentedControl<T extends string>({
             className={cn(
               "relative flex items-center justify-center gap-2 whitespace-nowrap rounded-sm font-medium transition-colors",
               size === "sm" ? "h-5 px-2 text-meta" : "h-6 px-3 text-body",
-              fullWidth && "flex-1",
+              fullWidth && "min-w-0 flex-auto px-2",
               active ? "text-foreground" : "hover:text-foreground",
               opt.disabled && "opacity-40 cursor-not-allowed",
             )}
@@ -108,7 +108,7 @@ export function SegmentedControl<T extends string>({
               />
             )}
             {opt.icon && <span className="relative z-[1] flex shrink-0 items-center [&>svg]:h-4 [&>svg]:w-4">{opt.icon}</span>}
-            <span className="relative z-[1]">{opt.label}</span>
+            <span className="relative z-[1] min-w-0 truncate">{opt.label}</span>
           </button>
         )
       })}

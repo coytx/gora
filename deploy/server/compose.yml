@@ -76,6 +76,7 @@ services:
       TZ: ${TZ:-UTC}
       # Voice sidecar, reached by name on the `gora` network (deploy/sidecars).
       GORA_VOICE_LOCAL_URL: http://gora-speech:8000
+      GORA_VOICE_RU_ASR_URL: http://gora-gigaam:8000
       GORA_VOICE_ASR_MODEL: deepdml/faster-whisper-large-v3-turbo-ct2
       GORA_VOICE_TTS_MODEL: speaches-ai/piper-ru_RU-irina-medium
       GORA_VOICE_TTS_VOICE: irina

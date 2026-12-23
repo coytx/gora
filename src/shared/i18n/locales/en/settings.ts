@@ -85,7 +85,7 @@ export const settings: Messages<typeof source> = {
         } },
       },
       server: {
-        connection: { label: "Server and files", description: "Connection, disks and your servers", keywords: "server runtime ssh host tunnel connect restart connection files storage disks", anchors: {
+        connection: { label: "Server and files", description: "Connection, disks and your servers", webDescription: "Your servers and the agents' access to them", keywords: "server runtime ssh host tunnel connect restart connection files storage disks", anchors: {
           connection: { label: "Connection", keywords: "status reconnect disconnect bootstrap" },
           finder: { label: "Shared disk in Finder", keywords: "finder disk mount webdav volume files in finder" },
           vault: { label: "Private cloud", keywords: "vault encrypted cloud recovery private storage encryption volume" },
@@ -358,6 +358,12 @@ export const settings: Messages<typeof source> = {
       notVerified: "Not verified",
       via: "Access via",
       emptyDetail: "Add your own server so agents can work on it. Keys are kept in this profile.",
+      projects: "Projects",
+      projectsHint: "Only agents of the checked projects see this server. With none checked it is private: no agent knows it exists.",
+      private: "Private",
+      projectsCount: { one: "{count} project", other: "{count} projects" },
+      noProjects: "No projects yet.",
+      allowProject: "Give project {name} access to the server",
     },
     form: {
       titleEdit: "Edit server",
@@ -418,7 +424,7 @@ export const settings: Messages<typeof source> = {
     },
     chat: {
       title: "For a single chat",
-      description: "You can switch the model in the composer of any chat. The change applies only to that chat. Use “Make default” there to apply it everywhere.",
+      description: "You can switch the model in the composer of any chat. The change applies only to that chat. Use “Make default” there to apply it everywhere. One exception: if voice mode has its own model, spoken conversations run on it.",
     },
     subagents: {
       title: "Subagents",

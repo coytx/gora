@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto"
 import { z } from "zod"
 import { parseFigmaUrl } from "../../../../shared/design-canvas/figma-source"
 import { readReport, readThumb } from "../../design/figma-fidelity"
-import { projectFonts, type FontFetchEnv } from "../../design/figma-fonts"
+import { fontsStamp, projectFontsShared, type FontFetchEnv } from "../../design/figma-fonts"
 import { clearCachedExport, importFromInbox, importFromRest, inboxOutline, listInbox, type ImportProgress, type ImportSummary, type PipelineInput } from "../../design/figma-import-run"
 import { FigmaRestClient, FigmaRestError } from "../../design/figma-rest"
 import { createTokenStore, FIGMA_TOKEN_RE } from "../../design/figma-token"
@@ -128,7 +128,12 @@ export function createDesignFigmaRouter(deps: FigmaDeps = {}) {
       return { report, pictures }
     })),
     /** The `@font-face` text of the project's downloaded fonts and their family names (the editor draws with them). */
-    fontCss: publicProcedure.input(z.object({ projectId }).strict()).query(({ ctx, input }) => guard(() => projectFonts(projectOf(ctx, input.projectId).path))),
+    fontCss: publicProcedure.input(z.object({ projectId, revOnly: z.boolean().optional() }).strict()).query(({ ctx, input }) => guard(async () => {
+      const root = projectOf(ctx, input.projectId).path
+      // `revOnly`: whether the fonts changed, without the megabytes of the sheet
+      if (input.revOnly) return { rev: await fontsStamp(root) } as unknown as { css: string; families: string[] }
+      return projectFontsShared(root)
+    })),
   })
 }
 

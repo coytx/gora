@@ -17,10 +17,14 @@ import { z } from "zod"
 import { DESIGN_LIMITS } from "../../../shared/design"
 import { applySafeFixes, checkBoard, type Issue } from "../../../shared/design-canvas/check"
 import { lintPage, type PageIssue } from "../../../shared/design-canvas/lint"
-import { qaRev, recordCheck, recordCritic, recordShot, reviewGate } from "../../../shared/design-canvas/qa"
-import { compactNode, compactTree, expandPatch, expandScene, parentOf, parseSceneTree, reKit, splitKitEdits, subtreeOf, tokenizeLine, type CompactCtx, type ExpandCtx, type SceneParent } from "../../../shared/design-canvas/compact"
+import { nodesRev, qaRev, recordCheck, recordCritic, recordShot, reviewGate } from "../../../shared/design-canvas/qa"
+import { compactNode, compactTree, expandPatch, expandScene, parentOf, parseSceneTree, reKit, splitKitEdits, subtreeOf, tokenizeLine, WEB_FROM, type CompactCtx, type ExpandCtx, type SceneParent } from "../../../shared/design-canvas/compact"
+import { applyBrandToVariables } from "../../../shared/design-canvas/brand-bridge"
 import { CANVAS_DIR, CANVAS_LIMITS, nodeLine, parseField, serializeBoard, serializeIndex, serializeRecord, serializeVariables, slugOf } from "../../../shared/design-canvas/format"
-import { projectFonts } from "./figma-fonts"
+import { ensureCanvasFonts, projectFonts, type FontFetchEnv } from "./figma-fonts"
+import { importBoardImages, type LocateFile } from "./canvas-media-import"
+import { mergePlan, pairOf, PLAN_TEMPLATE, planGate, planOf, type DesignPlan } from "../../../shared/design-canvas/plan"
+import { componentRevs, isUiKitBoard, rawElements, UI_KIT_PAGE, unseenComponents } from "../../../shared/design-canvas/uikit"
 import { CANVAS_SKILL } from "../../../shared/design-canvas/skill"
 import { setFields } from "../../../shared/design-canvas/edit"
 import { scalesOf } from "../../../shared/design-canvas/brand-bridge"
@@ -29,22 +33,38 @@ import { FIELD_SCHEMAS, type Board, type CanvasDocument, type CanvasNode, type F
 import type { RenderOptions } from "../../../shared/design-canvas/render"
 import { suggestToken } from "../../../shared/design-canvas/tokens"
 import { defaultVariables, GORA_COLLECTION_ID } from "../../../shared/design-canvas/variables"
+import { and, eq } from "drizzle-orm"
+import { getDatabase, runs } from "../db"
 import { isEnabledFor, resolveChatInfo, type ChatRootInfo, type ProjectToolContextLike } from "../structure/tool-run"
-import { deleteCanvasBoard, mediaOfBoards, readCanvas, writeParsedBoard } from "./canvas-store"
+import { syncCanvasScreens } from "./canvas-bind"
+import { deleteCanvasBoard, mediaOfBoards, readCanvas, readPlan, writeParsedBoard } from "./canvas-store"
+import { decodePng, encodePng } from "./png-raster"
 import { contactSheetPng, markable, measureBoardFull, withMarks, type BoardMeasure, type MeasureOptions } from "./canvas-tool-render"
-import { CRITIC_RUBRIC, criticPrompt, parseCritic } from "./canvas-critic"
+import { criticPrompt, criticRubric, parseCritic } from "./canvas-critic"
 import { canvasActionsFor, canvasShapeFor, type CanvasAction } from "./canvas-tool-definitions"
 import { claimOn, claimScreens, releaseScreens } from "./profile-store"
-import { DesignStoreError, withDesignLock, writeDesignAtomic } from "./store"
+import { placeNewBoard, type SectionBoard } from "../../../shared/design-canvas/sections"
+import { DesignStoreError, readDesignModel, readDesignModelShared, withDesignLock, writeDesignAtomic } from "./store"
+import { exclusive, writesDone } from "./canvas-turn"
+import { remember } from "./read-cache"
 import type { DesignRole } from "./tool-definitions"
 import type { DesignToolDeps } from "./tool-run"
 import { findBrowser, type BrowserInstall } from "../chat-files/screenshot-tool"
+import { canvasBrowser } from "./canvas-browser"
 
 export interface CanvasToolDeps extends DesignToolDeps {
+  /** Whether the turn that asked was stopped by the owner; default: its run is cancelled. */
+  stopped?: () => boolean
   /** Where pictures of `shot` are written; default: a folder of the system temp directory. */
   shotsDir?: string
+  /** Finds a picture named by path; default: the files of this chat (its project and scratch folders). */
+  locateImage?: LocateFile
+  /** Where missing fonts are fetched from; null: never (the default under a test runner); default: Google Fonts. */
+  fontEnv?: FontFetchEnv | null
   /** false: the canvas skill is not attached to the first answer of a chat (tests of other things). */
   skill?: boolean
+  /** false: screens are drawn without a plan and without the UI kit (weak models with the short action set; tests of other things). */
+  gates?: boolean
   /** The browser; `null` means there is none (tests); default: the screenshot tool's. */
   browser?: BrowserInstall | null
   /** Replaces the browser measurement (tests). */
@@ -63,29 +83,51 @@ interface Problem { message: string; hint?: string; op?: number; line?: number }
 const fail = (error: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ ok: false, error, ...extra })
 const rev8 = (text: string): string => createHash("sha1").update(text).digest("hex").slice(0, 8)
 /** The rev of a board as the agent sees it: the record of checks (`qa`) is not part of it, so a check never changes the rev. */
-const boardRev = (b: Board): string => { const { qa: _qa, ...header } = b.header; return rev8(serializeBoard({ ...b, header })) }
+/** Fingerprints by content: the canonical text checks every node against its schema, and each call asks for every board with components. */
+const boardRevs = new Map<string, string>()
+const boardRev = (b: Board): string => {
+  // where a board stands is not what it is: a page put in order does not make every agent read it again
+  const { qa: _qa, x: _x, y: _y, section: _section, ...header } = b.header
+  const key = createHash("sha1").update(JSON.stringify([header, b.nodes])).digest("base64")
+  return remember(boardRevs, key, boardRevs.get(key) ?? rev8(serializeBoard({ ...b, header: { ...header, x: 0, y: 0 } })), 1000)
+}
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b)
 const SCREEN_RE = /^screen:[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9.-]*$/
 // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
 const PAGE_SCREENS = { id: "screens", name: "Экраны", dir: "screens" }
 // i18n-ignore: agent-facing text and Russian kit defaults, not interface text
-const PAGE_COMPONENTS = { id: "components", name: "Компоненты", dir: "components" }
+const PAGE_COMPONENTS = { id: UI_KIT_PAGE, name: "UI-кит", dir: "components" }
 const MAX_SCENE_ANSWER = 7000
 const DEVICES: Record<number, string> = { 390: "m390", 1200: "web1200" }
 
-// one writer per working copy at a time (the store's own lock is taken inside each write, so it cannot wrap the whole call)
-const mutex = new Map<string, Promise<unknown>>()
-function exclusive<T>(root: string, fn: () => Promise<T>): Promise<T> {
-  const prev = mutex.get(root) ?? Promise.resolve()
-  const next = prev.then(fn, fn)
-  mutex.set(root, next.catch(() => undefined))
-  return next
-}
+export { CANVAS_TURN_MS, exclusive, writesDone } from "./canvas-turn"
+
+/** Ops that change no content of the canvas: at most they record on a board that it was looked at. */
+const looksOnly = (c: Call): boolean => ["get", "tokens", "shot", "critic"].includes(String(c.action)) || (c.action === "check" && c.fix !== "safe")
+/** Ops that draw pictures of boards, so their pictures can be taken side by side. */
+const DRAWS = new Set(["shot", "check", "critic"])
+
+const shotThemes = (c: Call): Array<"light" | "dark"> => (c.theme === "light" || c.theme === "dark" ? [c.theme] : ["light", "dark"])
+const shotScale = (c: Call): number => Math.min(3, Math.max(1, num(c.scale) ?? 2))
+/** The content a picture of a board shows: the board and the components it may take from. */
+const lookedAt = (boards: readonly Board[], board: Board): string => [board, ...boards.filter((b) => b !== board && b.nodes.some((n) => n.type === "COMPONENT"))].map(boardRev).join(",")
 
 /** Chats that have been handed the canvas skill (once per chat and per server run). */
 const skillGiven = new Set<string>()
 
 const claimKeyOf = (boardId: string): string => `screen:canvas/${boardId.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "board"}`
+
+/** The run this call belongs to, taken when the call arrives: after a stop the chat may already have another one. */
+function runOf(context: ProjectToolContextLike): string | null {
+  if (context.runId || !context.subChatId) return context.runId ?? null
+  try { return getDatabase().select({ id: runs.id }).from(runs).where(and(eq(runs.subChatId, context.subChatId), eq(runs.status, "running"))).get()?.id ?? null } catch { return null }
+}
+/** The owner stopped the turn: what it left in the queue must neither draw nor write any more. */
+function runCancelled(runId: string | null): boolean {
+  if (!runId) return false
+  try { return getDatabase().select({ status: runs.status }).from(runs).where(eq(runs.id, runId)).get()?.status === "cancelled" } catch { return false }
+}
+const STOPPED = "The owner stopped this turn: nothing was changed"
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 export async function runCanvasTool(rawArgs: unknown, context: ProjectToolContextLike, role: DesignRole, deps: CanvasToolDeps = {}): Promise<Record<string, unknown>> {
@@ -108,8 +150,14 @@ export async function runCanvasTool(rawArgs: unknown, context: ProjectToolContex
     })
     if (problems.length) return fail(`${problems.length} problem${problems.length > 1 ? "s" : ""}`, { errors: problems })
     const readOnly = calls.every((c) => ["get", "tokens"].includes(String(c.action)))
-    const run = async (): Promise<Record<string, unknown>> => new Runner(args, calls, context, role, info, deps, args.action === "batch").run()
-    return await (readOnly ? run() : exclusive(info.root, run))
+    const free = args.dry === true || calls.every(looksOnly)
+    const runId = deps.stopped ? null : runOf(context)
+    const stopped = deps.stopped ?? (() => runCancelled(runId))
+    const run = async (): Promise<Record<string, unknown>> => stopped() ? fail(STOPPED) : await new Runner(args, calls, context, role, info, { ...deps, stopped }, args.action === "batch", free).run()
+    if (readOnly) return await run()
+    if (!free) return await exclusive(info.root, run)
+    await writesDone(info.root)
+    return await run()
   } catch (error) {
     if (error instanceof DesignStoreError) return fail(error.message, { code: error.code })
     return fail(error instanceof Error ? error.message : String(error))
@@ -154,8 +202,14 @@ class Work {
     return this.doc.boards.find((b) => b.nodes.some((n) => n.id === v))
   }
   /** A board by id, `#id`, root name, or screen key. */
+  /** The width of the board being drawn: a screen key names both its boards, a link from a phone goes to the phone one. */
+  near: number | null = null
   findBoard(ref: string | undefined): Board | undefined {
     if (!ref) return undefined
+    if (this.near !== null) {
+      const both = this.doc.boards.filter((b) => b.header.screen === ref && b.header.page !== "kit")
+      if (both.length > 1) return both.sort((a, b) => Math.abs((a.nodes[0]?.w ?? 0) - this.near!) - Math.abs((b.nodes[0]?.w ?? 0) - this.near!))[0]
+    }
     const r = ref.replace(/^#/, "").replace(/^board:/, "")
     const user = this.doc.boards.filter((b) => b.header.page !== "kit")
     return this.doc.boards.find((b) => b.header.id === r) ?? user.find((b) => b.header.screen === ref) ?? user.find((b) => b.header.name.toLowerCase() === r.toLowerCase()) ?? user.find((b) => b.header.name.toLowerCase().includes(r.toLowerCase()) && r.length >= 3)
@@ -254,8 +308,11 @@ class Runner {
   claimsNeeded = new Set<string>()
   op = 0
 
-  constructor(readonly args: Args, readonly calls: Call[], readonly context: ProjectToolContextLike, readonly role: DesignRole, readonly info: ChatRootInfo, readonly deps: CanvasToolDeps, readonly batch: boolean) {}
+  constructor(readonly args: Args, readonly calls: Call[], readonly context: ProjectToolContextLike, readonly role: DesignRole, readonly info: ChatRootInfo, readonly deps: CanvasToolDeps, readonly batch: boolean, readonly free = false) {}
 
+  private plan: DesignPlan | null = null
+  private planChanged = false
+  private get gated(): boolean { return this.deps.gates !== false && this.deps.short !== true }
   private now(): number { return (this.deps.now ?? Date.now)() }
   private base: string | undefined
   private baseSeen = new Set<string>()
@@ -263,40 +320,189 @@ class Runner {
   private wl(message: string, hint?: string, line?: number): void { this.work.warn(message, { ...(hint ? { hint } : {}), ...(line !== undefined ? { line } : {}), ...(this.batch ? { op: this.op } : {}) }) }
 
   async run(): Promise<Record<string, unknown>> {
+    if (!this.deps.locateImage) this.chatFiles = await import("../chat-files").then((m) => m.getChatFiles()).catch(() => null)
     const loaded = await readCanvas(this.info.root)
+    const brandStale = await this.applyBrand(loaded.doc)
     this.work = new Work(loaded.doc)
+    this.plan = await readPlan(this.info.root)
     const dry = this.args.dry === true
     for (let i = 0; i < this.calls.length; i++) {
+      if (this.deps.stopped?.()) return fail(STOPPED)
       this.op = i
       const c = this.calls[i]!
       this.base = typeof c.base === "string" ? c.base : undefined
       this.baseSeen.clear()
-      try { await this.dispatch(String(c.action) as CanvasAction, c) } catch (e) { this.err(e instanceof Error ? e.message : String(e)) }
+      if (!DRAWS.has(String(c.action))) this.drawn.clear()
+      else if (!DRAWS.has(String(this.calls[i - 1]?.action))) this.drawAhead(i)
+      try { await this.dispatch(String(c.action) as CanvasAction, c); if (this.problems.length === 0) await this.storeImages() } catch (e) { this.err(e instanceof Error ? e.message : String(e)) }
       if (this.problems.length >= 40) { this.err("more than 40 problems: stopping here"); break }
     }
     const w = this.work
-    const writes = w.touched.size > 0 || w.deleted.size > 0 || w.meta.index || w.meta.variables || w.meta.components || w.meta.styles
+    const writes = w.touched.size > 0 || w.deleted.size > 0 || w.meta.index || w.meta.variables || w.meta.components || w.meta.styles || this.planChanged
+    // the brand set before the canvas existed (or changed past it) goes down with the first write
+    if (writes && brandStale) w.meta.variables = true
+    if (writes && !this.problems.length) this.rehomeKit()
     if (writes && !this.problems.length) { this.guard(); this.demoteEdited() }
-    if (this.problems.length) return this.failure()
-    if ((writes || w.qaDirty.size) && !dry) await this.commit()
+    // the pictures that did come out stay on record: nothing else of such a call could be lost
+    if (this.problems.length) { if (this.free) await this.commitRecords(); return this.failure() }
+    await this.kitSheet()
+    if (this.deps.stopped?.()) return fail(STOPPED)
+    if (this.free) await this.commitRecords()
+    else if ((writes || w.qaDirty.size) && !dry) {
+      await this.commit()
+      if (w.touched.size || w.deleted.size) await this.syncScreens()
+    }
     return this.answer(dry, writes)
   }
 
+  /** The collection `Brand` of `brand.json` on the working copy of the canvas; true when what is on disk differs from it. */
+  private async applyBrand(doc: CanvasDocument): Promise<boolean> {
+    try {
+      const brand = (await readDesignModelShared(this.info.root)).brand
+      if (!brand) return false
+      const next = applyBrandToVariables(doc.variables, brand as never)
+      if (serializeVariables(next) === serializeVariables(doc.variables)) return false
+      doc.variables = next
+      return true
+    } catch { return false }
+  }
+
+  /** Transitions, bindings and new screens go into the screen files of «Схема» at once. The boards are already written: a failure here is a warning. */
+  private async syncScreens(): Promise<void> {
+    const w = this.work
+    if (![...w.doc.boards, ...w.orig.values()].some((b) => b?.header.screen)) return
+    const mine = new Set([...w.touched, ...w.deleted].flatMap((id) => [w.boardById(id)?.header.screen, w.orig.get(id)?.header.screen]).filter((s): s is string => !!s))
+    try {
+      // all screens for the orchestrator (a link resolves when its target appears); a task agent holds only its own and creates none
+      const done = await syncCanvasScreens(this.info.root, { journeys: false, ...(this.role === "task" ? { only: mine, create: new Set<string>() } : { create: mine }) })
+      if (done.screens.length) this.reads.screensSynced = done.screens
+    } catch (e) {
+      this.wl(`the boards are saved, but the screen files were not updated: ${e instanceof Error ? e.message : String(e)}`)
+    }
+  }
+
+  private imageRefs = new Map<string, string>()
+  /** What this call saw of each board it records on, so a call without a turn writes the record on the board as it is now. */
+  private records: Array<{ id: string; seen: string; add: (board: Board) => Board }> = []
+  private record(board: Board, add: (board: Board) => Board): Board {
+    const now = this.work.boardById(board.header.id) ?? board
+    const next = add(now)
+    this.records.push({ id: now.header.id, seen: lookedAt(this.work.doc.boards, now), add })
+    this.work.setQa(next)
+    return next
+  }
+
+  private async commitRecords(): Promise<void> {
+    if (!this.records.length) return
+    const { root } = this.info
+    await exclusive(root, async () => {
+      const fresh = new Work((await readCanvas(root)).doc)
+      for (const r of this.records) {
+        const board = fresh.boardById(r.id)
+        // edited meanwhile: the record would be about a board that is gone
+        if (board && lookedAt(fresh.doc.boards, board) === r.seen) fresh.setQa(r.add(board))
+      }
+      for (const id of fresh.qaDirty) {
+        const board = fresh.boardById(id)
+        if (board) await writeParsedBoard(root, fresh.doc.index.pages.find((p) => p.id === board.header.page)?.dir ?? board.header.page, board)
+      }
+    })
+  }
+
+  private storedImages: Array<{ from: string; ref: string }> = []
+  /** The pictures the touched boards name by path (`fill=img:photos/hero.png/cover`) go into the canvas; an answer names each once. */
+  private async storeImages(): Promise<void> {
+    if (this.args.dry === true || (this.role === "task" && this.info.root === this.info.projectPath)) return
+    const locate = this.deps.locateImage ?? ((path: string) => this.locateChatFile(path))
+    for (const id of this.work.touched) {
+      const board = this.work.doc.boards.find((b) => b.header.id === id)
+      if (!board) continue
+      const r = await importBoardImages(this.info.root, board, { locate }, this.imageRefs)
+      for (const e of r.errors) this.err(`picture ${e.ref} on ${e.node}: ${e.message}`, "img:<path of a file in this project, or as generate_image saved it>/cover")
+      this.storedImages.push(...r.stored)
+      if (r.board !== board) this.work.replace(r.board)
+    }
+  }
+  private chatFiles: { locate: (chatId: string, path: string) => { ok: true; real: string } | { ok: false; message: string } } | null = null
+  private locateChatFile(path: string): { ok: true; real: string } | { ok: false; message: string } {
+    return this.chatFiles ? this.chatFiles.locate(this.context.chatId, path) : { ok: false, message: "files are not available here" }
+  }
+
   private failure(): Record<string, unknown> {
-    return fail(`${this.problems.length} problem${this.problems.length > 1 ? "s" : ""}: nothing was changed${this.problems.length > 1 ? "; fix them all and call again" : ""}`, {
+    const taken = this.free && this.shots.length > 0
+    return fail(`${this.problems.length} problem${this.problems.length > 1 ? "s" : ""}: ${taken ? "the other pictures were taken, see shots" : "nothing was changed"}${this.problems.length > 1 ? "; fix them all and call again" : ""}`, {
+      ...(taken ? { shots: this.shots } : {}),
       errors: this.problems, ...(this.work.warnings.length ? { warnings: this.work.warnings.slice(0, 20) } : {}),
     })
   }
 
-  /** A board on review that was edited so that its record no longer holds goes back to draft (the gate is not a one-time pass). */
+  /**
+   * A board on review that was edited so that its record no longer holds goes back to draft (the gate is not a one-time pass), and so
+   * does an approved one whose nodes changed: the owner approved the board as it was.
+   */
   private demoteEdited(): void {
     const w = this.work
     for (const id of w.touched) {
       const b = w.doc.boards.find((x) => x.header.id === id)
+      const was = w.orig.get(id)
+      if (b && b.header.status === "approved" && was && nodesRev(was.nodes) !== nodesRev(b.nodes)) {
+        w.doc.boards[w.doc.boards.indexOf(b)] = { ...b, header: { ...b.header, status: "draft" } }
+        this.wl(`board ${b.header.name} (${id}) is no longer approved: you changed what the owner approved, so it is a draft again`, "tell the owner what changed; check, shot (both themes), then set {board, status:review}")
+        continue
+      }
       if (!b || b.header.status !== "review" || reviewGate(b).ok) continue
       w.doc.boards[w.doc.boards.indexOf(b)] = { ...b, header: { ...b.header, status: "draft" } }
       this.wl(`board ${b.header.name} (${id}) went back from review to draft: it was edited after its checks`, "check, shot (both themes), then set {board, status:review}")
     }
+  }
+
+  /** Components drawn among the screens move to the page of the UI kit, so the owner finds them in one place. */
+  private rehomeKit(): void {
+    const w = this.work
+    for (const id of [...w.touched]) {
+      const b = w.boardById(id)
+      if (!b || b.header.page === UI_KIT_PAGE || !isUiKitBoard(b)) continue
+      w.replace({ ...b, header: { ...b.header, page: this.pageFor("component") } })
+    }
+  }
+
+  // ---- plan ----
+  private planCall(c: Call): void {
+    if (c.plan === undefined && c.props === undefined) { this.reads.plan = this.plan ?? { none: true, write: PLAN_TEMPLATE }; return }
+    const { plan, problems } = mergePlan(c.plan ?? c.props, this.plan)
+    if (problems.length) { for (const p of problems) this.err(`plan: ${p}`); this.problems[this.problems.length - 1]!.hint = PLAN_TEMPLATE; return }
+    this.plan = plan
+    this.planChanged = true
+    this.reads.plan = { saved: true, people: plan.people.map((p) => p.who), places: plan.places, screens: plan.screens.map((s) => `${s.name || s.screen}: ${s.blocks.length} blocks`), sizes: plan.sizes }
+  }
+
+  /** A new screen is drawn for somebody: the plan has to know it. */
+  private planned(screen: string | undefined, name: string, line?: number): void {
+    if (!this.gated) return
+    if (!this.plan) this.err(`draw: before the first screen say who it is for: there is no plan of this product yet`, PLAN_TEMPLATE, line)
+    else if (!planOf(this.plan, { ...(screen ? { screen } : {}), name })) this.err(`draw: the plan says nothing about ${screen ?? name}`, `one of its screens (${this.plan.screens.map((s) => `${s.name || "?"} screen=${s.screen}`).join(", ") || "none yet"}), or add it: plan {plan:{screens:[{screen, name, seconds5, action, blocks:[{name, why}], cut}]}}`, line)
+  }
+
+  /** What was just put on a screen comes from the UI kit, and somebody looked at it there. */
+  private fromKit(board: Board, fresh: readonly CanvasNode[]): void {
+    if (!this.gated || isUiKitBoard(board)) return
+    const raw = rawElements(board, fresh)
+    if (raw.length) this.err(`draw: ${raw.length} element${raw.length > 1 ? "s are" : " is"} drawn by hand on the screen ${board.header.name}: ${raw.slice(0, 12).map((r) => `${r.name} (${r.id}, ${r.why})`).join(", ")}`, "an element is born in the UI kit: draw {scene:\"component #Card Карточка w=360 col pad=m ..\"} (a ready kit element such as comp Button is fine as it is), shot {board:Карточка} and look at it beside the others and the brand, then on the screen: comp Карточка \"..\"") // i18n-ignore: agent-facing text
+    for (const u of unseenComponents(this.work.doc.boards, fresh, isKitId, nodesRev)) this.err(`draw: nobody has looked at the component ${u.name} (${u.id}) as it is now`, `shot {board:"${u.board.header.id}"} in both themes: is it beautiful, does it fit the brand and the rest of the UI kit? Fix it there, then place it`)
+  }
+
+  /** Everything that stands between this board and the owner's eyes. */
+  private gate(board: Board): { ok: boolean; reasons: string[] } {
+    const base = reviewGate(board)
+    if (!this.gated || isUiKitBoard(board)) return base
+    const reasons = [...base.reasons, ...planGate(board, this.userBoards(), this.plan, qaRev(board))]
+    const used = new Set(board.nodes.map((n) => (n.type === "INSTANCE" ? n.componentId : undefined)).filter((x): x is string => !!x && !isKitId(x)))
+    const kit = this.userBoards().filter((b) => isUiKitBoard(b) && b.nodes.some((n) => used.has(n.id)))
+    const unjudged = kit.filter((b) => { const revs = componentRevs(b, nodesRev); return Object.keys(revs).some((id) => used.has(id) && b.header.qa?.comps?.critic?.[id] !== revs[id]) })
+    if (unjudged.length) reasons.push(`the UI kit it is built from has not been judged as it is now (${unjudged.slice(0, 6).map((b) => b.header.name).join(", ")}): critic {board:"${unjudged[0]!.header.id}"} judges the whole kit`)
+    const bad = kit.find((b) => (b.header.qa?.critic?.blockers ?? 0) > 0 && b.header.qa?.critic?.rev === qaRev(b))
+    if (bad) reasons.push(`the UI kit has a blocker (${bad.header.name}): ${bad.header.qa!.critic!.summary.slice(0, 200)}`)
+    return { ok: reasons.length === 0, reasons }
   }
 
   // ---- permissions ----
@@ -324,9 +530,13 @@ class Runner {
     if (w.meta.variables) await withDesignLock(root, () => writeDesignAtomic(root, `${CANVAS_DIR}/variables.json`, serializeVariables(w.doc.variables), CANVAS_LIMITS.metaBytes))
     if (w.meta.components) await withDesignLock(root, () => writeDesignAtomic(root, `${CANVAS_DIR}/components.json`, serializeRecord(w.doc.components), CANVAS_LIMITS.metaBytes))
     if (w.meta.styles) await withDesignLock(root, () => writeDesignAtomic(root, `${CANVAS_DIR}/styles.json`, serializeRecord(w.doc.styles), CANVAS_LIMITS.metaBytes))
+    if (this.planChanged) await withDesignLock(root, () => writeDesignAtomic(root, `${CANVAS_DIR}/plan.json`, `${JSON.stringify(this.plan, null, 2)}\n`, CANVAS_LIMITS.metaBytes))
     for (const id of w.touched) {
       const b = w.doc.boards.find((x) => x.header.id === id)
-      if (b) await writeParsedBoard(root, pageDirOf(b.header.page), b)
+      if (!b) continue
+      await writeParsedBoard(root, pageDirOf(b.header.page), b)
+      const was = w.orig.get(id)
+      if (was && was.header.page !== b.header.page) await deleteCanvasBoard(root, pageDirOf(was.header.page), was.header)
     }
     for (const id of w.qaDirty) {
       if (w.touched.has(id) || w.deleted.has(id)) continue
@@ -360,6 +570,7 @@ class Runner {
     }
     const changes = this.changeLines()
     if (changes.length) out.changed = changes.slice(0, 80)
+    if (this.storedImages.length) out.images = this.storedImages
     if (Object.keys(w.renamed).length) out.renamedIds = w.renamed
     if (w.warnings.length) out.warnings = w.warnings.slice(0, 30)
     if (w.meta.index && w.touched.size === 0 && !w.deleted.size) out.note = "pages changed"
@@ -372,7 +583,7 @@ class Runner {
         issues.push(...checkBoard({ board: b, doc: w.doc }).filter((i) => i.rule !== "size" && i.rule !== "font"))
       }
       if (issues.length) out.issues = issues.slice(0, 8).map(issueView)
-      out.next = "shot {board} to look at it, check {board} for layout problems"
+      out.next = [...w.touched].some((id) => { const b = w.boardById(id); return b !== undefined && b.header.page !== "kit" && isUiKitBoard(b) }) ? "shot {board}: is the element beautiful, does it fit the brand and the rest of the UI kit (they come in the second picture)? Only then place it on a screen" : "shot {board} to look at it, check {board} for layout problems"
     }
     if (this.shots.length) out.shots = this.shots
     if (this.checks.length) out.checks = this.checks
@@ -408,6 +619,7 @@ class Runner {
   // ---- dispatch ----
   private async dispatch(action: CanvasAction, c: Call): Promise<void> {
     switch (action) {
+      case "plan": return this.planCall(c)
       case "draw": return this.draw(c)
       case "set": return this.set(c)
       case "move": return this.move(c)
@@ -497,6 +709,8 @@ class Runner {
       const hasSize = toks.some((t) => (t.kind === "word" && /^\d*\.?\d+(px)?[x×]\d*\.?\d+(px)?$/.test(t.text)))
       const hasW = hasSize || toks.some((t) => t.kind === "kv" && /^(w|width)$/i.test(t.key!))
       const hasH = hasSize || toks.some((t) => t.kind === "kv" && /^(h|height)$/i.test(t.key!))
+      // an element of the UI kit is as high as its content, not as a phone
+      if (/^component\b/i.test(l)) return `${l}${hasW ? "" : " w=360"}`
       return `${l}${hasW ? "" : " w=390"}${hasH ? "" : " h=844"}`
     }).join("\n")
   }
@@ -529,6 +743,7 @@ class Runner {
       if (b) parent = { board: b, node: b.nodes[0]! }
     }
     const ctx = w.expandCtx()
+    w.near = parent ? (parent.board.nodes[0]?.w ?? null) : (num(/(?:^|\s)(\d{3,4})[x×]\d/.exec(scene.split("\n")[0]!)?.[1]) ?? 390)
     if (!parent) {
       // new board(s): every top-level line is a screen
       const text = this.rootWords(scene)
@@ -551,24 +766,33 @@ class Runner {
         const screen = kvs.get("screen")
         if (screen && !SCREEN_RE.test(screen)) this.wl(`screen=${screen} is not a screen key like screen:web/login: not set`, undefined, rs?.no)
         const isComp = rootNode.type === "COMPONENT" || rootNode.type === "COMPONENT_SET"
-        const page = this.pageFor(isComp ? "component" : "screen")
+        const kitBoard = isComp || (!(screen && SCREEN_RE.test(screen)) && nodes.some((n) => n.type === "COMPONENT"))
+        const page = this.pageFor(kitBoard ? "component" : "screen")
+        if (!kitBoard) this.planned(screen, rootNode.name, rs?.no)
         const finalRoot: CanvasNode = { ...rootNode, ...(rootNode.type === "FRAME" && rootNode.clipsContent === undefined ? { clipsContent: true } : {}), ...(rootNode.type === "FRAME" && !rootNode.fills ? { fills: [{ type: "SOLID", color: "$bg" }] } : {}) } as CanvasNode
         nodes[0] = finalRoot
+        const spot = (b: Board): SectionBoard => ({ id: b.header.id, name: b.header.name, x: b.header.x, y: b.header.y, w: b.nodes[0]?.w ?? 0, h: b.nodes[0]?.h ?? 0, section: b.header.section, screen: b.header.screen })
         const pageBoards = w.doc.boards.filter((b) => b.header.page === page)
-        const x = pageBoards.reduce((m, b) => Math.max(m, b.header.x + (b.nodes[0]?.w ?? 0) + 80), 0)
         const dev = kvs.get("dev") ?? (!isComp ? DEVICES[Math.round(finalRoot.w ?? 0)] : undefined)
-        const board: Board = { header: { id: finalRoot.id, name: finalRoot.name, page, x, y: 0, ...(screen && SCREEN_RE.test(screen) ? { screen } : {}), ...(dev ? { dev } : {}), status: "draft" }, nodes }
-        if (screen && SCREEN_RE.test(screen) && w.doc.boards.some((b) => b.header.screen === screen)) { this.err(`draw: the screen ${screen} already has a board`, "draw into it (board=...) or choose another key", rs?.no); continue }
+        const wanted = kvs.get("section")?.trim().slice(0, 120)
+        const fresh: Board = { header: { id: finalRoot.id, name: finalRoot.name, page, x: 0, y: 0, ...(screen && SCREEN_RE.test(screen) ? { screen } : {}), ...(dev ? { dev } : {}), status: "draft" }, nodes }
+        // the UI kit is laid out by the editor; a screen joins the section of its other size
+        const at = kitBoard ? { x: pageBoards.reduce((m, b) => Math.max(m, b.header.x + (b.nodes[0]?.w ?? 0) + 80), 0), y: 0, section: undefined, moves: [] } : placeNewBoard(pageBoards.map(spot), { ...spot(fresh), ...(wanted ? { section: wanted } : {}) })
+        const board: Board = { ...fresh, header: { ...fresh.header, x: at.x, y: at.y, ...(at.section ? { section: at.section } : {}) } }
+        const phone = (n: CanvasNode | undefined): boolean => (n?.w ?? 0) < 700
+        if (screen && SCREEN_RE.test(screen) && w.doc.boards.some((b) => b.header.screen === screen && phone(b.nodes[0]) === phone(finalRoot))) { this.err(`draw: the screen ${screen} already has a board of this size`, "a redraw replaces it: batch [{action:delete, board:..}, {action:draw, ..}]; or draw into it (board=...); a state of the screen takes no screen= key", rs?.no); continue }
         if (nodes.length > CANVAS_LIMITS.nodes) { this.err(`draw: more than ${CANVAS_LIMITS.nodes} nodes`); continue }
+        for (const m of at.moves) { const b = w.boardById(m.id); if (b) w.setQa({ ...b, header: { ...b.header, x: m.x, y: m.y } }) }
         w.addBoard(board)
-        if (isComp) { w.doc.components[finalRoot.id] = { name: finalRoot.name }; w.meta.components = true }
+        for (const n of nodes) if (n.type === "COMPONENT" || n.type === "COMPONENT_SET") { w.doc.components[n.id] = { name: n.name }; w.meta.components = true }
         this.afterNodes(board, nodes)
+        this.fromKit(board, nodes)
         w.addedScenes.push(compactTree(nodes, w.compactCtx(false)))
       }
     } else {
       const { board, node } = parent
       const pinfo = parentOf(node)
-      const res = expandScene(scene, ctx, { parentId: node.id, parent: pinfo })
+      const res = expandScene(scene, ctx, { parentId: node.id, parent: pinfo, web: (board.nodes[0]?.w ?? 0) >= WEB_FROM })
       this.collect(res.errors, res.warnings)
       this.noteRenames(res.idMap)
       if (res.errors.length) return
@@ -579,6 +803,7 @@ class Runner {
       const next = { ...board, nodes }
       w.replace(next)
       this.afterNodes(next, res.nodes)
+      this.fromKit(next, res.nodes)
       boardRef = board.header.id
       w.addedScenes.push(compactTree(res.nodes, w.compactCtx(false)))
     }
@@ -622,6 +847,7 @@ class Runner {
       const nodes = b.nodes.map((n) => {
         const go = n.gora?.go
         if (!go || (n.interactions ?? []).some((i) => (i.actions ?? []).some((a) => a.type === "NODE"))) return n
+        w.near = b.nodes[0]?.w ?? null
         const target = w.findBoard(go)
         if (!target) return n
         changed = true
@@ -1073,17 +1299,53 @@ class Runner {
   /** A fresh boards array every time: the renderer caches its node library by the identity of that array, and this one is edited in place. */
   private renderOptions(): RenderOptions { return { doc: { boards: [...this.work.doc.boards], variables: this.work.doc.variables } } }
 
-  private fontsRead: { css: string; families: string[] } | null = null
+  private fontsRead: Promise<{ css: string; families: string[] }> | null = null
   /** The project's downloaded fonts (Google Fonts): read once per call, handed to the page of every shot and measurement and to the check, so a font that is on the page is not reported as missing. */
-  private async projFonts(): Promise<{ css: string; families: string[] }> {
-    this.fontsRead ??= await projectFonts(this.info.root).catch(() => ({ css: "", families: [] as string[] }))
-    return this.fontsRead
+  private projFonts(): Promise<{ css: string; families: string[] }> {
+    return (this.fontsRead ??= (async () => {
+      const env = this.deps.fontEnv === undefined ? (process.env.VITEST ? null : {}) : this.deps.fontEnv
+      if (env) await ensureCanvasFonts(this.info.root, this.work.doc, env)
+      return projectFonts(this.info.root).catch(() => ({ css: "", families: [] as string[] }))
+    })())
   }
 
-  private async measure(board: Board, theme?: "light" | "dark", scale?: number): Promise<BoardMeasure | null> {
+  /** The pictures of the current run of looking ops, each asked for once: a bad one is not waited for twice. */
+  private drawn = new Map<string, Promise<BoardMeasure | null>>()
+  private measure(board: Board, theme?: "light" | "dark", scale?: number): Promise<BoardMeasure | null> {
+    const key = `${board.header.id}|${theme ?? ""}|${scale ?? ""}|${nodesRev(board.nodes)}`
+    let picture = this.drawn.get(key)
+    if (!picture) {
+      picture = this.measureNow(board, theme, scale)
+      picture.catch(() => undefined)
+      this.drawn.set(key, picture)
+    }
+    return picture
+  }
+
+  /** Starts the pictures of the `shot` and `check` ops from `from` on side by side; the ops then take them in their own order. */
+  private drawAhead(from: number): void {
+    const w = this.work
+    const todo: Array<() => Promise<unknown>> = []
+    for (let i = from; i < this.calls.length && DRAWS.has(String(this.calls[i]!.action)); i++) {
+      const c = this.calls[i]!
+      const ref = typeof c.board === "string" || typeof c.id === "string"
+      const one = typeof c.board === "string" ? w.findBoard(c.board) : typeof c.id === "string" ? w.boardOfNode(c.id) : undefined
+      if (c.action === "check") { for (const b of ref ? (one ? [one] : []) : this.userBoards().slice(0, 40)) todo.push(() => this.measure(b)); continue }
+      const boards = ref ? (one ? [one] : []) : this.userBoards().slice(0, 24)
+      const sheet = (c.sheet === true || (!ref && c.sheet !== false)) && boards.length > 1
+      const scale = sheet ? 1 : shotScale(c)
+      for (const theme of shotThemes(c)) for (const b of boards) todo.push(() => this.measure(b, theme, scale))
+    }
+    let next = 0
+    const worker = async (): Promise<void> => { while (next < todo.length && !this.deps.stopped?.()) await todo[next++]!().catch(() => undefined) }
+    for (let n = 0; n < canvasBrowser.parallel; n++) void worker()
+  }
+
+  private async measureNow(board: Board, theme?: "light" | "dark", scale?: number): Promise<BoardMeasure | null> {
     const browser = this.deps.browser === undefined ? findBrowser() : this.deps.browser
     if (!browser && !this.deps.measure) return null
-    const media = await mediaOfBoards(this.info.root, this.work.doc.boards).catch(() => ({}) as Record<string, string>)
+    // the pictures of this board and of the boards it may take components from, not of the whole canvas
+    const media = await mediaOfBoards(this.info.root, this.work.doc.boards.filter((b) => b.header.id === board.header.id || b.nodes.some((n) => n.type === "COMPONENT"))).catch(() => ({}) as Record<string, string>)
     const pf = await this.projFonts()
     const options: MeasureOptions = { ...this.renderOptions(), ...(theme ? { theme } : {}), ...(scale ? { scale } : {}), ...(pf.families.length ? { fonts: pf.families, extraFontCss: pf.css } : {}), media: (src) => (media as Record<string, string>)[src] ?? null }
     return this.deps.measure ? this.deps.measure(board, options) : measureBoardFull(board, options, browser)
@@ -1146,6 +1408,9 @@ class Runner {
   /** Write the record of a check, a picture or a critic onto the board (not for a task in the shared folder: it cannot write there). */
   private canRecord(): boolean { return this.args.dry !== true && !(this.role === "task" && this.info.root === this.info.projectPath) }
 
+  /** In a tool a long side list may be the work itself (projects, chats): the load rules only warn there. */
+  private weigh(issues: Issue[]): Issue[] { return this.plan?.kind === "tool" ? issues.map((i) => (i.rule === "menu-load" || i.rule === "filter-load" ? { ...i, severity: "warn" as const } : i)) : issues }
+
   private async check(c: Call): Promise<void> {
     const w = this.work
     const boards = this.boardsFor(c, 40)
@@ -1157,7 +1422,7 @@ class Runner {
       let m: BoardMeasure | null = null
       let measureNote: string | undefined
       try { m = await this.measure(board) } catch (e) { measureNote = e instanceof Error ? e.message : String(e) }
-      let issues: Array<Issue | PageIssue> = checkBoard({ board, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) })
+      let issues: Array<Issue | PageIssue> = this.weigh(checkBoard({ board, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) }))
       const fixed: string[] = []
       if (c.fix === "safe") {
         const r = applySafeFixes(board, issues)
@@ -1165,8 +1430,10 @@ class Runner {
           board = r.board
           for (const f of r.fixed) fixed.push(`${f.id} ${f.rule}: ${f.fix!.note}`)
           w.replace(board)
+          // pictures already taken of boards that use this component are stale
+          if (board.nodes.some((n) => n.type === "COMPONENT")) this.drawn.clear()
           try { m = await this.measure(board) } catch { /* the first measurement stays */ }
-          issues = checkBoard({ board, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) })
+          issues = this.weigh(checkBoard({ board, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) }))
         }
       }
       done.push({ board, origId: b0.header.id, m, issues, fixed, ...(measureNote ? { measureNote } : {}) })
@@ -1182,9 +1449,8 @@ class Runner {
       const sorted = d.issues.map((x, i) => [x, i] as const).sort((a, b) => order[a[0].severity] - order[b[0].severity] || a[1] - b[1]).map(([x]) => x)
       const entry: Record<string, unknown> = { board: d.origId, name: d.board.header.name, ...counts, ...(d.fixed.length ? { fixed: d.fixed } : {}), issues: sorted.slice(0, 40).map(issueView), ...(sorted.length > 40 ? { more: sorted.length - 40 } : {}), layout: d.m ? "measured" : `not measured${d.measureNote ? `: ${d.measureNote}` : ""}`, ...(counts.error + counts.warn === 0 ? { clean: true } : {}) }
       if (this.canRecord()) {
-        const rec = recordCheck(d.board, { errors: counts.error, warns: counts.warn, measured: !!d.m }, this.now())
-        w.setQa(rec)
-        const gate = reviewGate(rec)
+        const rec = this.record(d.board, (b) => recordCheck(b, { errors: counts.error, warns: counts.warn, measured: !!d.m }, this.now()))
+        const gate = this.gate(rec)
         entry.review = gate.ok ? "ready: set {board, status:review} is allowed" : `not yet: ${gate.reasons.join("; ")}`
       }
       this.checks.push(entry)
@@ -1216,8 +1482,8 @@ class Runner {
     const sheet = c.sheet === true || (!ref && c.sheet !== false)
     const boards = ref ? this.boardsFor(c, 1) : this.userBoards().slice(0, 24)
     if (!boards.length && !this.problems.length) { this.err("shot: there is no board to draw yet"); return }
-    const themes: Array<"light" | "dark"> = c.theme === "light" || c.theme === "dark" ? [c.theme] : ["light", "dark"]
-    const scale = Math.min(3, Math.max(1, num(c.scale) ?? 2))
+    const themes = shotThemes(c)
+    const scale = shotScale(c)
     const dir = this.shotDir()
     for (const theme of themes) {
       if (sheet && boards.length > 1) {
@@ -1235,7 +1501,7 @@ class Runner {
         const img = await (this.deps.sheet ? this.deps.sheet(items, theme) : contactSheetPng(items, theme, browser))
         const file = await this.writeShot(dir, "sheet", theme, createHash("sha1").update(used.map((b) => `${b.header.id}:${qaRev(b)}`).join(",")).digest("hex").slice(0, 8), img.png)
         this.shots.push({ sheet: true, boards: used.map((b) => b.header.id), path: file, size: `${img.width}x${img.height}`, theme, scale: 1 })
-        if (this.canRecord()) for (const b of used) w.setQa(recordShot(w.boardById(b.header.id) ?? b, theme, 1, this.now()))
+        if (this.canRecord()) for (const b of used) this.record(b, (now) => recordShot(now, theme, 1, this.now()))
         continue
       }
       for (const board of boards) {
@@ -1252,9 +1518,29 @@ class Runner {
         }
         const file = await this.writeShot(dir, `${slugOf(board.header.name)}-${board.header.id.replace(/[^A-Za-z0-9]/g, "")}`, theme, `${qaRev(board)}${marks.length ? "-marks" : ""}`, png)
         this.shots.push({ board: board.header.id, name: board.header.name, path: file, size: `${m.width}x${m.height}`, theme, scale, ...(marks.length ? { marks } : {}) })
-        if (this.canRecord()) w.setQa(recordShot(w.boardById(board.header.id) ?? board, theme, scale, this.now()))
+        if (this.canRecord()) this.record(board, (now) => recordShot(now, theme, scale, this.now()))
       }
     }
+    if (ref && boards.length === 1 && isUiKitBoard(boards[0]!)) this.kitShown.push({ id: boards[0]!.header.id, theme: themes[0]! })
+  }
+
+  private kitShown: Array<{ id: string; theme: "light" | "dark" }> = []
+  /** An element is judged beside its family: the UI kit in one picture, once per call however many elements it drew. */
+  private async kitSheet(): Promise<void> {
+    if (!this.kitShown.length) return
+    const { theme } = this.kitShown[0]!
+    const asked = new Set(this.kitShown.map((k) => k.id))
+    const kit = this.userBoards().filter(isUiKitBoard)
+    if (kit.length < 2) return
+    const shown = [...kit.filter((b) => asked.has(b.header.id)), ...kit.filter((b) => !asked.has(b.header.id))].slice(0, 12)
+    try {
+      const items: Array<{ png: Buffer; width: number; height: number; label: string }> = []
+      const drawn = await Promise.all(shown.map((b) => this.measure(b, theme, 1)))
+      drawn.forEach((m, i) => { if (m) items.push({ png: m.png, width: m.width, height: m.height, label: shown[i]!.header.name }) })
+      if (items.length < 2) return
+      const img = await (this.deps.sheet ? this.deps.sheet(items, theme) : contactSheetPng(items, theme, this.deps.browser === undefined ? findBrowser() : this.deps.browser))
+      this.shots.push({ kit: true, note: "the elements of this call first, beside the rest of the UI kit: one family?", path: await this.writeShot(this.shotDir(), "ui-kit", theme, createHash("sha1").update(shown.map((b) => `${b.header.id}:${nodesRev(b.nodes)}`).join(",")).digest("hex").slice(0, 8), img.png), size: `${img.width}x${img.height}`, theme, scale: 1 })
+    } catch (e) { this.wl(`the UI kit beside it could not be drawn: ${e instanceof Error ? e.message : String(e)}`) }
   }
 
   /**
@@ -1264,19 +1550,32 @@ class Runner {
   private async critic(c: Call): Promise<void> {
     const w = this.work
     const ref = typeof c.board === "string" || typeof c.id === "string"
-    const boards = ref ? this.boardsFor(c, 1) : this.userBoards().slice(0, 24)
-    if (!boards.length) { if (!this.problems.length) this.err("critic: there is no board to look at yet"); return }
+    const asked = ref ? this.boardsFor(c, 1) : this.userBoards().slice(0, 24)
+    if (!asked.length) { if (!this.problems.length) this.err("critic: there is no board to look at yet"); return }
+    // an element is judged with its whole kit, a screen with its other size
+    const kit = ref && isUiKitBoard(asked[0]!)
+    const pair = ref && !kit ? pairOf(asked[0]!, this.userBoards()) : undefined
+    const boards = kit ? [asked[0]!, ...this.userBoards().filter((b) => b !== asked[0] && isUiKitBoard(b))].slice(0, 12) : pair ? [asked[0]!, pair] : asked
     const images: Array<{ data: string; mediaType: string }> = []
+    const pictures: string[] = []
+    const show = (png: Buffer, what: string): void => { images.push({ data: png.toString("base64"), mediaType: "image/png" }); pictures.push(what) }
     for (const theme of ["light", "dark"] as const) {
       const items: Array<{ png: Buffer; width: number; height: number; label: string }> = []
       for (const board of boards) {
         let m: BoardMeasure | null
-        try { m = await this.measure(board, theme, boards.length === 1 ? 2 : 1) } catch (e) { this.err(`critic ${board.header.name}: ${e instanceof Error ? e.message : String(e)}`); return }
+        try { m = await this.measure(board, theme, boards.length === 1 && (board.nodes[0]?.h ?? 0) <= 3600 ? 2 : 1) } catch (e) { this.err(`critic ${board.header.name}: ${e instanceof Error ? e.message : String(e)}`); return }
         if (!m) { this.err("critic: no headless browser here, so there is nothing to show the reviewer"); return }
         items.push({ png: m.png, width: m.width, height: m.height, label: `${board.header.name} #${board.header.id}${board.header.status ? ` · ${board.header.status}` : ""}` })
       }
-      const png = items.length === 1 ? items[0]!.png : (await (this.deps.sheet ? this.deps.sheet(items, theme) : contactSheetPng(items, theme, this.deps.browser === undefined ? findBrowser() : this.deps.browser))).png
-      images.push({ data: png.toString("base64"), mediaType: "image/png" })
+      if (ref && !kit) {
+        // what a person sees before the first scroll comes alone: that is where they decide to stay
+        for (const it of theme === "light" ? items : []) { const top = firstScreen(it); if (top) show(top, `${it.label}: the first screen without scrolling`) }
+        for (const it of items) show(it.png, `${it.label}, ${theme} theme`)
+      } else {
+        const png = items.length === 1 ? items[0]!.png : (await (this.deps.sheet ? this.deps.sheet(items, theme) : contactSheetPng(items, theme, this.deps.browser === undefined ? findBrowser() : this.deps.browser))).png
+        if (kit && items.length > 1) show(items[0]!.png, `${items[0]!.label} alone, ${theme} theme`)
+        show(png, items.length === 1 ? `${items[0]!.label}, ${theme} theme` : `${kit ? "the whole UI kit" : "all boards"}, ${theme} theme`)
+      }
     }
     const lint: string[] = []
     for (const b of boards.slice(0, 12)) {
@@ -1284,7 +1583,7 @@ class Runner {
       try { m = await this.measure(b) } catch { /* lint without boxes */ }
       for (const i of checkBoard({ board: b, doc: w.doc, fonts: (await this.projFonts()).families, ...(m ? { boxes: m.boxes, text: m.text } : {}) }).filter((x) => x.severity !== "hint").slice(0, 6)) lint.push(`${b.header.id} #${i.id} ${i.rule}: ${i.message.slice(0, 140)}`)
     }
-    const input = { system: CRITIC_RUBRIC, user: criticPrompt({ boards: boards.map((b) => ({ id: b.header.id, name: b.header.name })), brief: typeof c.brief === "string" ? c.brief : typeof c.props === "string" ? c.props : "", lint }), images }
+    const input = { system: criticRubric(boards), user: criticPrompt({ boards: boards.map((b) => ({ id: b.header.id, name: b.header.name, ...(b.header.screen ? { screen: b.header.screen } : {}) })), plan: this.plan, brand: await this.brandText(), pictures, brief: typeof c.brief === "string" ? c.brief : typeof c.props === "string" ? c.props : "", lint }), images }
     let answer: string
     try {
       answer = this.deps.critic ? await this.deps.critic(input) : await (await import("../life/hub-llm")).oneShotLlm({ system: input.system, user: input.user, images: input.images, model: "sonnet", timeoutMs: 150_000 })
@@ -1297,10 +1596,22 @@ class Runner {
     for (const b of boards) {
       const mine = parsed.findings.filter((f) => f.board === b.header.id || f.board === null)
       const blockers = mine.filter((f) => f.severity === "blocker").length, majors = mine.filter((f) => f.severity === "major").length
-      if (this.canRecord() && !parsed.raw) w.setQa(recordCritic(w.boardById(b.header.id) ?? b, { blockers, majors, summary: mine.filter((f) => f.severity !== "minor").slice(0, 6).map((f) => `${f.what}`).join("; ") || parsed.summary }, this.now()))
+      if (this.canRecord() && !parsed.raw) this.record(b, (now) => recordCritic(now, { blockers, majors, summary: mine.filter((f) => f.severity !== "minor").slice(0, 6).map((f) => `${f.what}`).join("; ") || parsed.summary }, this.now()))
       per.push({ board: b.header.id, name: b.header.name, blockers, majors, minors: mine.length - blockers - majors })
     }
     this.reads.critic = { summary: parsed.summary, boards: per, findings: parsed.findings.slice(0, 40), ...(parsed.raw ? { note: "the answer was not the expected JSON, shown as text", raw: parsed.raw.slice(0, 3000) } : {}) }
+  }
+
+  private async brandText(): Promise<string> {
+    try {
+      const b = (await readDesignModel(this.info.root)).brand as unknown as Record<string, unknown> | null
+      if (!b) return ""
+      const rules = Array.isArray(b.directionRules) ? b.directionRules.map(String).join(" ") : ""
+      const list = (v: unknown): string => (Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : String((x as { text?: unknown })?.text ?? ""))).filter(Boolean).join("; ") : "")
+      const banned = list(b.prohibitions), own = list(b.rules)
+      // the prohibitions first: a long brand is cut from the end
+      return [banned && `FORBIDDEN by the brand (a board that does any of these has a blocker): ${banned}.`, own && `Rules of the brand: ${own}.`, b.essence, b.summary, b.mood, rules].filter((x) => typeof x === "string" && x).join(" ")
+    } catch { return "" }
   }
 
   /** `set {board, status:draft|review}`: review is refused without a recorded check, a picture in each theme and no blocker of the critic. */
@@ -1313,8 +1624,8 @@ class Runner {
     if (status === "approved") { this.err(`set status: approved is the owner's mark: the owner approves a screen in the editor`, "set status=review when it is ready for the owner"); return }
     if (status !== "draft" && status !== "review") { this.err(`set status: ${status} is not draft or review`); return }
     if (status === "review") {
-      const gate = reviewGate(board)
-      if (!gate.ok) { this.err(`set status=review refused for ${board.header.name} (${board.header.id}): ${gate.reasons.join("; ")}`, "check {board}, then shot {board} (both themes) and look at the pictures, then set status again; critic {board} asks an independent reviewer"); return }
+      const gate = this.gate(board)
+      if (!gate.ok) { this.err(`set status=review refused for ${board.header.name} (${board.header.id}): ${gate.reasons.join("; ")}`, "check {board}, then shot {board} (both themes) and look at the pictures, critic {board}, then set status again"); return }
     }
     if (board.header.status === status) { this.wl(`set status: ${board.header.name} is already ${status}`); return }
     w.replace({ ...board, header: { ...board.header, status } })
@@ -1335,6 +1646,17 @@ class Runner {
       this.reads.holdsHours = Math.round(DESIGN_LIMITS.claimTtlMs / 3_600_000)
     } else this.reads.released = releaseScreens(this.info.projectId, this.context.chatId, ids.map(claimKeyOf), this.now(), this.deps.sqlite)
   }
+}
+
+/** The top of a tall picture, as high as a window or a phone; null when the board is no taller, or the picture cannot be cut. */
+function firstScreen(p: { png: Buffer; width: number; height: number }): Buffer | null {
+  const h = p.width < 700 ? 844 : Math.round(p.width * 0.625)
+  if (p.height <= h * 1.2) return null
+  try {
+    const r = decodePng(p.png)
+    const rows = Math.min(r.height, Math.round((h * r.width) / p.width))
+    return encodePng({ width: r.width, height: rows, data: r.data.subarray(0, r.width * 4 * rows) })
+  } catch { return null }
 }
 
 /** Sizes and opacity that no layout can use are refused, not stored. */

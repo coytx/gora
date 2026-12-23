@@ -5,11 +5,13 @@
  * Pure: no clock, no files; the caller passes `now`.
  */
 import { nodeLine } from "./format"
-import type { Board, BoardQa } from "./model"
+import type { Board, BoardQa, CanvasNode } from "./model"
+import { componentRevs } from "./uikit"
 
 /** A hash of what is drawn (the nodes), not of where the board stands on the canvas, its status or its record. */
-export function qaRev(board: Board): string {
-  const text = board.nodes.map(nodeLine).join("\n")
+export const qaRev = (board: Board): string => nodesRev(board.nodes)
+export function nodesRev(nodes: readonly CanvasNode[]): string {
+  const text = nodes.map(nodeLine).join("\n")
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i)
@@ -21,6 +23,11 @@ export function qaRev(board: Board): string {
   return ((h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0")).slice(0, 12)
 }
 
+/** The components of the board as they are now, remembered as seen (`light`, `dark`) or judged (`critic`). */
+const seen = (board: Board, how: "light" | "dark" | "critic"): Pick<BoardQa, "comps"> => {
+  const revs = componentRevs(board, nodesRev)
+  return Object.keys(revs).length ? { comps: { ...(board.header.qa?.comps ?? {}), [how]: revs } } : {}
+}
 const withQa = (board: Board, qa: BoardQa): Board => ({ ...board, header: { ...board.header, qa } })
 
 export function recordCheck(board: Board, r: { errors: number; warns: number; measured: boolean }, now: number): Board {
@@ -28,10 +35,10 @@ export function recordCheck(board: Board, r: { errors: number; warns: number; me
 }
 export function recordShot(board: Board, theme: "light" | "dark", scale: number, now: number): Board {
   const old = board.header.qa
-  return withQa(board, { ...(old ?? {}), shots: { ...(old?.shots ?? {}), [theme]: { rev: qaRev(board), scale, at: now } } })
+  return withQa(board, { ...(old ?? {}), shots: { ...(old?.shots ?? {}), [theme]: { rev: qaRev(board), scale, at: now } }, ...seen(board, theme) })
 }
 export function recordCritic(board: Board, r: { blockers: number; majors: number; summary: string }, now: number): Board {
-  return withQa(board, { ...(board.header.qa ?? {}), critic: { rev: qaRev(board), blockers: r.blockers, majors: r.majors, at: now, summary: r.summary.slice(0, 4000) } })
+  return withQa(board, { ...(board.header.qa ?? {}), critic: { rev: qaRev(board), blockers: r.blockers, majors: r.majors, at: now, summary: r.summary.slice(0, 4000), rounds: (board.header.qa?.critic?.rounds ?? 0) + 1 }, ...seen(board, "critic") })
 }
 
 export interface Gate { ok: boolean; reasons: string[] }

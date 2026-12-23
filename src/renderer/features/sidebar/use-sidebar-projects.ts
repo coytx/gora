@@ -8,7 +8,7 @@ import { useWorkProjectsData } from "../work-projects/use-work-projects-data"
 import { useProjectPins } from "../work-projects/project-pins"
 import { usePrivateGate } from "../work-projects/private-lock"
 import { moveProject, useSidebarOrder, type SidebarOrder, type SidebarSort } from "../work-projects/sidebar-order"
-import { buildSidebarModel, type SidebarModel } from "./sidebar-model"
+import { buildSidebarModel, sidebarChatItems, type SidebarChatItem, type SidebarModel } from "./sidebar-model"
 import { useOpenChat } from "./use-open-chat"
 import { useOpenProjectChat } from "./use-open-project-chat"
 
@@ -16,6 +16,8 @@ export interface SidebarProjects extends SidebarModel {
   openChat: (chatId: string) => void
   openProject: (projectId: string) => void
   newChat: (projectId: string) => void
+  /** Every chat of a listed project but its main one, and which one is main (the folded rail shows them beside the icon). */
+  chatsOf: (projectId: string) => { mainChatId: string | null; chats: SidebarChatItem[] }
   /** Pin or unpin a project (kept on the runtime, so every device follows). */
   pinProject: (projectId: string, pinned: boolean) => void
   /** Rename a project; rejects when the runtime refuses. */
@@ -87,6 +89,11 @@ export function useSidebarProjects(): SidebarProjects {
     openProject(pendingOpen)
   }, [pendingOpen, gate.lock.access, data.projects, openProject])
 
+  const chatsOf = useCallback((projectId: string) => {
+    const wp = data.projects.find((item) => item.project.id === projectId)
+    return { mainChatId: wp?.project.projectChatId ?? null, chats: wp ? sidebarChatItems(wp) : [] }
+  }, [data.projects])
+
   const { setManual } = orderControl
   const reorder = useCallback((dragged: string, target: string, after: boolean) => {
     const shown = model.projects.map((row) => row.id)
@@ -101,5 +108,5 @@ export function useSidebarProjects(): SidebarProjects {
     await Promise.all([utils.projects.list.invalidate(), utils.projects.get.invalidate({ id: projectId }), utils.projectOrchestrator.overview.invalidate()])
   }, [renameAsync, utils])
 
-  return { ...model, newChat, openChat: (chatId) => void openChat(chatId), openProject: openAllowed, pinProject: pins.setPinned, order: orderControl.order, setSort: orderControl.setSort, reorder, lockDialog: gate.dialog, renameProject, archiveProject: (projectId) => archiveProjects([projectId]), restoreProject: (projectId) => restoreProjects([projectId]) }
+  return { ...model, newChat, chatsOf, openChat: (chatId) => void openChat(chatId), openProject: openAllowed, pinProject: pins.setPinned, order: orderControl.order, setSort: orderControl.setSort, reorder, lockDialog: gate.dialog, renameProject, archiveProject: (projectId) => archiveProjects([projectId]), restoreProject: (projectId) => restoreProjects([projectId]) }
 }

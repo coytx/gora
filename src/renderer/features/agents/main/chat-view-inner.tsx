@@ -121,7 +121,7 @@ import { isOpenAICompatibleProviderId } from "../../../../shared/openai-compatib
 import { type ChatProviderId } from "../lib/chat-provider"
 
 import {
-  createQueueItem, createTextPreview, generateQueueId,
+  createQueueItem, createTextPreview, generateQueueId, toFileContentParts,
   toQueuedFile,
   toQueuedImage,
   toQueuedTextContext, toQueuedDiffTextContext, toQueuedPastedText, type DiffTextContext, type SelectedTextContext
@@ -1477,16 +1477,18 @@ export const ChatViewInner = memo(function ChatViewInner({
         const selectedAnswers = questionRef.current?.getAnswers() || {}
         const formattedAnswers: Record<string, string> = { ...selectedAnswers }
 
-        // 3. Add custom text to the last question as "Other"
-        const lastQuestion =
+        // 3. Add custom text to the question on screen as "Other"
+        const shownQuestion = questionRef.current?.getCurrentQuestion()
+        const answeredQuestion =
+          displayQuestions.questions.find((question) => question.question === shownQuestion) ??
           displayQuestions.questions[displayQuestions.questions.length - 1]
-        if (lastQuestion) {
-          const existingAnswer = formattedAnswers[lastQuestion.question]
+        if (answeredQuestion) {
+          const existingAnswer = formattedAnswers[answeredQuestion.question]
           if (existingAnswer) {
             // Append to existing answer
-            formattedAnswers[lastQuestion.question] = `${existingAnswer}, Other: ${customText}`
+            formattedAnswers[answeredQuestion.question] = `${existingAnswer}, Other: ${customText}`
           } else {
-            formattedAnswers[lastQuestion.question] = `Other: ${customText}`
+            formattedAnswers[answeredQuestion.question] = `Other: ${customText}`
           }
         }
 
@@ -2331,46 +2333,6 @@ export const ChatViewInner = memo(function ChatViewInner({
     if (!(await confirmSend(editorRef.current, inputValue))) return
     rippleChatBackdrop()
 
-    // If streaming, add to queue instead of sending directly
-    if (isStreamingRef.current) {
-      const queuedImages = currentImages
-        .filter((img) => !img.isLoading && img.url)
-        .map(toQueuedImage)
-      const queuedFiles = currentFiles
-        .filter((f) => !f.isLoading && f.url)
-        .map(toQueuedFile)
-      const queuedTextContexts = currentTextContexts.map(toQueuedTextContext)
-      const queuedDiffTextContexts = currentDiffTextContexts.map(toQueuedDiffTextContext)
-      const queuedPastedTexts = currentPastedTexts.map(toQueuedPastedText)
-
-      const item = createQueueItem(
-        generateQueueId(),
-        inputValue.trim(),
-        queuedImages.length > 0 ? queuedImages : undefined,
-        queuedFiles.length > 0 ? queuedFiles : undefined,
-        queuedTextContexts.length > 0 ? queuedTextContexts : undefined,
-        queuedDiffTextContexts.length > 0 ? queuedDiffTextContexts : undefined,
-        queuedPastedTexts.length > 0 ? queuedPastedTexts : undefined,
-      )
-      addToQueue(subChatId, item)
-
-      // Clear input and attachments
-      editorRef.current?.clear()
-      if (parentChatId) {
-        clearSubChatDraft(parentChatId, subChatId)
-      }
-      clearAll()
-      clearTextContexts()
-      clearDiffTextContexts()
-      clearPastedTexts()
-      return
-    }
-
-    // Auto-restore archived workspace when sending a message
-    if (isArchived && onRestoreWorkspace) {
-      onRestoreWorkspace()
-    }
-
     const text = inputValue.trim()
 
     // Expand custom slash commands with arguments (e.g. "/Apex my argument")
@@ -2400,6 +2362,52 @@ export const ChatViewInner = memo(function ChatViewInner({
           console.error("Failed to expand custom slash command:", error)
         }
       }
+    }
+
+    // If streaming, add to queue instead of sending directly
+    if (isStreamingRef.current) {
+      const queuedImages = currentImages
+        .filter((img) => !img.isLoading && img.url)
+        .map(toQueuedImage)
+      const queuedFiles = currentFiles
+        .filter((f) => !f.isLoading && f.url)
+        .map(toQueuedFile)
+      const queuedTextContexts = currentTextContexts.map(toQueuedTextContext)
+      const queuedDiffTextContexts = currentDiffTextContexts.map(toQueuedDiffTextContext)
+      const queuedPastedTexts = currentPastedTexts.map(toQueuedPastedText)
+
+      const queued = createQueueItem(
+        generateQueueId(),
+        inputValue.trim(),
+        queuedImages.length > 0 ? queuedImages : undefined,
+        queuedFiles.length > 0 ? queuedFiles : undefined,
+        queuedTextContexts.length > 0 ? queuedTextContexts : undefined,
+        queuedDiffTextContexts.length > 0 ? queuedDiffTextContexts : undefined,
+        queuedPastedTexts.length > 0 ? queuedPastedTexts : undefined,
+      )
+      // The command and the dropped files go with the message: the composer forgets both once it is queued.
+      addToQueue(subChatId, {
+        ...queued,
+        ...(finalText !== text ? { expandedText: finalText } : {}),
+        ...(fileContentsRef.current.size > 0 ? { fileContents: toFileContentParts(fileContentsRef.current) } : {}),
+      })
+      clearFileContents()
+
+      // Clear input and attachments
+      editorRef.current?.clear()
+      if (parentChatId) {
+        clearSubChatDraft(parentChatId, subChatId)
+      }
+      clearAll()
+      clearTextContexts()
+      clearDiffTextContexts()
+      clearPastedTexts()
+      return
+    }
+
+    // Auto-restore archived workspace when sending a message
+    if (isArchived && onRestoreWorkspace) {
+      onRestoreWorkspace()
     }
 
     // Clear editor and draft from localStorage
@@ -2465,17 +2473,7 @@ export const ChatViewInner = memo(function ChatViewInner({
 
     // Add cached file contents as hidden parts (sent to agent but not displayed in UI)
     // These are from dropped text files - content is embedded so agent sees it immediately
-    if (fileContentsRef.current.size > 0) {
-      for (const [mentionId, content] of fileContentsRef.current.entries()) {
-        // Extract file path from mentionId (file:local:path or file:external:path)
-        const filePath = mentionId.replace(/^file:(local|external):/, "")
-        parts.push({
-          type: "file-content",
-          filePath,
-          content,
-        })
-      }
-    }
+    parts.push(...toFileContentParts(fileContentsRef.current))
 
     clearAll()
     clearTextContexts()
@@ -2592,8 +2590,9 @@ export const ChatViewInner = memo(function ChatViewInner({
       }
 
       if (item.message || mentionPrefix) {
-        parts.push({ type: "text", text: mentionPrefix + (item.message || "") })
+        parts.push({ type: "text", text: mentionPrefix + (item.expandedText ?? item.message ?? "") })
       }
+      parts.push(...(item.fileContents ?? []))
 
       // Update timestamps
       bumpSubChatTimestamp(parentChatId, subChatId)
@@ -2695,9 +2694,11 @@ export const ChatViewInner = memo(function ChatViewInner({
     if (finalText) {
       parts.push({ type: "text", text: finalText })
     }
+    parts.push(...toFileContentParts(fileContentsRef.current))
 
     // Clear attachments
     clearAll()
+    clearFileContents()
 
     // Update timestamps
     bumpSubChatTimestamp(parentChatId, subChatId)

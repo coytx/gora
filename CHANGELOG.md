@@ -8,6 +8,43 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.120] - 2026-12-23
+
+### Added
+- Design canvas sections: group the frames of one page (desktop, tablet, phone) into a named section that moves and renames as one; agents place a new screen in a section with `section=`, and one button sorts an existing canvas.
+- Agents plan a design before drawing it: who the customer is, the project's UI kit first and screens built from it, brand colours and fonts by name on the canvas, and layout, load and customer checks before a screen is offered for review.
+- Board pictures for viewers: a board list and screen-sized, full-resolution pictures of every board, for phones and shared views.
+- Code Mode: a tool for every engine that runs one JavaScript snippet calling the agent's other tools, with the same guards and hooks, and returns only the result.
+- «Your own answer» on every question an agent asks; text typed in the composer answers the question on screen.
+- Folded sidebar: point at a project's icon to see its chats beside it, open one or start a new one (a second tap on touch screens, → from the keyboard).
+- Servers: choose which projects may use a server right in its card.
+- API models: a «Model context window» setting per provider.
+- Optional GigaAM sidecar for Russian speech recognition; Whisper stays for other languages and as the fallback.
+
+### Changed
+- «New chat» is a «+» on the project's row and an entry of its menu instead of a row under the project.
+- «Structure» has four sections; the brand is a panel of the screens, the UI kit a page of the layers, and the server views share one menu. The header, the rail and the controls float over the canvas.
+- The canvas stays smooth with hundreds of boards: panning and zooming move finished layers, distant boards are drawn as one picture, and an agent's edit no longer redraws the editor. Large code maps draw flat and only what is in view.
+- The server does far less work under load: parsed boards are cached per file, database checkpoints run off the main thread and only when needed, the file index forgets vanished files, and agents are stopped from searching the whole storage.
+- Voice conversations answer sooner: fast default voices and a shorter path from speech to the first reply.
+- Unnamed helpers of a chat on a top Claude model run on Sonnet by default (`GORA_HELPER_MODEL` changes it).
+- Deploys wait for helpers that still work in the background (`GORA_CUT_BACKGROUND=1` skips the wait), and `deploy.sh --switch` moves to an image built earlier. Backups copy the live database in one pass.
+
+### Fixed
+- API models no longer condense a chat every few steps or stop until told to continue: Gora uses the model's real context window, keeps the thread when it condenses, and carries on after a cut or lost answer.
+- Background work of an agent goes on after a server restart.
+- The app window could freeze and grow to gigabytes when two responses overlapped in one chat.
+- An open canvas stopped reloading beyond about a hundred boards.
+- Changing a brand colour now recolours the drawings that use it.
+- A design request sent from the canvas, a canvas call on a closed browser and a new brand could wait for ever.
+- The same «applied» notice is no longer posted to the main chat again and again.
+- One compaction draws one card; ordinary project chats get the Structure tools their guide describes.
+- Plan mode: an agent can write and read its own plan file.
+
+### Security
+- The key that signs server-delivered updates was replaced; the updates from GitHub Releases use their own key and are not affected.
+- Private projects are left out of Code Mode.
+
 ## [0.0.119] - 2026-12-18
 
 ### Added

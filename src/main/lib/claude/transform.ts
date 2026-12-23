@@ -423,8 +423,9 @@ export function createTransformer(options?: { emitSdkMessageUuid?: boolean }) {
         yield* announcePhase(mcpServers.some((s) => s.status === "pending") ? "tools" : "request")
       }
 
-      // Compacting status - expose as a tool so it becomes a UI message part
-      if (msg.subtype === "status" && msg.status === "compacting") {
+      // Compacting status - expose as a tool so it becomes a UI message part. The CLI repeats the status every
+      // 30 s while one compaction runs: only the first opens a part, the boundary closes it.
+      if (msg.subtype === "status" && msg.status === "compacting" && !lastCompactId) {
         // Create unique ID and save for matching with boundary event
         lastCompactId = `compact-${Date.now()}-${compactCounter++}`
         yield {

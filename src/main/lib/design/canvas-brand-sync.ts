@@ -5,7 +5,7 @@
  */
 import { applyBrandToVariables, type BridgeBrand } from "../../../shared/design-canvas/brand-bridge"
 import { CANVAS_DIR, CANVAS_LIMITS, serializeVariables } from "../../../shared/design-canvas/format"
-import { canvasDir, readCanvas } from "./canvas-store"
+import { readCanvasVariables } from "./canvas-store"
 import { withDesignLock, writeDesignAtomic } from "./store"
 
 export interface BrandSyncResult { synced: boolean; variables?: number; reason?: string }
@@ -14,11 +14,11 @@ export interface BrandSyncResult { synced: boolean; variables?: number; reason?:
 export async function syncBrandToCanvas(root: string, brand: BridgeBrand | null | undefined): Promise<BrandSyncResult> {
   if (!brand) return { synced: false, reason: "no brand" }
   try {
-    if (!(await canvasDir(root))) return { synced: false, reason: "the project has no canvas yet" }
-    const loaded = await readCanvas(root)
-    const next = applyBrandToVariables(loaded.doc.variables, brand)
+    const variables = await readCanvasVariables(root)
+    if (!variables) return { synced: false, reason: "the project has no canvas yet" }
+    const next = applyBrandToVariables(variables, brand)
     const text = serializeVariables(next)
-    if (text === serializeVariables(loaded.doc.variables)) return { synced: true, variables: next.collections[0]?.variables.length ?? 0 }
+    if (text === serializeVariables(variables)) return { synced: true, variables: next.collections[0]?.variables.length ?? 0 }
     await withDesignLock(root, () => writeDesignAtomic(root, `${CANVAS_DIR}/variables.json`, text, CANVAS_LIMITS.metaBytes))
     return { synced: true, variables: next.collections.find((c) => c.id === "gora:brand")?.variables.length ?? 0 }
   } catch (e) {

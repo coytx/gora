@@ -14,7 +14,7 @@ export const headerIcon = { className: "h-[18px] w-[18px] flex-shrink-0", stroke
  * A menu of words: a button that says what is picked (or «⋯»), and under it rows with text labels. Drawn in place (no portal), closes
  * on a pick, on Escape and on a press outside; a press inside a popover that one of its rows opened does not close it.
  */
-export function TextMenu({ label, title, testId, align = "start", chevron = true, className, width, children }: { label: ReactNode; title?: string; testId?: string; align?: "start" | "end"; chevron?: boolean; className?: string; width?: number; children: (close: () => void) => ReactNode }) {
+export function TextMenu({ label, title, testId, align = "start", side = "bottom", chevron = true, className, width, children }: { label: ReactNode; title?: string; testId?: string; align?: "start" | "end"; /** `top`: the rows open above the button (it stands at the bottom of its strip). */ side?: "top" | "bottom"; chevron?: boolean; className?: string; width?: number; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
@@ -36,7 +36,7 @@ export function TextMenu({ label, title, testId, align = "start", chevron = true
         {chevron ? <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-foreground/60" strokeWidth={2} /> : null}
       </button>
       {open ? (
-        <div role="menu" className={cn("absolute top-full z-40 mt-1 flex max-h-[min(70vh,520px)] flex-col overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-lg ring-1 ring-border", align === "end" ? "right-0" : "left-0")} style={{ width: width ?? 232, maxWidth: "calc(100vw - 16px)" }} data-testid={testId ? `${testId}-menu` : undefined}>
+        <div role="menu" className={cn("absolute z-40 flex max-h-[min(70vh,520px)] flex-col overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-lg ring-1 ring-border", side === "top" ? "bottom-full mb-1" : "top-full mt-1", align === "end" ? "right-0" : "left-0")} style={{ width: width ?? 232, maxWidth: "calc(100vw - 16px)" }} data-testid={testId ? `${testId}-menu` : undefined}>
           {children(() => setOpen(false))}
         </div>
       ) : null}

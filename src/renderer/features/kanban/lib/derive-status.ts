@@ -1,9 +1,11 @@
-export type SubChatStatus = "draft" | "in-progress" | "needs-input" | "done"
+export type SubChatStatus = "draft" | "in-progress" | "needs-input" | "unfinished" | "done"
 
 interface WorkspaceStatusDependencies {
   workspacesLoading: Set<string>
   workspacesWithPendingQuestions: Set<string>
   workspacesWithPendingApprovals: Set<string>
+  /** Chats whose task failed or was cancelled. */
+  workspacesUnfinished?: { has(chatId: string): boolean }
 }
 
 export function deriveWorkspaceStatus(
@@ -22,6 +24,11 @@ export function deriveWorkspaceStatus(
     return "in-progress"
   }
 
-  // 3. Done - everything else (workspaces are never "draft" - they always have at least one sub-chat)
+  // 3. Unfinished - nothing runs any more, but the task did not finish: it must not pass for done
+  if (deps.workspacesUnfinished?.has(chatId)) {
+    return "unfinished"
+  }
+
+  // 4. Done - everything else (workspaces are never "draft" - they always have at least one sub-chat)
   return "done"
 }

@@ -19,8 +19,11 @@ export const SHADOWS: Readonly<Record<string, readonly ShadowSpec[]>> = {
 }
 
 export interface TypeStyleSpec { size: number; weight: number; lineHeight: number; letterSpacing?: number; color?: string }
-/** Text style: `t=title`. Sets the size, weight, line height and (for muted styles) the colour; a later `c=` still wins. Family: Geist. */
+/** Text style: `t=title`. Sets the size, weight, line height and (for muted styles) the colour; a later `c=` still wins. Family: Geist, which stands for the brand's own fonts once the project has them (render.ts). mega, hero and h1 are for pages that sell or tell, not for tools. */
 export const TEXT_STYLES: Readonly<Record<string, TypeStyleSpec>> = {
+  mega: { size: 120, weight: 700, lineHeight: 112, letterSpacing: -4 },
+  hero: { size: 72, weight: 700, lineHeight: 74, letterSpacing: -2 },
+  h1: { size: 48, weight: 700, lineHeight: 52, letterSpacing: -1.2 },
   display: { size: 32, weight: 700, lineHeight: 38, letterSpacing: -0.5 },
   title: { size: 24, weight: 600, lineHeight: 30, letterSpacing: -0.3 },
   h: { size: 17, weight: 600, lineHeight: 24 },

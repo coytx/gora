@@ -163,11 +163,11 @@ describe("server shared-file metadata integration", () => {
     const digest = "a".repeat(64)
     const insert = stored.prepare("INSERT INTO shared_files (id, root_id, relative_path, state, identity, size, sha256, version, stat_token) VALUES (?, ?, ?, ?, ?, 1, ?, ?, NULL)")
     const rows: Array<[string, string, string]> = [
-      ["workspaces", "xrom/chromium-src/base/a.cc", "present"], ["workspaces", "proj/.claude/worktrees/w1/src/b.ts", "present"],
+      ["workspaces", "browser/chromium-src/base/a.cc", "present"], ["workspaces", "proj/.claude/worktrees/w1/src/b.ts", "present"],
       ["workspaces", "app/node_modules/x/index.js", "missing"], ["workspaces", "app/.pytest_cache/v/c", "missing"], ["workspaces", "app/real-but-gone.txt", "missing"],
     ]
     rows.forEach(([root, path, state], index) => insert.run(`00000000-0000-4000-8000-00000000000${index}`, root, path, state, `1:${900 + index}:0`, digest, digest))
-    stored.prepare("INSERT INTO shared_dirs (root_id, relative_path) VALUES ('workspaces', 'xrom/chromium-src/base'), ('workspaces', 'app/node_modules'), ('workspaces', 'app')").run()
+    stored.prepare("INSERT INTO shared_dirs (root_id, relative_path) VALUES ('workspaces', 'browser/chromium-src/base'), ('workspaces', 'app/node_modules'), ('workspaces', 'app')").run()
     stored.close()
     const messages: string[] = []
     const restarted = await startServerSharedFiles({ ...f.options, purgeDelayMs: 0, log: (message) => messages.push(message) })

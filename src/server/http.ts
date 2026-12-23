@@ -386,6 +386,8 @@ export function createServerHttp(options: ServerHttpOptions): ServerHttp {
   const trpcHandler = createHTTPHandler({
     router: options.router,
     basePath: TRPC_HTTP_PREFIX,
+    // a query with a large input arrives as a POST (see `isLargeQuery`): a URL cannot hold it
+    allowMethodOverride: true,
     createContext: ({ req }) => {
       const identity = resolveCallerIdentity(registry, options.agentTokens, requestToken(req), options.lockedAssistantTokens)
       return createDeviceContext(identity, registry)

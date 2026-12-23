@@ -15,6 +15,7 @@ import {
 // e2b API routes are used instead of useSandboxManager for agents
 // import { clearSubChatSelectionAtom, isSubChatMultiSelectModeAtom, selectedSubChatIdsAtom } from "@/lib/atoms/agent-subchat-selection"
 import { Chat } from "@ai-sdk/react"
+import { SingleStreamChat } from "../../../lib/single-stream-chat"
 import { atom, useAtom, useAtomValue, useSetAtom } from "jotai"
 import {
   ChevronDown,
@@ -72,7 +73,8 @@ import {
 } from "../../../../shared/custom-acp"
 import { ChatOpenError, ChatOpenSkeleton, RefreshDot } from "../ui/chat-open-skeleton"
 
-import { isDesktopApp, hasPrimaryModifier } from "../../../lib/utils/platform"
+import { isDesktopApp, hasPrimaryModifier, isWebBuild } from "../../../lib/utils/platform"
+import { downloadServerFile } from "../../../lib/download-server-file"
 
 
 
@@ -1351,7 +1353,7 @@ Make sure to preserve all functionality from both branches when resolving confli
         getChat: () => newChat,
       })
 
-      const newChat = new Chat<any>({
+      const newChat = new SingleStreamChat<any>({
         id: subChatId,
         messages,
         transport,
@@ -1608,7 +1610,7 @@ Make sure to preserve all functionality from both branches when resolving confli
     if (newSubChatTransport) {
       const transport = newSubChatTransport
 
-      const newChat = new Chat<any>({
+      const newChat = new SingleStreamChat<any>({
         id: newId,
         messages: [],
         transport,
@@ -2031,7 +2033,10 @@ Make sure to preserve all functionality from both branches when resolving confli
     (filePath: string) => {
       if (hubMode) {
         const absolutePath = hubFileAbsolutePath(filePath, worktreePath)
-        if (absolutePath) openInApp({ path: absolutePath, app: preferredEditor })
+        if (!absolutePath) return
+        // A browser has no local editor: the file is downloaded instead.
+        if (isWebBuild()) void downloadServerFile(absolutePath).catch((error: Error) => toast.error(translate("chat.active.openFileFailed", { error: error.message })))
+        else openInApp({ path: absolutePath, app: preferredEditor })
         return
       }
       openPanel("files", { reveal: { kind: "file", path: filePath } })

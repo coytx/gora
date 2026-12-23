@@ -13,19 +13,23 @@ const h = vi.hoisted(() => ({
   scan: undefined as unknown,
   approve: vi.fn(async (_i: unknown) => ({})),
   unapprove: vi.fn(async (_i: unknown) => ({})),
+  brandColor: vi.fn(async (_i: unknown) => ({})),
+  brandColorRemove: vi.fn(async (_i: unknown) => ({})),
   invalidate: vi.fn(),
   send: vi.fn(async (_c: string, _m: string) => true),
 }))
 
 vi.mock("../../../../lib/trpc", () => ({
   trpc: {
-    useUtils: () => ({ design: { get: { invalidate: h.invalidate }, brand: { invalidate: h.invalidate } } }),
+    useUtils: () => ({ design: { get: { invalidate: h.invalidate }, brand: { invalidate: h.invalidate }, canvasRev: { invalidate: h.invalidate } } }),
     design: {
       brand: { useQuery: () => ({ data: h.brand, isError: false }) },
       get: { useQuery: () => ({ data: h.design, isError: false }) },
       scan: { useQuery: () => ({ data: h.scan, isLoading: false, isError: false }) },
       approve: { useMutation: () => ({ mutateAsync: h.approve, isPending: false }) },
       unapprove: { useMutation: () => ({ mutateAsync: h.unapprove, isPending: false }) },
+      brandColor: { useMutation: () => ({ mutateAsync: h.brandColor, isPending: false }) },
+      brandColorRemove: { useMutation: () => ({ mutateAsync: h.brandColorRemove, isPending: false }) },
     },
   },
 }))
@@ -83,7 +87,7 @@ const type = async (el: HTMLTextAreaElement, value: string) => {
 const sentText = (): string => h.send.mock.calls[0]![1]
 
 beforeEach(() => {
-  for (const m of [h.approve, h.unapprove, h.invalidate, h.send]) m.mockClear()
+  for (const m of [h.approve, h.unapprove, h.brandColor, h.brandColorRemove, h.invalidate, h.send]) m.mockClear()
   h.brand = { brand, history: [], components }
   h.design = snapshot()
   h.scan = emptyDesignScan()
@@ -154,13 +158,6 @@ describe("BrandView: the one brand", () => {
     for (const gone of ["brand-directions", "brand-direction", "brand-direction-pick", "brand-ask-more", "brand-directions-alike"]) expect(q(`[data-testid=${gone}]`), gone).toBeNull()
   })
 
-  it("shows the sample page at once, approved or not", async () => {
-    await render()
-    expect(q("[data-testid=brand-sample]")).not.toBeNull()
-    expect(qa("[data-testid=brand-sample-light] [data-swatch]")).toHaveLength(6)
-    expect(qa("[data-testid=brand-sample-dark] [data-swatch]")).toHaveLength(6)
-  })
-
   it("approves the brand stage through design.approve; the approved brand has a revoke button that calls design.unapprove", async () => {
     await render()
     await click(q("[data-testid=brand-approve]"))
@@ -190,51 +187,6 @@ describe("BrandView: the one brand", () => {
     expect(h.approve).not.toHaveBeenCalled()
   })
 
-  it("switches the typical screen between the light and the dark palette", async () => {
-    await render()
-    const bg = () => q("[data-testid=brand-screen-mock]")!.style.backgroundColor
-    const light = bg()
-    await click(q("[data-testid=brand-theme-toggle] [data-theme-id=dark]"))
-    expect(bg()).not.toBe(light)
-  })
-
-  it("the sample page has the palettes with contrast, the scales, the components in their states, a typical screen and the rules", async () => {
-    await render()
-    expect(qa("[data-testid=brand-sample-contrast] li").every((li) => Number(li.dataset.ratio) > 4.5)).toBe(true)
-    expect(qa("[data-testid=brand-sample-type-step]").map((s) => s.dataset.step)).toEqual(["body", "display"])
-    expect(qa("[data-testid=brand-sample-space]")).toHaveLength(3)
-    expect(qa("[data-testid=brand-sample-radii] li")).toHaveLength(1)
-    expect(qa("[data-testid=brand-component-states] [data-state]").map((s) => s.dataset.state)).toEqual(["default", "hover", "focus", "disabled"])
-    expect(qa("[data-testid=brand-component-states] [data-state=disabled] [data-testid=brand-sample-button]")[0]!.style.opacity).toBe("0.4")
-    expect(q("[data-testid=brand-sample-screen] [data-testid=brand-screen-mock]")).not.toBeNull()
-    expect(q("[data-testid=brand-sample-component]")!.textContent).toContain("focus")
-    expect(q("[data-testid=brand-sample-component] [title]")).not.toBeNull()
-    expect(qa("[data-testid=brand-sample-direction-rules] li")).toHaveLength(3)
-    expect(q("[data-testid=brand-sample-prohibitions]")!.textContent).toContain("No gradients")
-  })
-
-  it("counts violations per rule from the checks, and from the scan when there is one", async () => {
-    h.design = snapshot({ findings: [finding("lint.raw-hex", "warn", "a.tsx:1"), finding("lint.raw-hex", "warn", "a.tsx:2")] })
-    await render()
-    const rule = (id: string) => q(`[data-testid=brand-sample-rule][data-rule=${id}]`)!
-    expect(rule("colors").dataset.violations).toBe("2")
-    expect(rule("words").dataset.violations).toBe("")
-    expect(rule("words").textContent).toContain("проверяется глазами")
-    h.scan = { ...emptyDesignScan(10), stacks: ["tailwind4"], rawValues: [{ file: "a.tsx", colors: 5, sizes: 1, spacing: 1 }, { file: "b.tsx", colors: 4, sizes: 0, spacing: 0 }] }
-    await rerender()
-    expect(rule("colors").dataset.violations).toBe("9")
-    expect(rule("colors").textContent).toContain("код 9")
-  })
-
-  it("draws a brand of the earlier format (no palette) from its colour tokens, and says it has no rationale", async () => {
-    const hand = { key: "brand", essence: "Hand made", tone: "", prohibitions: [], typeScale: [], radii: [], rules: [], tokens: [{ key: "token:color.bg", type: "color", role: "background", themes: { light: "#ffffff", dark: "#101010" } }, { key: "token:color.fg", type: "color", role: "text", themes: { light: "#111111", dark: "#eeeeee" } }, { key: "token:color.accent", type: "color", role: "accent", themes: { light: "#0034ff", dark: "#5b7fff" } }] }
-    h.brand = { brand: hand, history: [], components: [] }
-    await render()
-    expect(q("[data-testid=brand-sample-light] [data-swatch=accent]")!.dataset.hex).toBe("#0034ff")
-    expect(q("[data-testid=brand-sample-dark] [data-swatch=bg]")!.dataset.hex).toBe("#101010")
-    expect(q("[data-testid=brand-rationale]")!.dataset.missing).toBe("true")
-    expect(q("[data-testid=brand-summary]")!.textContent).toBe("Hand made")
-  })
 })
 
 describe("BrandView: the rationale and the findings", () => {
@@ -398,5 +350,25 @@ describe("BrandView: the history", () => {
     expect(qa("[data-testid=brand-history] button")).toHaveLength(3)
     expect(h.approve).not.toHaveBeenCalled()
     expect(h.send).not.toHaveBeenCalled()
+  })
+})
+
+describe("BrandView: the colours by hand", () => {
+  const type = (el: HTMLInputElement, v: string) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, v); el.dispatchEvent(new Event("input", { bubbles: true })) }
+  it("lists the palette and the own colours, saves a new one and removes an own one; a palette colour has no remove button", async () => {
+    h.brand = { brand: { ...brand, tokens: [{ key: "token:color.cover-fg", type: "color", themes: { light: "#ffffff", dark: "#eeeeee" } }] }, history: [], components }
+    h.design = snapshot()
+    await render()
+    expect(qa("[data-brand-color]").map((e) => e.dataset.brandColor)).toEqual(["bg", "surface", "fg", "muted", "border", "accent", "coverFg"])
+    await act(async () => q("[data-testid=brand-color-add]")!.click())
+    expect(q("[data-testid=brand-color-save]")!.hasAttribute("disabled")).toBe(true)
+    await act(async () => type(q("[data-testid=brand-color-name]") as HTMLInputElement, "olive"))
+    await act(async () => q("[data-testid=brand-color-save]")!.click())
+    expect(h.brandColor).toHaveBeenCalledWith({ projectId: "p1", name: "olive", light: "#808080", dark: "#808080" })
+    await act(async () => q("[data-brand-color=accent]")!.click())
+    expect(q("[data-testid=brand-color-remove]")).toBeNull()
+    await act(async () => q("[data-brand-color=coverFg]")!.click())
+    await act(async () => q("[data-testid=brand-color-remove]")!.click())
+    expect(h.brandColorRemove).toHaveBeenCalledWith({ projectId: "p1", name: "coverFg" })
   })
 })

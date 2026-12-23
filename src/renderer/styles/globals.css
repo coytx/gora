@@ -1408,9 +1408,36 @@
 
 /* TextShimmer (components/ui/text-shimmer.tsx): the sweep of the "working" labels, pure CSS. */
 @keyframes gora-text-shimmer {
+  from { transform: translateX(-75%); }
+  to { transform: translateX(75%); }
+}
+@keyframes gora-text-shimmer-back {
+  from { transform: translateX(75%); }
+  to { transform: translateX(-75%); }
+}
+/* A label made of other elements keeps the painted sweep (a background the browser redraws on every frame). */
+@keyframes gora-text-shimmer-paint {
   from { background-position: 100% center; }
   to { background-position: 0% center; }
 }
+/* The sweep of a text label: a window the width of the label with soft edges travels across it, and the bright copy of the
+   text inside travels back by the same amount, so it stands still. Both are transforms: the compositor moves them and the
+   page is not redrawn (a background-position sweep redraws the whole window 60 times a second). */
+.gora-shimmer { position: relative; color: var(--base-color); }
+.gora-shimmer-band {
+  position: absolute; inset: -0.3em 0; padding-block: 0.3em; display: flex; align-items: inherit; pointer-events: none; user-select: none;
+  color: var(--base-gradient-color); text-overflow: inherit;
+  -webkit-mask-image: linear-gradient(90deg, #0000 calc(50% - var(--spread)), #000, #0000 calc(50% + var(--spread)));
+  mask-image: linear-gradient(90deg, #0000 calc(50% - var(--spread)), #000, #0000 calc(50% + var(--spread)));
+  transform: translateX(-75%);
+}
+.gora-shimmer-band::before {
+  content: attr(data-text); display: block; flex: none; width: 100%; min-width: 0; overflow-x: clip; text-overflow: inherit;
+  transform: translateX(75%);
+}
+.gora-shimmer[data-shimmer="on"] > .gora-shimmer-band::before { animation: gora-text-shimmer-back var(--shimmer-duration, 2s) linear infinite; }
+.gora-shimmer[data-shimmer="off"] > .gora-shimmer-band { display: none; }
+.gora-shimmer[data-paused] > .gora-shimmer-band, .gora-shimmer[data-paused] > .gora-shimmer-band::before { animation-play-state: paused !important; }
 
 /* Skeleton shimmer (loading placeholders) */
 @keyframes gora-skeleton-shimmer {

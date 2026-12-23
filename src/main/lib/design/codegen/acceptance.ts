@@ -139,9 +139,9 @@ export async function runAcceptance(input: AcceptanceInput): Promise<AcceptanceR
   let styles = await readFile(join(work, "out/styles.css"), "utf8")
   const mediaUrl = (path: string): string | null => {
     const f = result.files.find((x) => x.path === `public${path}`)
-    return f && typeof f.content !== "string" ? `data:image/${path.endsWith(".jpg") ? "jpeg" : path.split(".").pop()};base64,${Buffer.from(f.content).toString("base64")}` : null
+    return f && typeof f.content !== "string" ? `data:${path.endsWith(".woff2") ? "font/woff2" : `image/${path.endsWith(".jpg") ? "jpeg" : path.split(".").pop()}`};base64,${Buffer.from(f.content).toString("base64")}` : null
   }
-  styles = styles.replace(/url\(['"]?(\/media\/[^'")]+)['"]?\)/g, (m, p: string) => { const u = mediaUrl(p); return u ? `url("${u}")` : m })
+  styles = styles.replace(/url\(['"]?(\/(?:media|fonts)\/[^'")]+)['"]?\)/g, (m, p: string) => { const u = mediaUrl(p); return u ? `url("${u}")` : m })
 
   const report: AcceptanceReport = { generator: result.manifest.generator, at: new Date().toISOString(), pass: true, screens: [] }
   const boards = new Map(input.doc.boards.map((b) => [b.header.id, b]))
@@ -161,7 +161,7 @@ export async function runAcceptance(input: AcceptanceInput): Promise<AcceptanceR
       const page = join(work, `out/${view.exportName}.html`)
       await writeFile(page, `<!doctype html><html data-theme="${input.codegen?.theme ?? "light"}"><head><meta charset="utf-8"><style>${presentationFontCss()}html,body{margin:0;padding:0}${styles}</style></head><body><div id="root"></div><script>${script}</script></body></html>`)
       // 4. the frame and the build
-      const frame = await measureBoard(board, { doc: input.doc, theme: input.codegen?.theme, media: mediaFor }, browser)
+      const frame = await measureBoard(board, { doc: input.doc, theme: input.codegen?.theme, media: mediaFor, fonts: input.codegen?.fonts?.families, extraFontCss: input.codegen?.fonts?.css }, browser)
       const built2 = await captureDetailed({ target: { kind: "file", path: page }, width: view.width, height: view.height, fullPage: false, allowFile: (p) => p === page, isAllowedUrlHost: async () => false, evaluate: BOXES, timeoutMs: 90_000 }, browser)
       const measured = built2.evaluated as { boxes: Record<string, [number, number, number, number]>; rendered: boolean }
       if (!measured.rendered) throw new Error(`${view.exportName} did not render`)

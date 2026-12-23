@@ -175,6 +175,16 @@ function remember<V>(map: Map<string, V>, key: string, value: V): void {
   if (map.size > MAX_TOOL_CALLS) map.delete(map.keys().next().value as string)
 }
 
+/** The tool kind of a permission request. Kimi 2.5.2 sends none there, only the tool's name as the title. */
+function permissionKind(state: ClientState, request: PermissionRequest): string | undefined {
+  const call = request.toolCall as { toolCallId?: string; kind?: string; title?: string } | undefined
+  if (call?.kind) return call.kind
+  const announced = call?.toolCallId ? state.toolMeta?.get(call.toolCallId)?.kind : undefined
+  if (announced) return announced
+  const title = (call?.title ?? "").trim()
+  return /^(bash|terminal)$/i.test(title) ? "execute" : /^(write|edit)$/i.test(title) ? "edit" : undefined
+}
+
 export async function answerPermission(state: ClientState, request: PermissionRequest): Promise<PermissionOutcome> {
   const toolCallId = request.toolCall?.toolCallId
   // The permission request's own rawInput is the input of the call it is about; the stored one (from an earlier update) is the fallback.
@@ -184,7 +194,7 @@ export async function answerPermission(state: ClientState, request: PermissionRe
   const choice = ownerChoiceOf(request, toolInput)
   if (!choice) {
     // The mode's policy first: plan mode refuses the tools that change files (and commands when the agent has no read-only mode).
-    const policy = decideToolPermission(state.policy, (request.toolCall as { kind?: string } | undefined)?.kind)
+    const policy = decideToolPermission(state.policy, permissionKind(state, request))
     if (!policy.allow) {
       const reject = (request.options ?? []).find(isDecline)
       return reject ? selected(reject.optionId) : CANCELLED

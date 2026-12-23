@@ -107,3 +107,19 @@ describe("lint across the boards of a page", () => {
     expect(l.map((i) => [i.board, i.severity])).toEqual([["c", "warn"]])
   })
 })
+
+describe("scenery and pages without pictures", () => {
+  const img = { fills: [{ type: "IMAGE", imageRef: "media/a.webp", scaleMode: "FILL" }] } as Partial<CanvasNode>
+  it("an absolute picture or a giant word may run off the screen; a button may not", () => {
+    const b = board("r", n({ id: "pic", type: "RECTANGLE", layoutPositioning: "ABSOLUTE", ...img }), text("word", { layoutPositioning: "ABSOLUTE", style: { fontSize: 180 } }), n({ id: "btn", layoutPositioning: "ABSOLUTE", gora: { role: "button" } }))
+    const boxes = { r: bx(0, 0, 390, 844), pic: bx(-60, 0, 600, 500), word: bx(-20, 300, 700, 200), btn: bx(360, 700, 120, 44) }
+    expect(rules(lintBoard({ board: b, boxes }), "overflow").concat(rules(checkBoard({ board: b, doc: { boards: [b], variables: { collections: [] } } as never, boxes }), "overflow"))).not.toContain("pic")
+    const all = [...lintBoard({ board: b, boxes }), ...checkBoard({ board: b, doc: { boards: [b], variables: { collections: [] } } as never, boxes })].filter((i) => i.rule === "overflow").map((i) => i.id)
+    expect([...new Set(all)]).toEqual(["btn"])
+  })
+  it("three big flat boxes with no picture on the page are reported; one picture is enough to stop it", () => {
+    const flat = (id: string): CanvasNode => n({ id, w: 300, h: 180, fills: [{ type: "SOLID", color: "$surface2" }] as never })
+    expect(rules(lintBoard({ board: board("r", flat("a"), flat("b"), flat("c")) }), "flat-media")).toEqual(["a"])
+    expect(rules(lintBoard({ board: board("r", flat("a"), flat("b"), flat("c"), n({ id: "p", type: "RECTANGLE", w: 300, h: 180, ...img })) }), "flat-media")).toEqual([])
+  })
+})

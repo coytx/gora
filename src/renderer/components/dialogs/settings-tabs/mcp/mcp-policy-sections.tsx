@@ -6,6 +6,7 @@
  * configs are not edited. Secrets typed here go straight to main; the screen
  * only ever gets masked previews back.
  */
+import { isWebBuild } from "../../../../lib/utils/platform"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 import { SettingsGroup, SettingsRow, SettingsSection, SettingsStatus } from "../../../../features/settings/settings-layout"
@@ -222,7 +223,9 @@ function ProjectCredentialRow({ serverRef, project, authKind, status }: {
   return <>
     <SettingsRow label={project.name} description={<SettingsStatus tone={tone}>{statusText}</SettingsStatus>}>
       <span className="inline-flex items-center gap-2">
-        {authKind.kind === "oauth" && (!signedIn || status?.expired) && <Button size="sm" onClick={signIn} disabled={busy}>{t("settingsAgents.mcp.policy.signIn")}</Button>}
+        {authKind.kind === "oauth" && (!signedIn || status?.expired) && (isWebBuild()
+          ? <span className="text-meta text-muted-foreground">{t("settingsAgents.mcp.signInDesktop")}</span>
+          : <Button size="sm" onClick={signIn} disabled={busy}>{t("settingsAgents.mcp.policy.signIn")}</Button>)}
         {authKind.kind === "keys" && <Button size="sm" variant="outline" onClick={() => setEditing(!editing)} disabled={busy} aria-expanded={editing}>{t("settingsAgents.mcp.policy.changeKey")}</Button>}
         {signedIn && <Button size="sm" variant="ghost" onClick={signOut} disabled={busy}>{t("settingsAgents.mcp.policy.signOut")}</Button>}
       </span>

@@ -97,6 +97,8 @@ export interface ClaudePromptInput {
   previewGuide?: string
   /** The owner's routing rules block (subagents/policy-guide.ts), with its leading blank line; empty when none are set. */
   routingGuide?: string
+  /** False when the owner switched helpers off: the guide to them is left out. */
+  helpers?: boolean
 }
 
 export interface ClaudePrompt {
@@ -167,6 +169,7 @@ export async function buildClaudePrompt(input: ClaudePromptInput): Promise<Claud
   // The Preview panel: only when its tools can work (a Mac that supports it is connected, project chat); never in hub chats.
   const previewGuide = !input.hubSystemPrompt && input.previewGuide ? `${input.previewGuide}\n\n` : ""
   // The server runtime (Docker): only when the process is configured for it; never in hub chats.
+  const helpersGuide = input.helpers === false ? "" : MANAGED_SUBAGENT_GUIDE
   const dockerGuide = !input.hubSystemPrompt ? [buildDockerGuide(), buildAgentToolsGuide()].filter(Boolean).join("\n\n") : ""
   const serverRuntimeGuide = dockerGuide ? `${dockerGuide}\n\n` : ""
   // The structure map: only when the project has switched it on; never in hub chats.
@@ -176,11 +179,11 @@ export async function buildClaudePrompt(input: ClaudePromptInput): Promise<Claud
   // claude_code preset + Superpowers / browser / delegation guides + AGENTS.md.
   const systemPrompt = buildClaudeWorkspaceSystemPrompt(
     input.hubSystemPrompt
-      ? voiceHubTurn ? input.hubSystemPrompt : `${input.hubSystemPrompt}\n\n${MANAGED_SUBAGENT_GUIDE}${input.routingGuide ?? ""}`
+      ? voiceHubTurn ? input.hubSystemPrompt : `${input.hubSystemPrompt}\n\n${helpersGuide}${input.routingGuide ?? ""}`
       : {
           type: "preset" as const,
           preset: "claude_code" as const,
-          append: `\n\n${buildSuperpowersGuide()}\n\n${browserGuide}${blenderGuide}${toolsetGuide}${previewGuide}${serverRuntimeGuide}${structureSection}${MANAGED_SUBAGENT_GUIDE}${input.routingGuide ?? ""}${
+          append: `\n\n${buildSuperpowersGuide()}\n\n${browserGuide}${blenderGuide}${toolsetGuide}${previewGuide}${serverRuntimeGuide}${structureSection}${helpersGuide}${input.routingGuide ?? ""}${
             agentsMd ? `\n\n# AGENTS.md\nThe following are the project's AGENTS.md instructions:\n\n${agentsMd}` : ""
           }`,
         },

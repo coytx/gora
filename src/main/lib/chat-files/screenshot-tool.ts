@@ -215,10 +215,11 @@ interface Cdp {
   close: () => void
 }
 
-async function connectCdp(url: string): Promise<Cdp> {
+export async function connectCdp(url: string): Promise<Cdp> {
   const socket = new WebSocket(url)
-  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = () => reject(new Error("could not connect to the browser")) })
+  await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = () => reject(new Error("could not connect to the browser")); socket.onclose = () => reject(new Error("browser closed")) })
   let id = 0
+  let closed = false
   const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>()
   const handlers = new Map<string, Array<(params: any, sessionId?: string) => void>>()
   socket.onmessage = (event) => {
@@ -232,9 +233,11 @@ async function connectCdp(url: string): Promise<Cdp> {
       for (const handler of handlers.get(message.method) ?? []) handler(message.params, message.sessionId)
     }
   }
-  socket.onclose = () => { for (const entry of pending.values()) entry.reject(new Error("browser closed")); pending.clear() }
+  socket.onclose = () => { closed = true; for (const entry of pending.values()) entry.reject(new Error("browser closed")); pending.clear() }
   return {
     send: (method, params, sessionId) => new Promise((resolve, reject) => {
+      // a closed socket drops what is sent without a word: the answer would be awaited for ever
+      if (closed || socket.readyState !== WebSocket.OPEN) { reject(new Error("browser closed")); return }
       const messageId = ++id
       pending.set(messageId, { resolve, reject })
       socket.send(JSON.stringify({ id: messageId, method, params: params ?? {}, ...(sessionId ? { sessionId } : {}) }))

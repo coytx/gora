@@ -33,7 +33,8 @@ export interface ProbeReaders {
   folderFiles: (automation: Automation, folder: string) => string[] | null
 }
 
-const MAX_NAMES = 2000
+/** Older states kept only this many names. */
+const CUT_AT = 2000
 const SHOWN = 20
 
 export function createProbes(readers: ProbeReaders): Record<"commit" | "preview_error" | "file", Probe> {
@@ -70,11 +71,16 @@ export function createProbes(readers: ProbeReaders): Record<"commit" | "preview_
       if (trigger.kind !== "file") return null
       const names = readers.folderFiles(automation, trigger.folder)
       if (!names) return null
-      const state = { names: [...names].sort().slice(0, MAX_NAMES) }
-      const before = (previous as { names?: string[] } | null)?.names
+      // Every name is remembered: a cut list never sees the files that sort after it.
+      const sorted = [...names].sort()
+      const state = { names: sorted, ...(sorted.length >= CUT_AT ? { complete: true } : {}) }
+      const seen = previous as { names?: string[]; complete?: boolean } | null
+      const before = seen?.names
       if (!before) return { state, fire: false }
       const known = new Set(before)
-      const added = state.names.filter((name) => !known.has(name))
+      // A list saved when names were cut off says nothing about what sorts after its end: those are not news.
+      const end = !seen?.complete && before.length === CUT_AT ? before[before.length - 1]! : null
+      const added = sorted.filter((name) => !known.has(name) && (end === null || name < end))
       if (!added.length) return { state, fire: false }
       const shown = added.slice(0, SHOWN).map((name) => `${trigger.folder}/${name}`)
       // i18n-ignore: context for the model, not interface text

@@ -1,6 +1,5 @@
 import { eq } from "drizzle-orm";
 import { getDatabase, chats } from "../db";
-import simpleGit from "simple-git";
 import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { publicProcedure, router } from "../trpc";
@@ -28,39 +27,45 @@ export interface BranchList {
  */
 export async function listBranches(worktreePath: string): Promise<BranchList> {
 	let git: ReturnType<typeof createGit>;
-	let branchSummary: Awaited<ReturnType<ReturnType<typeof createGit>["branch"]>>;
+	let refs: string;
 	try {
 		git = createGit(worktreePath);
-		branchSummary = await git.branch(["-a"]);
+		refs = await git.raw([
+			"for-each-ref",
+			"--sort=-committerdate",
+			"--format=%(refname)%00%(committerdate:unix)%00%(HEAD)%00%(worktreepath)%00%(symref)",
+			"refs/heads/",
+			"refs/remotes/origin/",
+		]);
 	} catch (error) {
 		if (!isNotGitWorkspace(error)) throw error;
 		return { current: "", local: [], remote: [], defaultBranch: "main", checkedOutBranches: {} };
 	}
 
-	const localBranches: string[] = [];
+	let current = "";
+	let originHead = "";
+	const local: BranchList["local"] = [];
 	const remote: string[] = [];
-
-	for (const name of Object.keys(branchSummary.branches)) {
-		if (name.startsWith("remotes/origin/")) {
-			if (name === "remotes/origin/HEAD") continue;
-			const remoteName = name.replace("remotes/origin/", "");
-			remote.push(remoteName);
+	const checkedOutBranches: Record<string, string> = {};
+	for (const line of refs.split("\n")) {
+		if (!line) continue;
+		const [ref, date, head, path, symref] = line.split("\0");
+		if (ref === "refs/remotes/origin/HEAD") {
+			originHead = symref.replace("refs/remotes/origin/", "");
+		} else if (ref.startsWith("refs/remotes/origin/")) {
+			remote.push(ref.slice("refs/remotes/origin/".length));
 		} else {
-			localBranches.push(name);
+			const branch = ref.slice("refs/heads/".length);
+			local.push({ branch, lastCommitDate: Number.parseInt(date, 10) * 1000 });
+			if (head === "*") current = branch;
+			if (path && path !== worktreePath) checkedOutBranches[branch] = path;
 		}
 	}
+	// No branch is marked on a detached HEAD (its commit is shown) or before the first commit (nothing is).
+	if (!current) current = (await git.raw(["rev-parse", "--short", "HEAD"]).catch(() => "")).trim();
 
-	const local = await getLocalBranchesWithDates(git, localBranches);
-	const defaultBranch = await getDefaultBranch(git, remote);
-	const checkedOutBranches = await getCheckedOutBranches(git, worktreePath);
-
-	return {
-		current: branchSummary.current,
-		local,
-		remote: remote.sort(),
-		defaultBranch,
-		checkedOutBranches,
-	};
+	const defaultBranch = originHead || (remote.includes("master") && !remote.includes("main") ? "master" : "main");
+	return { current, local, remote: remote.sort(), defaultBranch, checkedOutBranches };
 }
 
 export const createBranchesRouter = () => {
@@ -140,78 +145,3 @@ export const createBranchesRouter = () => {
 			}),
 	});
 };
-
-async function getLocalBranchesWithDates(
-	git: ReturnType<typeof simpleGit>,
-	localBranches: string[],
-): Promise<Array<{ branch: string; lastCommitDate: number }>> {
-	try {
-		const branchInfo = await git.raw([
-			"for-each-ref",
-			"--sort=-committerdate",
-			"--format=%(refname:short) %(committerdate:unix)",
-			"refs/heads/",
-		]);
-
-		const local: Array<{ branch: string; lastCommitDate: number }> = [];
-		for (const line of branchInfo.trim().split("\n")) {
-			if (!line) continue;
-			const lastSpaceIdx = line.lastIndexOf(" ");
-			const branch = line.substring(0, lastSpaceIdx);
-			const timestamp = Number.parseInt(line.substring(lastSpaceIdx + 1), 10);
-			if (localBranches.includes(branch)) {
-				local.push({
-					branch,
-					lastCommitDate: timestamp * 1000,
-				});
-			}
-		}
-		return local;
-	} catch {
-		return localBranches.map((branch) => ({ branch, lastCommitDate: 0 }));
-	}
-}
-
-async function getDefaultBranch(
-	git: ReturnType<typeof simpleGit>,
-	remoteBranches: string[],
-): Promise<string> {
-	try {
-		const headRef = await git.raw(["symbolic-ref", "refs/remotes/origin/HEAD"]);
-		const match = headRef.match(/refs\/remotes\/origin\/(.+)/);
-		if (match) {
-			return match[1].trim();
-		}
-	} catch {
-		if (remoteBranches.includes("master") && !remoteBranches.includes("main")) {
-			return "master";
-		}
-	}
-	return "main";
-}
-
-async function getCheckedOutBranches(
-	git: ReturnType<typeof simpleGit>,
-	currentWorktreePath: string,
-): Promise<Record<string, string>> {
-	const checkedOutBranches: Record<string, string> = {};
-
-	try {
-		const worktreeList = await git.raw(["worktree", "list", "--porcelain"]);
-		const lines = worktreeList.split("\n");
-		let currentPath: string | null = null;
-
-		for (const line of lines) {
-			if (line.startsWith("worktree ")) {
-				currentPath = line.substring(9).trim();
-			} else if (line.startsWith("branch ")) {
-				const branch = line.substring(7).trim().replace("refs/heads/", "");
-				if (currentPath && currentPath !== currentWorktreePath) {
-					checkedOutBranches[branch] = currentPath;
-				}
-			}
-		}
-	} catch {}
-
-	return checkedOutBranches;
-}

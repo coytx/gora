@@ -25,6 +25,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { z } from "zod"
 import { ACCEPTED_AUDIO_TYPES, VOICE_CATALOG, VoiceEngineError } from "../main/lib/voice/engines"
 import { MAX_SYNTHESIZE_CHARS, MAX_TRANSCRIBE_BYTES, VoiceUnavailableError, type VoiceService } from "../main/lib/voice/service"
+import { noteVoiceAudio, noteVoiceHeard } from "../main/lib/voice/turn-timing"
 import { pronunciationBody, pronunciationPollBody } from "../main/lib/voice/pronunciation-body"
 import { tm } from "../main/lib/i18n"
 
@@ -128,11 +129,13 @@ export function createVoiceHandler(options: { service: () => VoiceService; log?:
             audio, mimeType, language, hints: hintsOf(req), signal: abort.signal, target, previous, lesson, practice, accent, log: query.get("log") !== "0",
             async: /^(1|true)$/i.test(query.get("async") ?? ""),
           })
+          noteVoiceHeard(result.asrMs)
           log(`[voice] transcribe+pronunciation ${caller} ${audio.length}B ${result.engine} asr=${result.latencyMs}ms total=${result.totalMs}ms ${result.attempt.kind} score=${result.pronunciation?.overall.score ?? "—"}`)
           sendJson(res, 200, { ...pronunciationBody(result), audioBytes: audio.length })
           return
         }
         const result = await options.service().transcribe({ audio, mimeType, language, hints: hintsOf(req), signal: abort.signal })
+        noteVoiceHeard(result.latencyMs)
         log(`[voice] transcribe ${caller} ${audio.length}B ${result.engine} ${result.latencyMs}ms`)
         sendJson(res, 200, { text: result.text, language: result.language, engine: result.engine, model: result.model, latencyMs: result.latencyMs, audioBytes: audio.length })
       } catch (error) {
@@ -192,7 +195,7 @@ export function createVoiceHandler(options: { service: () => VoiceService; log?:
       let bytes = 0
       try {
         for await (const chunk of output.chunks) {
-          if (!first) first = Date.now() - started
+          if (!first) { first = Date.now() - started; noteVoiceAudio(output.engine, first) }
           bytes += chunk.length
           if (!res.write(chunk)) await new Promise<void>((resolve) => res.once("drain", resolve))
           if (abort.signal.aborted) break

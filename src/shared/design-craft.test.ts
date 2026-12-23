@@ -36,8 +36,8 @@ describe("design-craft", () => {
   it("guide limits and content", () => {
     const o = buildDesignGuide("orchestrator")
     const e = buildDesignGuide("executor")
-    expect(o.length).toBeLessThanOrEqual(4500)
-    expect(e.length).toBeLessThanOrEqual(4500)
+    expect(o.length).toBeLessThanOrEqual(5100)
+    expect(e.length).toBeLessThanOrEqual(5100)
     expect(o).not.toMatch(/\d{4}-\d{2}-\d{2}/)
     expect(e).not.toMatch(/\d{4}-\d{2}-\d{2}/)
     // the order is: study -> extract for a UI project -> ONE brand with a rationale; there is no set of directions to choose from

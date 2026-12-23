@@ -210,7 +210,7 @@ function Upstream() {
  * text, hides the pattern, or sends one masked example to the vendor after seeing exactly what goes out. The block
  * at the bottom is the switch of the anonymous pattern reports.
  */
-export function StructureGaps({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+export function StructureGaps({ projectId, notes = [], onClose }: { projectId: string; /** What the scanner said while reading the code. */ notes?: readonly string[]; onClose: () => void }) {
   const t = useT()
   const utils = trpc.useUtils()
   const [scope, setScope] = useState<Scope>("project")
@@ -244,6 +244,12 @@ export function StructureGaps({ projectId, onClose }: { projectId: string; onClo
           {gaps.map((gap) => <GapRow key={gap.id} gap={gap} canSend={canSend} onChanged={changed} />)}
         </ul>
       )}
+      {notes.length > 0 ? (
+        <details className="min-w-0 text-meta text-muted-foreground" data-testid="structure-warnings">
+          <summary className="cursor-pointer hover:text-foreground">{t("structure.state.warnings", { count: notes.length })}</summary>
+          <ul className="mt-1.5 flex flex-col gap-1" data-testid="structure-warnings-list">{notes.map((n, i) => <li key={i} className="break-words">{n}</li>)}</ul>
+        </details>
+      ) : null}
       <Upstream />
     </div>
   )

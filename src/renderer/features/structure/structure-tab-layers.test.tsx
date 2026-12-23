@@ -57,7 +57,6 @@ vi.mock("./structure-data", () => ({ StructureData: () => <div data-testid="data
 vi.mock("./structure-processes", () => ({ StructureProcesses: () => <div data-testid="processes-stub" /> }))
 vi.mock("./structure-gaps", () => ({ StructureGaps: () => <div /> }))
 vi.mock("./structure-flow-panel", () => ({ FlowPanel: () => <div /> }))
-vi.mock("./design-list", () => ({ DesignList: () => <div data-testid="design-list-stub" /> }))
 
 import { StructureTab } from "./structure-tab"
 import { __resetDesignModesForTests, registerDesignMode, type DesignModeViewProps } from "./design/registry"
@@ -117,17 +116,30 @@ describe("the rail of sections", () => {
   it("opens on the server: the rail names every section of the tab, the server is picked and its views are the tab as it was", async () => {
     await mount()
     const tabs = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="structure-rail"] [role="tab"]'))
-    expect(tabs.map((t) => t.dataset.value)).toEqual(["server", "brand", "screens", "layout", "list", "links"])
-    expect(tabs.map((t) => t.dataset.layer)).toEqual(["server", "interface", "interface", "interface", "interface", "links"])
-    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false", "false", "false"])
+    expect(tabs.map((t) => t.dataset.value)).toEqual(["server", "screens", "layout", "links"])
+    expect(tabs.map((t) => t.dataset.layer)).toEqual(["server", "interface", "interface", "links"])
+    expect(tabs.map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false"])
     // every section is an icon with its word under it: nothing is behind a menu or a tooltip
-    expect(tabs.map((t) => t.textContent)).toEqual(["Сервер", "Бренд", "Экраны", "Вёрстка", "Список", "Связи"])
+    expect(tabs.map((t) => t.textContent)).toEqual(["Сервер", "Макет", "Вёрстка", "Связи"])
     expect(q("structure-tab")!.dataset.layer).toBe("server")
     expect(q("map-stub")).not.toBeNull()
-    expect(q("structure-view-tabs")).not.toBeNull()
-    // the rail stands before the content, whose strip holds the views
-    expect(q("structure-tab")!.firstElementChild).toBe(q("structure-rail"))
-    expect(q("structure-header")!.contains(q("structure-view-tabs"))).toBe(true)
+    expect(q("structure-views")).not.toBeNull()
+    // the rail takes no column of its own: it floats over the content, under the strip that holds the views
+    expect(q("structure-stage")!.firstElementChild).toBe(q("structure-rail"))
+    expect(q("structure-rail")!.className).toMatch(/\babsolute\b/)
+    expect(q("structure-header")!.contains(q("structure-views"))).toBe(true)
+  })
+
+  it("hides behind a handle at the edge, stays hidden, and comes back", async () => {
+    await mount()
+    await click(q("structure-rail-hide"))
+    expect(q("structure-rail")).toBeNull()
+    expect(q("map-stub")).not.toBeNull()
+    await remount()
+    expect(q("structure-rail")).toBeNull()
+    await click(q("structure-rail-show"))
+    expect(q("structure-rail")).not.toBeNull()
+    expect(q("structure-rail-show")).toBeNull()
   })
 
   it("the picked section is the one marked", async () => {
@@ -138,12 +150,13 @@ describe("the rail of sections", () => {
 
   it("the interface sections and the links are empty until the project has a client app or design files, and say what makes them appear", async () => {
     await mount()
-    await click(q("structure-mode-brand"))
+    await click(q("structure-mode-layout"))
     expect(q("structure-tab")!.dataset.layer).toBe("interface")
     expect(q("structure-layer-empty")!.dataset.layer).toBe("interface")
     expect(q("map-stub")).toBeNull()
-    // the section is named in the strip over its content
-    expect(q("structure-title")!.textContent).toBe("Бренд")
+    // the rail names the section; there is no strip over its content
+    expect(q("structure-layer-label")!.textContent).toBe("Вёрстка")
+    expect(q("structure-header")).toBeNull()
     await click(q("structure-mode-layout"))
     expect(q("structure-layer-empty")!.dataset.layer).toBe("interface")
     await click(q("structure-layer-links"))
@@ -153,7 +166,7 @@ describe("the rail of sections", () => {
 
   it("the empty interface layer asks the agent to describe the interface", async () => {
     await mount()
-    await click(q("structure-mode-brand"))
+    await click(q("structure-mode-layout"))
     await click(q("structure-layer-ask"))
     expect(h.send).toHaveBeenCalledTimes(1)
     expect(h.send.mock.calls[0]![0]).toBe("c1")
@@ -172,16 +185,6 @@ describe("the rail of sections", () => {
     expect(q("structure-tab")!.dataset.layer).toBe("server")
   })
 
-  it("a client app found in code is enough to fill the layers", async () => {
-    h.view = withClientApp()
-    window.localStorage.setItem("gora:structure:layer:p1", "interface")
-    await mount()
-    expect(q("structure-layer-empty")).toBeNull()
-    // the layer opens on the brand view; the list mode is the existing design list, not a placeholder
-    expect(q("structure-tab")!.dataset.mode).toBe("brand")
-    await click(q("structure-mode-list"))
-    expect(q("design-list-stub")).not.toBeNull()
-  })
 })
 
 describe("the interface layer", () => {
@@ -194,7 +197,6 @@ describe("the interface layer", () => {
         </div>
       )
     }
-    registerDesignMode("brand", { component: View("brand") })
     registerDesignMode("screens", { component: View("screens"), canvas: true, detail: ({ selectedKey, onClose }) => <button type="button" data-testid="detail-stub" data-key={selectedKey} onClick={onClose} /> })
     registerDesignMode("links", { component: View("links"), canvas: true })
     registerDesignMode("layout", { component: View("layout") })
@@ -207,31 +209,15 @@ describe("the interface layer", () => {
     await mount()
   }
 
-  it("opens on the first step that is not approved", async () => {
-    registerStubs()
-    h.design = designSnapshot({ stages: { brand: stage(), ux: stage() } })
-    openInterface()
-    await mount()
-    expect(q("structure-tab")!.dataset.mode).toBe("brand")
-    expect(q("mode-brand")).not.toBeNull()
-    expect(q("structure-mode-brand")!.getAttribute("aria-selected")).toBe("true")
-  })
-
   it("brand approved: opens on the screens; the rail says where each step stands and each opens its section", async () => {
     registerStubs()
     await toInterface()
     expect(q("structure-tab")!.dataset.mode).toBe("screens")
-    expect(q("structure-mode-brand")!.dataset.mark).toBe("done")
     expect(q("structure-mode-screens")!.dataset.mark).toBe("review")
-    expect(q("structure-mode-brand")!.getAttribute("aria-label")).toBe("Бренд: утверждён")
     expect(q("structure-mode-layout")!.getAttribute("aria-label")).toContain("1/3")
-    // a section with nothing to say has no mark
-    expect(q("structure-mode-list")!.dataset.mark).toBeUndefined()
-    await click(q("structure-mode-brand"))
-    expect(q("structure-tab")!.dataset.mode).toBe("brand")
-    expect(window.localStorage.getItem("gora:structure:ifmode:p1")).toBe("brand")
-    // the strip over the content repeats the section and where it stands, in words
-    expect(q("structure-title")!.textContent).toBe("Брендутверждён")
+    await click(q("structure-mode-layout"))
+    expect(q("structure-tab")!.dataset.mode).toBe("layout")
+    expect(window.localStorage.getItem("gora:structure:ifmode:p1")).toBe("layout")
     await click(q("structure-mode-layout"))
     expect(q("structure-tab")!.dataset.mode).toBe("layout")
     expect(q("mode-layout")).not.toBeNull()
@@ -251,16 +237,9 @@ describe("the interface layer", () => {
   it("remembers the interface mode per project", async () => {
     registerStubs()
     await toInterface()
-    await click(document.querySelector('[data-testid="structure-mode-brand"]'))
+    await click(document.querySelector('[data-testid="structure-mode-layout"]'))
     await remount()
-    expect(q("structure-tab")!.dataset.mode).toBe("brand")
-  })
-
-  it("the list mode is the existing design list", async () => {
-    registerStubs()
-    await toInterface()
-    await click(q("structure-mode-list"))
-    expect(q("design-list-stub")).not.toBeNull()
+    expect(q("structure-tab")!.dataset.mode).toBe("layout")
   })
 
   it("the sections count what they hold: screens, built screens, and the layer's own screen → request links", async () => {
@@ -269,7 +248,6 @@ describe("the interface layer", () => {
     await toInterface()
     expect(q("structure-mode-screens")!.dataset.count).toBe("3")
     expect(q("structure-mode-layout")!.dataset.count).toBe("1")
-    expect(q("structure-mode-brand")!.dataset.count).toBe("12")
     expect(q("structure-layer-links")!.dataset.count).toBe("7")
     // the bound actions on the screens (3 + 3 + 3) are not the number: it is the layer's own links, and there is none until they are read
     h.links = undefined
@@ -281,7 +259,7 @@ describe("the interface layer", () => {
     registerStubs()
     h.designPhase = "loading"
     await mount()
-    await click(q("structure-mode-brand"))
+    await click(q("structure-mode-layout"))
     expect(q("structure-design-loading")).not.toBeNull()
     expect(q("structure-layer-empty")).toBeNull()
     expect(q("structure-layer-ask")).toBeNull()
@@ -311,7 +289,7 @@ describe("the interface layer", () => {
     expect(q("structure-detail-wrap")).not.toBeNull()
     await click(q("detail-stub"))
     expect(q("detail-stub")).toBeNull()
-    await click(q("structure-mode-brand"))
+    await click(q("structure-mode-layout"))
     expect(q("structure-body")!.className).toContain("overflow-y-auto")
   })
 
@@ -330,23 +308,7 @@ describe("the interface layer", () => {
     await mount()
     await click(q("structure-layer-links"))
     expect(q("mode-links")).not.toBeNull()
-    expect(q("structure-title")!.textContent).toBe("Связи")
+    expect(q("structure-layer-label")!.textContent).toBe("Связи")
   })
 
-  it("the rare actions of an interface section are named rows of its «⋯» menu; the notes explain the layers", async () => {
-    registerStubs()
-    await toInterface()
-    await click(q("structure-mode-brand"))
-    await click(q("structure-more"))
-    expect(Array.from(q("structure-more-menu")!.querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Импорт из Figma", "Значки и замечания"])
-    await click(q("structure-more-info"))
-    expect(q("structure-info-layers")!.textContent).toContain("Связи")
-  })
-
-  it("a plain server project's info popover has no layers note", async () => {
-    await mount()
-    await click(q("structure-info"))
-    expect(q("structure-legend")).not.toBeNull()
-    expect(q("structure-info-layers")).toBeNull()
-  })
 })

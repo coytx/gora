@@ -146,8 +146,10 @@ const toMode = async (mode: string) => {
     await click(q("structure-branch-manage"))
     return
   }
-  // the views are tabs of the strip, or rows of the panel beside the content where the tab is wide enough for it
-  await click(document.querySelector(`[data-testid="structure-view-tabs"] [data-value="${mode}"], [data-testid="structure-view-list"] [data-value="${mode}"]`))
+  // the views are the rows of one menu
+  await click(q("structure-views"))
+  const word = { map: "Карта", data: "Данные", processes: "Процессы", list: "Список" }[mode]!
+  await click(Array.from(document.querySelectorAll('[data-testid="structure-views-menu"] button')).find((b) => b.textContent!.startsWith(word)) ?? null)
 }
 const type = async (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
@@ -161,52 +163,6 @@ const noCode = { hasSnapshot: false, extractedAt: null, stale: false, stacks: []
 const noPlan = { exists: false, rev: 0, approvedRev: null, approvedAt: null, pendingCount: 0 }
 
 describe("StructureTab: the map is home", () => {
-  it("opens on the map when nothing was saved; the views are icon-and-number tabs, the active one says its word", async () => {
-    await mount()
-    expect(q("map-stub")).not.toBeNull()
-    expect(q("structure-tab")!.dataset.mode).toBe("map")
-    const tabs = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="structure-view-tabs"] [role="tab"]'))
-    expect(tabs.map((r) => r.dataset.value)).toEqual(["map", "data", "processes", "list"])
-    // the number of each tab is what the view holds; the tooltip names the view and says what is counted
-    expect(tabs.map((r) => r.getAttribute("aria-label"))).toEqual(["Карта · 1 часть", "Данные · 2 таблицы", "Процессы · 0 процессов", "Список · 2 действия"])
-    expect(tabs.map((r) => r.getAttribute("aria-selected"))).toEqual(["true", "false", "false", "false"])
-    // only the active tab shows its word beside the number
-    expect(tabs.map((r) => r.textContent)).toEqual(["Карта1", "2", "0", "2"])
-    await toMode("list")
-    const after = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="structure-view-tabs"] [role="tab"]'))
-    expect(after.map((r) => r.textContent)).toEqual(["1", "2", "0", "Список2"])
-    // no separate text switch and no «Ветки» tab
-    expect(document.querySelector('[data-testid="structure-toolbar"] [role="radio"]')).toBeNull()
-    expect(document.querySelector('[data-testid="structure-toolbar"] [data-value="branches"]')).toBeNull()
-  })
-
-  it("the tabs count what the views hold: services (or parts), tables, processes, actions", async () => {
-    h.view = unitsView()
-    h.hidden = [{ id: "a", hidden: false }, { id: "b", hidden: false }, { id: "c", hidden: true }]
-    await mount()
-    expect(counts()).toBe("4 сервиса · 4 таблицы · 2 процесса · 5 действий")
-    // the parts count is not a fifth tab: it is the heading of the «…» menu
-    expect(q("structure-count-parts")).toBeNull()
-    await click(q("structure-parts-menu-button"))
-    expect(q("structure-count-parts")!.textContent).toBe("Части · 4")
-    expect(q("structure-count-parts")!.dataset.count).toBe("4")
-    expect(q("structure-parts-menu-button")!.getAttribute("aria-label")).toBe("Части · 4 · Части: разложить заново или вернуть как было")
-    const tab = (v: string) => document.querySelector<HTMLElement>(`[data-testid="structure-toolbar"] [data-value="${v}"]`)!
-    expect(tab("map").dataset.testid).toBe("structure-count-services")
-    expect(tab("data").dataset.testid).toBe("structure-count-tables")
-    expect(tab("processes").dataset.testid).toBe("structure-count-processes")
-    expect(tab("list").dataset.testid).toBe("structure-count-actions")
-  })
-
-  it("arrow keys move between the tabs", async () => {
-    await mount()
-    const list = q("structure-view-tabs")!
-    await act(async () => void list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })))
-    expect(q("structure-tab")!.dataset.mode).toBe("data")
-    await act(async () => void list.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })))
-    expect(q("structure-tab")!.dataset.mode).toBe("map")
-  })
-
   it("a project with tables and no actions opens on the data view", async () => {
     h.view = sampleView({ items: [fixtureItem("table:orders", { name: "orders", status: "live" }), fixtureItem("table:users", { name: "users", status: "live" })] })
     await mount()
@@ -258,22 +214,6 @@ describe("StructureTab: header and detail layout", () => {
   const widthOf = (width: number) => vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(() => ({ width, height: 600, top: 0, left: 0, right: width, bottom: 600, x: 0, y: 0, toJSON: () => ({}) }))
   afterEach(() => vi.restoreAllMocks())
 
-  it("the right group wraps instead of overflowing: it is not a flex-1 box and sits at the end of the line", async () => {
-    await mount()
-    const actions = q("structure-header-actions")!
-    expect(actions.className).toMatch(/\bflex-wrap\b/)
-    expect(actions.className).toMatch(/\bml-auto\b/)
-    expect(actions.className).toMatch(/\bmin-w-0\b/)
-    expect(actions.className).not.toMatch(/\bflex-1\b/)
-    // the header itself wraps; the counts never truncate
-    expect(q("structure-header")!.className).toMatch(/\bflex-wrap\b/)
-    expect(q("structure-toolbar")!.className).not.toMatch(/truncate/)
-    for (const chip of Array.from(document.querySelectorAll('[data-testid="structure-toolbar"] [data-count]'))) {
-      expect(chip.className).toMatch(/flex-shrink-0/)
-      expect(chip.getAttribute("aria-label")).toBeTruthy()
-    }
-  })
-
   it("the «read from code» line sits in the footer under the canvas, at any width, with the reread icon beside it", async () => {
     for (const width of [500, 900]) {
       widthOf(width)
@@ -286,17 +226,6 @@ describe("StructureTab: header and detail layout", () => {
       root = null
       document.body.innerHTML = ""
     }
-  })
-
-  it("below 480 px the parts menu moves into the info panel and the parts strip joins the header row", async () => {
-    h.view = unitsView()
-    widthOf(380)
-    await mount()
-    expect(q("structure-parts-menu-button")).toBeNull()
-    expect(q("structure-header")!.contains(q("structure-info"))).toBe(true)
-    await click(q("structure-info"))
-    expect(q("structure-info-parts")!.textContent).toContain("Части · 4")
-    expect(q("structure-info-parts")!.querySelector('[data-testid="structure-parts-regroup"]')).not.toBeNull()
   })
 
   it("the detail card is a flex column whose aside fills it and scrolls, also when stacked", async () => {
@@ -426,31 +355,6 @@ describe("StructureTab: plan marks on the cards", () => {
 })
 
 describe("StructureTab: the header", () => {
-  it("says the backend in one sentence and when the code was read", async () => {
-    await mount()
-    expect(counts()).toBe("1 часть · 2 таблицы · 0 процессов · 2 действия")
-    expect(q("structure-view-tabs")!.textContent).toBe("Карта1202")
-    expect(q("structure-read-at")!.textContent).toMatch(/^Код прочитан /)
-    // the rail of sections, then the content: one strip (views, actions, search), body, footer, in that order, and no «⋯» menu of everything
-    expect(Array.from(q("structure-tab")!.children).map((c) => (c as HTMLElement).dataset.testid ?? "")).toEqual(["structure-rail", "structure-main"])
-    const order = Array.from(q("structure-main")!.children).map((c) => (c as HTMLElement).dataset.testid ?? "")
-    expect(order[0]).toBe("structure-header")
-    expect(order[order.length - 1]).toBe("structure-footer")
-    expect(q("structure-header")!.querySelector('[data-testid="structure-toolbar"]')).not.toBeNull()
-    expect(q("structure-tab")!.querySelectorAll('[data-testid="structure-toolbar"]')).toHaveLength(1)
-    expect(q("structure-menu-button")).toBeNull()
-    expect(q("structure-filters")).toBeNull()
-  })
-
-  it("counts the parts the AI made when there are some, and the services of a project that has several", async () => {
-    h.view = sampleView({ aiGroups: { groups: 14, setAt: 1, rev: 1, units: [] } })
-    await mount()
-    expect(counts()).toBe("14 частей · 2 таблицы · 0 процессов · 2 действия")
-    h.view = unitsView()
-    await remount()
-    expect(counts()).toBe("4 сервиса · 4 таблицы · 0 процессов · 5 действий")
-  })
-
   it("shows only deviations, each with its reason; nothing is said about what simply works", async () => {
     await mount()
     const chips = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="structure-deviation-filter"]'))
@@ -656,70 +560,6 @@ describe("StructureTab: states", () => {
     expect(text).not.toContain("ДО написания")
   })
 
-  it("the legend, the reading notes and the scanner gaps are behind one «i» in the header: no legend line in the footer, no «?»", async () => {
-    await mount()
-    expect(q("structure-legend")).toBeNull()
-    expect(q("structure-legend-more")).toBeNull()
-    expect(q("structure-footer")!.querySelector('[data-testid="structure-legend"], [data-testid="structure-warnings"], [data-testid="structure-gaps-signal"]')).toBeNull()
-    expect(q("structure-header")!.contains(q("structure-info"))).toBe(true)
-    expect(document.querySelectorAll('[data-testid="structure-info"]')).toHaveLength(1)
-    await click(q("structure-info"))
-    expect(q("structure-legend")!.dataset.view).toBe("map")
-    expect(q("structure-info-panel")!.contains(q("structure-legend"))).toBe(true)
-    expect(q("structure-legend")!.textContent).toMatch(/плитка — часть или действие.*линия — кто к чему обращается; число — сколько таких связей.*рамка с названием.*пунктир — в плане.*жёлтая точка — не сходится с планом/)
-    // the panel slides out from the right
-    expect(q("structure-info-panel")!.className).toMatch(/slide-in-from-right/)
-    await click(q("structure-info"))
-    await toMode("data")
-    await click(q("structure-info"))
-    expect(q("structure-legend")!.dataset.view).toBe("data")
-    expect(q("structure-legend")!.textContent).toMatch(/плитка — таблица.*линия — одна таблица ссылается на другую.*1 и N.*ключ — главное поле/)
-    await click(q("structure-info"))
-    // the list has no drawing: no legend, and with no notes no icon at all
-    await toMode("list")
-    expect(q("structure-info")).toBeNull()
-  })
-
-  it("reading notes sit in the info panel with their count, only when there are some", async () => {
-    await mount()
-    expect(q("structure-warnings-list")).toBeNull()
-    const view = sampleView()
-    h.view = { ...view, code: { ...view.code, warnings: ["unmounted router"] } }
-    await remount()
-    expect(q("structure-footer")!.contains(q("structure-info"))).toBe(false)
-    await click(q("structure-info"))
-    expect(q("structure-info-panel")!.textContent).toContain("Замечания при чтении кода · 1")
-    expect(q("structure-warnings-list")!.textContent).toContain("unmounted router")
-    // reading notes alone are not scanner gaps: no dot
-    expect(q("structure-info-dot")).toBeNull()
-  })
-
-  it("scanner gaps: no entry and no dot when there are none; open ones show a count dot on the «i» and «Чего не видит сканер · N» in its panel, which opens the gaps and closes", async () => {
-    await mount()
-    expect(q("structure-info-dot")).toBeNull()
-    await click(q("structure-info"))
-    expect(q("structure-gaps-signal")).toBeNull()
-    await click(q("structure-info"))
-    h.gaps = { gaps: [], open: 3 }
-    await remount()
-    expect(q("structure-info-dot")!.textContent).toBe("")
-    expect(q("structure-info-dot")!.className).toMatch(/amber/)
-    expect(q("structure-info")!.getAttribute("aria-label")).toContain("сканер не видит 3")
-    expect(q("structure-info")!.dataset.gaps).toBe("3")
-    expect(q("gaps-stub")).toBeNull()
-    await click(q("structure-info"))
-    expect(q("structure-gaps-signal")!.textContent).toBe("Чего не видит сканер · 3")
-    await click(q("structure-gaps-signal"))
-    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
-    expect(q("gaps-stub")!.dataset.project).toBe("p1")
-    expect(q("map-stub")).toBeNull()
-    // the panel closed itself
-    expect(q("structure-gaps-signal")).toBeNull()
-    await click(q("gaps-stub"))
-    expect(q("map-stub")).not.toBeNull()
-    expect(q("structure-info-dot")).not.toBeNull()
-  })
-
   it("hidden processes: a quiet line under the processes, only when there are some", async () => {
     await mount()
     await toMode("processes")
@@ -896,38 +736,10 @@ describe("StructureTab: sorting by meaning", () => {
     expect(h.openHelper).toHaveBeenCalledWith("run-1")
   })
 
-  it("the suggestion is made once: the cross puts it away for good, the action stays in «…» by the parts", async () => {
-    h.view = bigView(41)
-    await mount()
-    await click(q("structure-parts-later"))
-    expect(q("structure-parts-suggestion")).toBeNull()
-    await remount()
-    expect(q("structure-parts-suggestion")).toBeNull()
-    await openPartsMenu()
-    expect(q("structure-parts-regroup")!.textContent).toBe("Разложить по смыслу (ИИ, ~1 мин)")
-    expect(q("structure-parts-reset")).toBeNull()
-  })
-
   it("no suggestion at 40 actions or fewer", async () => {
     h.view = bigView(40)
     await mount()
     expect(q("structure-parts-suggestion")).toBeNull()
   })
 
-  it("once parts exist they just exist: no suggestion; sorting again and putting back live in «…» next to the parts count", async () => {
-    h.view = bigView(60, { aiGroups: grouped })
-    await mount()
-    expect(q("structure-parts-suggestion")).toBeNull()
-    expect(q("structure-header")!.contains(q("structure-parts-menu-button"))).toBe(true)
-    await openPartsMenu()
-    expect(q("structure-parts-regroup")!.textContent).toBe("Разложить заново (ИИ, ~1 мин)")
-    await click(q("structure-parts-regroup"))
-    expect(String((h.jobStart.mock.calls[0]![0] as { prompt: string }).prompt)).toContain("set_groups")
-    expect(h.send).not.toHaveBeenCalled()
-    await openPartsMenu()
-    expect(q("structure-parts-reset")!.textContent).toBe("Вернуть части по адресам из кода")
-    await click(q("structure-parts-reset"))
-    expect(h.resetGroups).toHaveBeenCalledWith({ projectId: "p1" })
-    expect(h.invalidate).toHaveBeenCalled()
-  })
 })

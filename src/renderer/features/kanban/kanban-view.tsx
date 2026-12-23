@@ -33,7 +33,7 @@ import { isMissingProcedureError } from "../agents/lib/chat-meta"
 import type { KanbanCardData } from "./components/kanban-card"
 import { deriveWorkspaceStatus } from "./lib/derive-status"
 import { useStableCards } from "./lib/stable-cards"
-import { mergeNeedsInput, mergeWorking } from "./lib/merge-activity"
+import { mergeNeedsInput, mergeWorking, taskOutcomes } from "./lib/merge-activity"
 import { openBoardCard } from "./lib/open-card"
 import { useOpenChat } from "../sidebar/use-open-chat"
 import { useBackgroundTasks } from "../background-tasks/use-background-tasks"
@@ -241,6 +241,9 @@ export function KanbanView() {
     [loadingSubChats, activity],
   )
 
+  // Tasks that failed, were cancelled or stalled (only the server knows)
+  const outcomes = useMemo(() => taskOutcomes(activity), [activity])
+
   // Build kanban cards from workspaces (chats) + drafts
   const rawCards = useMemo(() => {
     const result: KanbanCardData[] = []
@@ -273,7 +276,9 @@ export function KanbanView() {
       for (const chat of chats) {
         const project = projectsMap.get(chat.projectId)
 
+        const outcome = outcomes.get(chat.id)
         const status = deriveWorkspaceStatus(chat.id, {
+          workspacesUnfinished: outcome && outcome !== "stalled" ? outcomes : undefined,
           workspacesLoading,
           workspacesWithPendingQuestions,
           workspacesWithPendingApprovals,
@@ -289,6 +294,8 @@ export function KanbanView() {
           branch: chat.branch,
           mode: "agent",
           status,
+          // «Зависла» stays on a running card; how a task ended shows only once nothing runs in its chat
+          outcome: outcome === "stalled" || status === "unfinished" ? outcome : undefined,
           hasUnseenChanges: unseenChanges.has(chat.id),
           hasPendingPlan: workspacesWithPendingApprovals.has(chat.id),
           hasPendingQuestion: workspacesWithPendingQuestions.has(chat.id),
@@ -303,7 +310,7 @@ export function KanbanView() {
     }
 
     return result
-  }, [chats, drafts, projectsMap, workspacesLoading, workspacesWithPendingQuestions, workspacesWithPendingApprovals, unseenChanges, workspaceFileStats, pinnedChatIds, selectedChatIds])
+  }, [chats, drafts, projectsMap, workspacesLoading, workspacesWithPendingQuestions, workspacesWithPendingApprovals, outcomes, unseenChanges, workspaceFileStats, pinnedChatIds, selectedChatIds])
   // The main agent's sub-agents (Hub chat): their own cards, apart from the project chats and from the Gora project tasks
   const hub = trpc.chats.hubId.useQuery(undefined, { staleTime: 5 * 60_000, retry: false })
   const hubChatId = hub.data?.id ?? null

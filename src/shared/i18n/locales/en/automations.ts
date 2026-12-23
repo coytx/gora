@@ -116,6 +116,7 @@ export const automations: Messages<typeof ru> = {
     modelHubNote: "In the Hub the model comes from settings: Models → Assistant.",
     modelPick: "Default model",
     modelFallback: "If the chosen model is out of its limit, the run goes to the next one available.",
+    modelPinned: "A picked model is never replaced: if it is out of its limit or not connected, nothing runs and the run is recorded as failed.",
     delivery: "Report the result",
     deliveryNote: "The result always stays in the chat.",
     desktop: "Notification on the computer",

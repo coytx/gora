@@ -77,6 +77,16 @@ describe.skipIf(!process.versions.electron)("plugin hooks in an API-agent turn",
   afterEach(() => runs.setRunRegistry(null))
   afterAll(() => { db.closeDatabase(); rmSync(profileRoot, { recursive: true, force: true }) })
 
+  it("sends the model the text behind the owner's tokens, in this message and in earlier ones", async () => {
+    const quote = (text: string) => `@[quote:q:${Buffer.from(text).toString("base64")}]`
+    await run({ prompt: `${quote("first selection")} explain` })
+    await run({ prompt: `${quote("second selection")} fix this` })
+    const users = fakes.requests[1]!.body.messages.filter((message: any) => message.role === "user").map((message: any) => String(message.content))
+    expect(users[0]).toContain("> first selection")
+    expect(users[1]).toContain("> second selection")
+    expect(users.join()).not.toContain("@[")
+  })
+
   it("adds a UserPromptSubmit hook's context to the prompt the model gets", async () => {
     fakes.hooks = [hook("UserPromptSubmit", "echo 'Project rule: answer in one line'")]
     const { finished } = await run()

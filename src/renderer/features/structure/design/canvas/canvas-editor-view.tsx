@@ -1,10 +1,14 @@
 "use client"
 
+import { arrangeKit, isUiKitBoard, UI_KIT_PAGE } from "../../../../../shared/design-canvas/uikit"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react"
+import { flushSync } from "react-dom"
+import { FarBoard, onIdle, pictureOf, type FarPicture } from "./far-board"
 import { ancestorLin, boundsOf, clampZoom, dragGesture, fitView, HANDLES, handlePoints, measureBoxes, parentSpaceDelta, worldToScreen, zoomAt, type Box, type Guide, type Handle, type View } from "../../../../../shared/design-canvas/geometry"
 import { setFields, setText } from "../../../../../shared/design-canvas/edit"
 import type { Board, CanvasDocument, CanvasNode } from "../../../../../shared/design-canvas/model"
-import { flattenResolved, renderBoard, resolveBoard, type RNode } from "../../../../../shared/design-canvas/render"
+import { flattenResolved, resolveBoard, type RenderOptions, type RNode } from "../../../../../shared/design-canvas/render"
+import { arrangeSections, placeInSection, SECTION_TOP, sectionAt, sectionFrames, sectionNameOf, tidySection, type Placement, type SectionBoard } from "../../../../../shared/design-canvas/sections"
 import type { CanvasTheme } from "../../../../../shared/design-canvas/tokens"
 import { isIdentity, linOf, type Lin } from "../../../../../shared/design-canvas/transform"
 import { colorResolver } from "../../../../../shared/design-canvas/variables"
@@ -14,11 +18,14 @@ import { cn } from "../../../../lib/utils"
 import { headerBtn, headerIcon, MenuLine, MenuRow, TextMenu } from "../../text-menu"
 import { buildAskMessage } from "./ask-message"
 import { boardQaLines } from "./board-qa"
+import { useBoardSizes } from "./board-sizes"
 import { BottomBar, type Tool } from "./bottom-bar"
 import { BoardChecks, BoardPanel, Inspector } from "./inspector"
 import { LayersPanel } from "./layers-panel"
 import { distanceMarks, type Mark } from "./measure"
 import { RNodeView } from "./rnode-react"
+import { SectionFrames, SectionPanel, SectionsGlyph } from "./sections-ui"
+import { TreeCache, type DrawInputs } from "./tree-cache"
 import { applyBindOp, applyLinkOp, bindOf, labelOfNode, overviewArrows, readLinks, type BindOp, type BindSuggestion, type LinkBox, type LinkFinding, type LinkOp, type OpResult } from "../../../../../shared/design-canvas/links"
 import { DataPanel, type EndpointOption } from "./data-panel"
 import { LinksOverlay } from "./links-overlay"
@@ -62,9 +69,21 @@ export interface CanvasEditorViewProps {
   onApprove?: (boardId: string, approved: boolean) => void
   /** A new empty screen of a device size. */
   onAddBoard?: (board: Board) => void
-  /** Rare actions of the host, as rows at the end of the «⋯» menu, and the popovers they open (rendered at the menu button). */
-  menuActions?: ReadonlyArray<{ id: string; label: string; onSelect: () => void }>
-  menuPopovers?: ReactNode
+  /** Boards get another place or section; kept at once (it changes no drawing). Without it the sections are only shown. */
+  onPlace?: (moves: Placement[]) => void
+  /** Under what the measured sizes of the boards are remembered (the project). */
+  sizesKey?: string
+  /** The host's own tools: a floating column under the toolbar at the right. */
+  tools?: ReactNode
+  /** The host shows a panel of its own at the right (the brand): the inspector stays folded meanwhile; asking for it calls `onTakeRight`. */
+  rightTaken?: boolean
+  onTakeRight?: () => void
+  /** Where to stand now: a board or a page asked for by another section; `onFocused` takes it off. */
+  focus?: { board?: string; page?: string } | null
+  onFocused?: () => void
+  /** The rail of sections of the host: it floats over the canvas under «Слои» and takes `railRoom` px of its left edge from a fit. */
+  rail?: ((place: string) => ReactNode) | null
+  railRoom?: number
   /** What an agent just drew, with the way to take it back. */
   agent?: { text: string; onUndo: () => void } | null
 }
@@ -73,6 +92,14 @@ const isFlowParent = (p: CanvasNode | undefined): boolean => isFlowNode(p)
 const DEVICE_SIZES = { phone: { dev: "m390", w: 390, h: 844 }, web: { dev: "web1200", w: 1200, h: 800 }, tablet: { dev: "t768", w: 768, h: 1024 } } as const
 type DeviceKind = keyof typeof DEVICE_SIZES
 const kindOf = (dev: string | undefined): DeviceKind => (dev?.startsWith("web") ? "web" : dev?.startsWith("t") ? "tablet" : "phone")
+/** The device of a board: what its header says, else its width (a screen drawn at 1440 carries no key). */
+const kindOfBoard = (b: Board): DeviceKind => { const w = b.nodes[0]?.w ?? 0; return b.header.dev ? kindOf(b.header.dev) : w >= 1000 ? "web" : w >= 600 ? "tablet" : "phone" }
+/** What a screen whose height nobody knows yet is taken for: tall, so it is drawn rather than missed. */
+const GUESSED_HEIGHT = 3600
+/** At most about this many elements are put into the page in one go while boards come into sight. */
+const NODES_AT_ONCE = 700
+/** Screens drawn anew in one go after an element they share changed. */
+const REDRAWN_AT_ONCE = 2
 const DEVICE_ICON: Record<DeviceKind, typeof Smartphone> = { phone: Smartphone, tablet: Laptop, web: Monitor }
 /** Below this width of the editor (a phone, a narrow dock) the side panels stop taking room from the canvas: they open over it. */
 const COMPACT_BELOW = 720
@@ -87,6 +114,15 @@ function readPanels(): Panels {
 }
 /** Boards this far (screen px) outside the viewport are still drawn, so a pan never shows an empty frame. */
 const DRAW_MARGIN = 240
+/** Below this scale no text of a board can be read: it is drawn as a few flat boxes. By the scale, so the sizes of one screen look alike. */
+const FAR_ZOOM = 0.16
+/** Screens out of sight that stay drawn. */
+const KEPT_BOARDS = 4
+/** The step of the dots behind the boards, in canvas pixels; far out only every fourth dot is left. */
+const gridStep = (zoom: number): number => { let s = zoom * 24; while (s < 10) s *= 4; return s }
+const gridTransform = (v: View): string => { const s = gridStep(v.zoom); return `translate(${((v.x % s) + s) % s}px, ${((v.y % s) + s) % s}px)` }
+const placeGrid = (el: HTMLElement, v: View): void => { const s = gridStep(v.zoom); el.style.transform = gridTransform(v); el.style.left = el.style.top = `${-s}px`; el.style.backgroundSize = `${s}px ${s}px` }
+const worldTransform = (v: View): string => `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`
 const MIN_SIDE = 16
 const round2 = (v: number): number => Math.round(v * 100) / 100
 /** An id inside a quoted attribute selector. */
@@ -137,7 +173,9 @@ interface PanGesture { k: "pan"; startX: number; startY: number; view: View; tap
 interface PinchGesture { k: "pinch"; dist: number; mid: { x: number; y: number }; view: View }
 interface MarqueeGesture { k: "marquee"; startX: number; startY: number; only: string | null; base: string[]; clickId: string | null; moved: boolean; info: Array<{ boardId: string; kids: string[] }> }
 interface CreateGesture { k: "create"; kind: ShapeKind; boardId: string; parent: string; origin: { x: number; y: number }; start: { x: number; y: number }; box: Box | null; startX: number; startY: number }
-type Gesture = DragGesture | PanGesture | PinchGesture | MarqueeGesture | CreateGesture
+/** A section carried by its name: its boards and its frame are shifted on screen, and placed when it is let go. */
+interface SectionGesture { k: "section"; name: string; startX: number; startY: number; moved: boolean }
+type Gesture = SectionGesture | DragGesture | PanGesture | PinchGesture | MarqueeGesture | CreateGesture
 
 /** The module holds the copied nodes (the clipboard of the canvas); a paste may land in another board. */
 let canvasClip: Clip | null = null
@@ -179,6 +217,17 @@ function applyItems(base: Board, items: readonly Item[], from: Box, to: Box, res
   return next
 }
 
+const componentBoards = new WeakMap<Board, boolean>()
+/** Whether other boards may draw from this one (it holds a component); asked once per board object. */
+const holdsComponents = (b: Board): boolean => {
+  let v = componentBoards.get(b)
+  if (v === undefined) { v = b.nodes.some((n) => n.type === "COMPONENT" || n.type === "COMPONENT_SET"); componentBoards.set(b, v) }
+  return v
+}
+
+/** The page a board is shown on: a board of components belongs to the UI kit wherever its file lies. */
+const pageOf = (b: Board): string => (isUiKitBoard(b) ? UI_KIT_PAGE : b.header.page)
+
 /**
  * The canvas editor, laid out like a design tool: on the left one panel (the pages, then the screens of the picked page as a tree
  * whose rows unfold into their layers); the canvas in the middle with nothing over it but a strip in its top right corner (the zoom,
@@ -193,15 +242,47 @@ function applyItems(base: Board, items: readonly Item[], from: Box, to: Box, res
 export function CanvasEditorView(p: CanvasEditorViewProps) {
   const t = useT()
   const ke = (s: string, v?: Record<string, string | number>) => t(`structure.designCanvasEditor.${s}`, v)
-  const { doc, theme } = p
-  const pages = doc.index.pages.filter((pg) => doc.boards.some((b) => b.header.page === pg.id))
+  const { theme } = p
+  /** How large a board comes out whose size its content decides (the elements of the kit, most screens an agent drew): only the drawing knows. */
+  const [sizes, noteSizes] = useBoardSizes(p.sizesKey)
+  /** A board of the kit at its place, the same object while neither changes: a new one would count as a change of every screen that uses it. */
+  const arranged = useRef(new Map<string, { from: Board; x: number; y: number; board: Board }>())
+  // the UI kit is laid out here, not by the coordinates in its files: those come from several pages
+  const doc = useMemo(() => {
+    const kit = p.doc.boards.filter(isUiKitBoard)
+    if (kit.length === 0) return p.doc
+    const at = arrangeKit(kit.map((b) => {
+      const r = b.nodes[0], drawn = sizes.get(b.header.id)
+      return { id: b.header.id, name: b.header.name, w: r?.w ?? drawn?.w ?? 0, h: r?.h ?? drawn?.h ?? 200, sheet: r?.type !== "COMPONENT" && r?.type !== "COMPONENT_SET" }
+    }))
+    return { ...p.doc, boards: p.doc.boards.map((b) => {
+      const xy = at.get(b.header.id)
+      if (!xy) return b
+      const old = arranged.current.get(b.header.id)
+      if (old && old.from === b && old.x === xy.x && old.y === xy.y) return old.board
+      const board = { ...b, header: { ...b.header, ...xy } }
+      arranged.current.set(b.header.id, { from: b, ...xy, board })
+      return board
+    }) }
+  }, [p.doc, sizes])
+  /** An edited element of the kit keeps in its file the place it had there. */
+  const unplaced = (id: string, next: Board): Board => {
+    const own = p.doc.boards.find((b) => b.header.id === id)
+    return own && isUiKitBoard(own) ? { ...next, header: { ...next.header, x: own.header.x, y: own.header.y } } : next
+  }
+  // the UI kit has a page of its own, also when its components were drawn among the screens; it stands there empty until the first one
+  const pages = useMemo(() => [
+    ...doc.index.pages.filter((pg) => pg.id !== UI_KIT_PAGE && doc.boards.some((b) => pageOf(b) === pg.id)),
+    // a project drawn with Gora's own components has their page already: an empty second one would only confuse
+    ...(doc.boards.some((b) => b.header.page === "kit") && !doc.boards.some(isUiKitBoard) ? [] : [{ id: UI_KIT_PAGE, name: t("structure.designCanvasEditor.uiKit"), dir: UI_KIT_PAGE }]),
+  ], [doc.index.pages, doc.boards, t])
   const [pageId, setPageId] = useState<string>(() => pages[0]?.id ?? "")
   const page = pages.find((pg) => pg.id === pageId) ?? pages[0]
-  const pageBoards = useMemo(() => doc.boards.filter((b) => b.header.page === page?.id), [doc.boards, page?.id])
-  const kinds = useMemo(() => [...new Set(pageBoards.map((b) => kindOf(b.header.dev)))], [pageBoards])
+  const pageBoards = useMemo(() => doc.boards.filter((b) => pageOf(b) === page?.id), [doc.boards, page?.id])
+  const kinds = useMemo(() => [...new Set(pageBoards.map(kindOfBoard))], [pageBoards])
   const [device, setDevice] = useState<DeviceKind | "all">("all")
   const deviceNow = device !== "all" && kinds.includes(device) ? device : "all"
-  const boards = useMemo(() => (deviceNow === "all" ? pageBoards : pageBoards.filter((b) => kindOf(b.header.dev) === deviceNow)), [pageBoards, deviceNow])
+  const boards = useMemo(() => (deviceNow === "all" ? pageBoards : pageBoards.filter((b) => kindOfBoard(b) === deviceNow)), [pageBoards, deviceNow])
   // the list reads like the canvas does: rows top to bottom, each left to right (the files' own order says nothing to the owner)
   const listBoards = useMemo(() => [...boards].sort((a, b) => a.header.y - b.header.y || a.header.x - b.header.x), [boards])
   const [view, setView] = useState<View>(p.initialView ?? { x: 0, y: 0, zoom: 1 })
@@ -231,10 +312,20 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const [inspTab, setInspTab] = useState<"props" | "checks">("props")
   const touches = useRef(new Map<number, { x: number; y: number }>())
   const viewport = useRef<HTMLDivElement | null>(null)
+  const world = useRef<HTMLDivElement | null>(null)
+  const grid = useRef<HTMLDivElement | null>(null)
+  const cover = useRef<HTMLDivElement | null>(null)
+  /** Everything over the boards that is placed in the canvas' own pixels: the selection, the guides, the notes. */
+  const overlay = useRef<HTMLDivElement | null>(null)
   const boardEls = useRef(new Map<string, HTMLElement>())
+  const probeEl = useRef<HTMLDivElement | null>(null)
   const gesture = useRef<Gesture | null>(null)
   const space = useRef(false)
   const fitKey = useRef("")
+  const [pickedSection, setPickedSection] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState<string | null>(null)
+  /** Sections folded or unfolded in the list by hand. */
+  const [sectionFolds, setSectionFolds] = useState<ReadonlyMap<string, boolean>>(new Map())
   const [linkMode, setLinkMode] = useState(!!p.initialLinks)
   const [selectedLink, setSelectedLink] = useState<string | null>(p.initialLinkSelection ?? null)
   const [pickThen, setPickThen] = useState<{ run: (boardId: string) => void } | null>(null)
@@ -242,29 +333,53 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
 
   const live = useCallback((b: Board): Board => (preview && preview.header.id === b.header.id ? preview : b), [preview])
   const liveBoards = useMemo(() => doc.boards.map((b) => live(b)), [doc.boards, live])
-  const docLive = useMemo(() => ({ boards: liveBoards, variables: doc.variables }), [liveBoards, doc.variables])
-  const options = useMemo(() => ({ theme, doc: docLive, media: (src: string) => p.media[src], fonts: p.fonts }), [theme, docLive, p.media, p.fonts])
   const resolver = useMemo(() => colorResolver(doc.variables, theme), [doc.variables, theme])
 
-  // a board's tree is built once per change and only when the board is near the viewport (a canvas of hundreds of screens stays light)
-  const trees = useRef<{ options: unknown; map: Map<string, { board: Board; tree: RNode }> }>({ options: null, map: new Map() })
+  // a board's drawing is built once per change it can show and only when the board is near the viewport (see TreeCache)
+  const drawings = useRef<TreeCache | null>(null)
+  drawings.current ??= new TreeCache()
+  const inputs: DrawInputs = { boards: liveBoards, variables: doc.variables, theme, media: p.media, fonts: p.fonts }
+  /** Work left for the next idle moment: boards to put into the page, drawings to bring up to date. */
+  let waiting = 0
+  let drawNow = REDRAWN_AT_ONCE
+  // one element of the kit stands on many screens: when it changes they follow a few at a time, and show what they showed until then
   const treeFor = (b: Board): RNode => {
-    const c = trees.current
-    if (c.options !== options) { c.options = options; c.map.clear() }
     const lb = live(b)
-    const hit = c.map.get(b.header.id)
-    if (hit && hit.board === lb) return hit.tree
-    const tree = renderBoard(lb, options)
-    c.map.set(b.header.id, { board: lb, tree })
-    return tree
+    const before = size.w > 0 && b.header.id !== selectedBoardId ? drawings.current!.outdated(lb, inputs) : null
+    if (before && drawNow <= 0) { waiting++; return before }
+    if (before) drawNow--
+    return drawings.current!.tree(lb, inputs)
   }
+  const optionsFor = (b: Board): RenderOptions => drawings.current!.options(live(b), inputs)
+  const drawnSize = (b: Board): { w: number; h: number } => {
+    const root = b.nodes[0], known = sizes.get(b.header.id)
+    return { w: root?.w ?? known?.w ?? 0, h: root?.h ?? (known?.h || (pageOf(b) === UI_KIT_PAGE ? 0 : GUESSED_HEIGHT)) }
+  }
+  /** Its size comes from its content and it was not drawn yet: it is drawn wherever it stands, to learn it. */
+  const unmeasured = (b: Board): boolean => pageOf(b) === UI_KIT_PAGE && !sizes.has(b.header.id)
   const isVisible = (b: Board): boolean => {
-    if (size.w <= 0 || size.h <= 0) return true
+    if (size.w <= 0 || size.h <= 0 || unmeasured(b)) return true
     const lb = live(b)
     const x0 = view.x + lb.header.x * view.zoom, y0 = view.y + lb.header.y * view.zoom
-    const x1 = x0 + (lb.nodes[0]?.w ?? 0) * view.zoom, y1 = y0 + (lb.nodes[0]?.h ?? 0) * view.zoom
+    const x1 = x0 + drawnSize(lb).w * view.zoom, y1 = y0 + drawnSize(lb).h * view.zoom
     return x1 > -DRAW_MARGIN && x0 < size.w + DRAW_MARGIN && y1 > -DRAW_MARGIN && y0 < size.h + DRAW_MARGIN
   }
+
+  // the boards on screen, plus the few last seen: drawing a big screen anew each time it comes back into sight stopped a pan for a moment
+  const recent = useRef<string[]>([])
+  const seen = boards.filter(isVisible).map((b) => b.header.id)
+  const drawn = new Set([...seen, ...recent.current.filter((id) => !seen.includes(id)).slice(0, KEPT_BOARDS)])
+  useEffect(() => { recent.current = [...drawn] })
+  const isDrawn = (b: Board): boolean => drawn.has(b.header.id)
+
+  // zoomed far out, a board nobody works on is a flat picture taken from its own drawing: the cost of a step no longer grows with
+  // its elements. The picture belongs to one tree object, so any change of the board draws it whole again.
+  const farPictures = useRef(new WeakMap<RNode, FarPicture>())
+  /** Boards shown as pictures now: after zooming in they turn back into trees one per idle moment. */
+  const stood = useRef(new Set<string>())
+  /** Boards a pointer is working on: whole until it is let go. */
+  const opened = useRef(new Set<string>())
+  const [, setFarTick] = useState(0)
 
   // the board the selection lives in (or the last one picked, or the first one): its layers and boxes
   const selectedBoardId = useMemo(() => {
@@ -277,7 +392,11 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     return boards.find((b) => b.header.id === activeId)?.header.id ?? listBoards[0]?.header.id ?? null
   }, [sel, boards, listBoards, activeId])
   const activeBoard = boards.find((b) => b.header.id === selectedBoardId)
-  const resolved = useMemo(() => (activeBoard ? flattenResolved(resolveBoard(live(activeBoard), options)) : []), [activeBoard, live, options])
+  const activeLive = activeBoard ? live(activeBoard) : null
+  const activeOptions = activeBoard ? optionsFor(activeBoard) : null
+  // by what it is made of, not by the board object: a board that only moved has the same layers
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const resolved = useMemo(() => (activeLive && activeOptions ? flattenResolved(resolveBoard(activeLive, activeOptions)) : []), [activeLive?.nodes, activeOptions])
   const byId = useMemo(() => new Map(resolved.map((r) => [r.n.id, r])), [resolved])
   const selNodes = useMemo(() => sel.map((id) => byId.get(id)).filter((r): r is Resolved => !!r), [sel, byId])
   const primary = selNodes[0]
@@ -290,7 +409,55 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const transformed = selNodes.some((r, i) => !isIdentity(lins[i]!) || !isIdentity(linOf(r.n)))
   const flowSel = selNodes.map((r) => isFlowParent(r.parent ? byId.get(r.parent)?.n : undefined) && r.n.layoutPositioning !== "ABSOLUTE")
 
-  const select = useCallback((ids: string[], boardId?: string | null) => { setSel(ids); if (boardId) setActiveId(boardId) }, [])
+  const select = useCallback((ids: string[], boardId?: string | null) => { setSel(ids); setPickedSection(null); if (boardId) setActiveId(boardId) }, [])
+
+  // ---- sections: the boards that belong together stand in one named frame (shared/design-canvas/sections) ----
+  const spotOf = (b: Board): SectionBoard => ({ id: b.header.id, name: b.header.name, x: b.header.x, y: b.header.y, w: drawnSize(b).w, h: b.nodes[0]?.h ?? sizes.get(b.header.id)?.h ?? 0, section: b.header.section, screen: b.header.screen })
+  const onKit = page?.id === UI_KIT_PAGE || page?.id === "kit"
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const spots = useMemo(() => (onKit ? [] : pageBoards.map(spotOf)), [onKit, pageBoards, sizes])
+  const shownSpots = useMemo(() => (deviceNow === "all" ? spots : spots.filter((x) => boards.some((b) => b.header.id === x.id))), [spots, boards, deviceNow])
+  const frames = useMemo(() => sectionFrames(shownSpots), [shownSpots])
+  const sectionCounts = useMemo(() => { const m = new Map<string, number>(); for (const x of shownSpots) if (x.section) m.set(x.section, (m.get(x.section) ?? 0) + 1); return m }, [shownSpots])
+  const canPlace = !p.readOnly && !!p.onPlace && !onKit
+  const pickSection = (name: string | null) => { setSel([]); setPickedSection(name) }
+  /** A name no other section of the page has. */
+  const freeSection = (name: string): string => { let out = name.slice(0, 116); for (let i = 2; frames.has(out); i++) out = `${name.slice(0, 116)} ${i}`; return out }
+  const renameSection = (from: string, to: string) => {
+    if (!canPlace || to === from) return
+    const name = freeSection(to)
+    p.onPlace!(spots.filter((x) => x.section === from).map((x) => ({ id: x.id, x: x.x, y: x.y, section: name })))
+    setPickedSection((cur) => (cur === from ? name : cur))
+  }
+  const dissolveSection = (name: string) => { if (canPlace) p.onPlace!(spots.filter((x) => x.section === name).map((x) => ({ id: x.id, x: x.x, y: x.y, section: null }))); setPickedSection(null) }
+  /** A board into a section by its name, out of all of them, or into a new one of its own. */
+  const putInSection = (id: string, name: string | null) => {
+    const spot = spots.find((x) => x.id === id)
+    if (!canPlace || !spot || (spot.section ?? null) === name) return
+    p.onPlace!(name === null ? [{ id, x: spot.x, y: spot.y, section: null }] : placeInSection(spots, id, name))
+  }
+  // «Разложить по секциям» needs to know how far every screen reaches: those nobody drew yet are drawn out of sight, one per idle moment.
+  // A page that has sections learns it the same way, unhurriedly: its frames must reach around their boards
+  const [arranging, setArranging] = useState(false)
+  const [probe, setProbe] = useState<string | null>(null)
+  const unknown = onKit || !(arranging || frames.size) ? [] : pageBoards.filter((b) => b.nodes[0]?.h === undefined && !sizes.has(b.header.id))
+  useEffect(() => {
+    if (unknown.length === 0) {
+      if (probe) setProbe(null)
+      if (!arranging) return
+      setArranging(false)
+      const moves = arrangeSections(spots)
+      if (moves.length) p.onPlace?.(moves)
+      fitKey.current = "arranged"
+      return
+    }
+    if (probe && unknown.some((b) => b.header.id === probe)) return
+    const next = unknown[0]!.header.id
+    if (arranging) return onIdle(() => setProbe(next))
+    let idle: (() => void) | undefined
+    const timer = window.setTimeout(() => { idle = onIdle(() => setProbe(next)) }, 500)
+    return () => { window.clearTimeout(timer); idle?.() }
+  })
 
   // ---- the frame of the editor: how wide it is, which panels stand open ----
   useLayoutEffect(() => {
@@ -304,8 +471,10 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   }, [])
   const compact = rootW > 0 && rootW < COMPACT_BELOW
   const leftOpen = compact ? sheet === "left" : panels.left ?? true
-  const rightOpen = compact ? low : panels.right ?? (rootW === 0 || rootW >= INSPECTOR_FROM)
+  const rightWanted = compact ? low : panels.right ?? (rootW === 0 || rootW >= INSPECTOR_FROM)
+  const rightOpen = rightWanted && !p.rightTaken
   const togglePanel = (side: "left" | "right") => {
+    if (side === "right" && p.rightTaken) { p.onTakeRight?.(); if (rightWanted) return }
     if (compact) { if (side === "left") setSheet((cur) => (cur ? null : "left")); else setLow((on) => !on); return }
     const next = { ...panels, [side]: !(side === "left" ? leftOpen : rightOpen) }
     setPanels(next)
@@ -321,8 +490,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
 
   // ---- links mode: the transitions of every board as arrows, the panels of the selected element ----
   const boardBoxOf = useCallback((id: string): LinkBox | null => { const b = liveBoards.find((x) => x.header.id === id); return b ? { x: b.header.x, y: b.header.y, w: b.nodes[0]?.w ?? 0, h: b.nodes[0]?.h ?? 0 } : null }, [liveBoards])
-  const allLinks = useMemo(() => (linkMode ? readLinks({ boards: liveBoards.filter((b) => b.header.page === page?.id) }) : []), [linkMode, liveBoards, page?.id])
-  const drawnKey = boards.filter(isVisible).map((b) => b.header.id).join(",")
+  const allLinks = useMemo(() => (linkMode ? readLinks({ boards: liveBoards.filter((b) => pageOf(b) === page?.id) }) : []), [linkMode, liveBoards, page?.id])
+  const drawnKey = boards.filter(isDrawn).map((b) => b.header.id).join(",")
   useLayoutEffect(() => {
     if (!linkMode) { setLinkBoxes((m) => (m.size ? new Map() : m)); return }
     const next = new Map<string, LinkBox>()
@@ -336,11 +505,11 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     // the boxes are re-measured when a board is drawn, the links or the zoom change (a pan moves nothing in board units)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkMode, allLinks, liveBoards, view.zoom, size.w, drawnKey])
-  const arrows = useMemo(() => overviewArrows(allLinks, { board: boardBoxOf, node: (b, n) => linkBoxes.get(`${b}|${n}`) ?? null, all: () => liveBoards.filter((b) => b.header.page === page?.id).flatMap((b) => { const box = boardBoxOf(b.header.id); return box ? [box] : [] }), unit: 1 / view.zoom }), [allLinks, boardBoxOf, linkBoxes, liveBoards, page?.id, view.zoom])
+  const arrows = useMemo(() => overviewArrows(allLinks, { board: boardBoxOf, node: (b, n) => linkBoxes.get(`${b}|${n}`) ?? null, all: () => liveBoards.filter((b) => pageOf(b) === page?.id).flatMap((b) => { const box = boardBoxOf(b.header.id); return box ? [box] : [] }), unit: 1 / view.zoom }), [allLinks, boardBoxOf, linkBoxes, liveBoards, page?.id, view.zoom])
   const danglingMarks = useMemo(() => allLinks.flatMap((l) => { const box = l.dangling ? linkBoxes.get(`${l.board}|${l.node}`) : undefined; return box ? [{ id: l.id, label: l.nodeName, box }] : [] }), [allLinks, linkBoxes])
   const commitOp = (r: OpResult): string | null => {
     if (!r.ok) return r.error
-    for (const id of r.changed) { const nb = r.doc.boards.find((b) => b.header.id === id); if (nb) { const prev = doc.boards.find((b) => b.header.id === id); p.onEdit(id, prev ? revokeApproval(prev, nb) : nb) } }
+    for (const id of r.changed) { const nb = r.doc.boards.find((b) => b.header.id === id); if (nb) { const prev = doc.boards.find((b) => b.header.id === id); p.onEdit(id, unplaced(id, prev ? revokeApproval(prev, nb) : nb)) } }
     return null
   }
   const linkDoc = { ...doc, boards: liveBoards }
@@ -374,60 +543,178 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const [barExtra, setBarExtra] = useState(0)
   useLayoutEffect(() => { setBarExtra(Math.max(0, (toolbarEl.current?.offsetHeight ?? 0) - 36)) }, [size.w, size.h])
   const topInset = (linkMode ? 108 : 78) + barExtra
-  const boxOfBoard = (x: Board): Box => ({ x: x.header.x, y: x.header.y, w: x.nodes[0]?.w ?? 0, h: x.nodes[0]?.h ?? 0 })
+  const boxOfBoard = (x: Board): Box => ({ x: x.header.x, y: x.header.y, ...drawnSize(x) })
+  const leftInset = p.railRoom ?? 0
+  /** A fit beside the rail that floats over the left edge. */
+  const fitBeside = useCallback((b: Box, pad: number): View => {
+    const v = fitView(b, { w: Math.max(1, size.w - leftInset), h: Math.max(1, size.h - BOTTOM_INSET) }, pad, topInset)
+    return { ...v, x: v.x + leftInset }
+  }, [size, leftInset, topInset])
   const fit = useCallback(() => {
-    const b = boundsOf(boards.map(boxOfBoard))
+    const b = boundsOf([...frames.values(), ...boards.map(boxOfBoard)])
     if (!b || size.w <= 0) return
     const pad = compact ? 16 : 40
-    const v = fitView(b, { w: size.w, h: Math.max(1, size.h - BOTTOM_INSET) }, pad, topInset)
+    const v = fitBeside(b, pad)
     // more screens than the smallest zoom can show at once: the row starts at the left edge instead of being cut on both sides
-    setView(b.w * v.zoom > size.w - pad ? { ...v, x: pad - b.x * v.zoom } : v)
-  }, [boards, size, topInset, compact])
+    setView(b.w * v.zoom > size.w - leftInset - pad ? { ...v, x: leftInset + pad - b.x * v.zoom } : v)
+  }, [boards, frames, size, leftInset, compact, fitBeside])
   /** One screen at a size it can be read at: as tall as the canvas allows (never above 100%), clear of the bar at the bottom. */
   const boardView = useCallback((b: Box, align: "center" | "start"): View => {
     const pad = compact ? 12 : 28
     const availH = Math.max(1, size.h - topInset - BOTTOM_INSET - pad)
-    const zoom = clampZoom(Math.min(availH / Math.max(1, b.h), (size.w - pad * 2) / Math.max(1, b.w), 1))
-    const x = align === "start" && b.w * zoom < size.w - pad * 2 ? pad : (size.w - b.w * zoom) / 2
-    return { zoom, x: x - b.x * zoom, y: topInset + Math.max(0, (availH - b.h * zoom) / 2) - b.y * zoom }
-  }, [size, topInset, compact])
+    const availW = Math.max(1, size.w - leftInset)
+    const zoom = clampZoom(Math.min(availH / Math.max(1, b.h), (availW - pad * 2) / Math.max(1, b.w), 1))
+    const x = align === "start" && b.w * zoom < availW - pad * 2 ? pad : (availW - b.w * zoom) / 2
+    return { zoom, x: leftInset + x - b.x * zoom, y: topInset + Math.max(0, (availH - b.h * zoom) / 2) - b.y * zoom }
+  }, [size, leftInset, topInset, compact])
   /**
    * How the page opens: everything at once when that still reads (the screens no smaller than about a third); a long row of screens
    * opens on its first one at a readable size, the next ones in sight, instead of a strip of thumbnails nobody can read.
    */
   const home = useCallback(() => {
-    const first = listBoards[0]
-    const all = boundsOf(boards.map(boxOfBoard))
+    // a page in sections opens on its first section
+    const first = [...frames.values()][0] ?? (listBoards[0] ? boxOfBoard(listBoards[0]) : undefined)
+    const all = boundsOf([...frames.values(), ...boards.map(boxOfBoard)])
     if (!first || !all || size.w <= 0) return
-    const whole = fitView(all, { w: size.w, h: Math.max(1, size.h - BOTTOM_INSET) }, compact ? 16 : 40, topInset)
-    const one = boardView(boxOfBoard(first), "start")
+    const whole = fitBeside(all, compact ? 16 : 40)
+    const one = boardView(first, "start")
     setView(whole.zoom >= Math.min(0.34, one.zoom) ? whole : one)
-  }, [boards, listBoards, size, topInset, compact, boardView])
+  }, [boards, listBoards, frames, size, compact, boardView, fitBeside])
+  useLayoutEffect(() => {
+    let next: Map<string, { w: number; h: number }> | null = null
+    for (const b of boards) {
+      const id = b.header.id, root = b.nodes[0]
+      if (root?.w !== undefined && root.h !== undefined) continue
+      const el = (id === probe ? probeEl.current : boardEls.current.get(id))?.querySelector<HTMLElement>("[data-board]")
+      if (!el) continue
+      const was = (next ?? sizes).get(id)
+      // (a board drawn out of sight that has no height is not asked again)
+      if (el.offsetHeight === 0 && (id !== probe || was)) continue
+      if (was && Math.abs(was.w - el.offsetWidth) < 2 && Math.abs(was.h - el.offsetHeight) < 2) continue
+      next ??= new Map(sizes)
+      next.set(id, { w: el.offsetWidth, h: el.offsetHeight })
+    }
+    if (next) noteSizes(next)
+  })
   useEffect(() => {
     const key = `${page?.id}|${deviceNow}`
+    // the kit is shown as a whole once every element of it knows its size
+    if (page?.id === UI_KIT_PAGE && boards.some(unmeasured) && typeof ResizeObserver !== "undefined") return
     if (fitKey.current === key || size.w <= 0 || boards.length === 0) return
     const first = fitKey.current === ""
     fitKey.current = key
     if (!(first && p.initialView)) home()
-  }, [home, size.w, boards.length, page?.id, deviceNow, p.initialView])
+  }, [home, size.w, boards.length, page?.id, deviceNow, p.initialView, sizes])
+  const focusSection = (name: string) => { const f = frames.get(name); pickSection(name); if (f && size.w > 0) setView(boardView(f, "center")) }
   const focusBoard = (b: Board) => {
     select([b.header.id], b.header.id)
     if (size.w > 0) setView(boardView(boxOfBoard(b), "center"))
   }
+  // asked for from another section: turn to the page first, then to the board on it
+  const { focus: wanted, onFocused } = p
+  useEffect(() => {
+    if (!wanted) return
+    const target = wanted.board ? doc.boards.find((b) => b.header.id === wanted.board) : undefined
+    const asked = target ? pageOf(target) : wanted.page
+    const pg = asked === UI_KIT_PAGE && !pages.some((x) => x.id === asked) ? "kit" : asked
+    if (!pg || (wanted.board && !target)) { onFocused?.(); return }
+    if (page?.id !== pg) { setDevice("all"); setPageId(pg); return }
+    if (target && size.w <= 0) return
+    if (target) { fitKey.current = `${pg}|${deviceNow}`; focusBoard(target) }
+    onFocused?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wanted, page?.id, size.w, doc.boards])
   const fitSelection = () => {
     const bs = sel.map((id) => boxes.get(id)).filter((b): b is Box => !!b)
     if (!bs.length || !activeBoard || size.w <= 0) return
     const u = unionOf(bs)
-    setView(fitView({ x: u.x + activeBoard.header.x, y: u.y + activeBoard.header.y, w: u.w, h: u.h }, { w: size.w, h: Math.max(1, size.h - BOTTOM_INSET) }, compact ? 24 : 96, topInset))
+    setView(fitBeside({ x: u.x + activeBoard.header.x, y: u.y + activeBoard.header.y, w: u.w, h: u.h }, compact ? 24 : 96))
+  }
+
+  const isFar = (b: Board): boolean => view.zoom < FAR_ZOOM && drawnSize(b).w > 0
+  const needsTree = (id: string): boolean => linkMode || opened.current.has(id) || (id === selectedBoardId && (sel.length > 0 || !!editing))
+  const pictures = new Map<string, FarPicture>()
+  for (const b of boards) {
+    const id = b.header.id
+    if (!isDrawn(b) || needsTree(id) || !(isFar(b) || stood.current.has(id))) continue
+    const picture = farPictures.current.get(treeFor(b))
+    if (picture) pictures.set(id, picture)
+  }
+  // a screen is a thousand elements or more: the ones that come into sight are put into the page a few at a time, when the browser has a
+  // moment, and stand as empty sheets until then; a move of the canvas never waits for them
+  const inPage = useRef(new Set<string>())
+  const whole = new Set<string>()
+  let room = size.w <= 0 || linkMode ? Infinity : NODES_AT_ONCE
+  for (const b of [...boards.filter((x) => isDrawn(x) && isVisible(x)), ...boards.filter((x) => isDrawn(x) && !isVisible(x))]) {
+    const id = b.header.id
+    if (pictures.has(id)) continue
+    if (inPage.current.has(id) || needsTree(id)) { whole.add(id); continue }
+    // from far it is a picture; until that is made it stands as a sheet (or whole, when it was whole a moment ago)
+    if (isFar(b) && size.w > 0) continue
+    if (room <= 0) { waiting++; continue }
+    room -= b.nodes.length
+    whole.add(id)
+  }
+  useEffect(() => {
+    inPage.current = whole
+    if (waiting > 0) return onIdle(() => setFarTick((n) => n + 1))
+  })
+  const picturesKey = `${[...pictures.keys()].join(",")}|${[...whole].join(",")}`
+  useLayoutEffect(() => { stood.current = new Set(pictures.keys()) })
+  // a few boards per idle moment: the pictures of the boards that are far now, or a whole tree back once its board is near
+  const farHost = useRef<HTMLDivElement | null>(null)
+  const redone = useRef(new WeakMap<RNode, number>())
+  useEffect(() => {
+    const picture = (b: Board): boolean => {
+      const tree = treeFor(b)
+      const made = farHost.current ? pictureOf(tree, farHost.current, new Set(live(b).nodes.filter((n) => n.gora?.note).map((n) => n.id))) : null
+      if (made) farPictures.current.set(tree, made)
+      return !!made
+    }
+    const near = boards.find((b) => pictures.has(b.header.id) && !isFar(b) && isVisible(b))
+    if (near) return onIdle(() => { stood.current.delete(near.header.id); setFarTick((n) => n + 1) })
+    const missing = boards.filter((b) => isDrawn(b) && !pictures.has(b.header.id) && !needsTree(b.header.id) && isFar(b) && isVisible(b))
+    if (missing.length) return onIdle(() => {
+      const until = performance.now() + 24
+      let made = 0
+      for (const b of missing) { if (picture(b)) made++; if (performance.now() > until) break }
+      if (made) setFarTick((n) => n + 1)
+    })
+    // an image of a board was still loading when its picture was taken: it is taken again
+    const partial = boards.filter((b) => { const x = pictures.get(b.header.id); return x && !x.complete && (redone.current.get(treeFor(b)) ?? 0) < 8 }).slice(0, 3)
+    if (!partial.length) return
+    const timer = window.setTimeout(() => {
+      for (const b of partial) { const tree = treeFor(b); redone.current.set(tree, (redone.current.get(tree) ?? 0) + 1); picture(b) }
+      setFarTick((n) => n + 1)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  })
+  /** Draws these boards whole at once, for a pointer that needs their elements; true when one of them was a picture. */
+  const openBoards = (ids: readonly string[]): boolean => {
+    const shut = ids.filter((id) => stood.current.has(id) || !inPage.current.has(id))
+    for (const id of ids) opened.current.add(id)
+    if (shut.length === 0) return false
+    flushSync(() => setFarTick((n) => n + 1))
+    return true
+  }
+  /** What is under the pointer: not the cover of a pan just ended, and not the picture of a far board. */
+  const targetAt = (e: { target: EventTarget; clientX: number; clientY: number }): Element => {
+    const target = e.target as Element
+    const id = (target.closest("[data-board-wrap]") as HTMLElement | null)?.dataset.boardWrap
+    const redrawn = id ? openBoards([id]) : false
+    if (!redrawn && target !== cover.current) return target
+    const under = document.elementFromPoint?.(e.clientX, e.clientY) ?? target
+    const beneath = (under.closest("[data-board-wrap]") as HTMLElement | null)?.dataset.boardWrap
+    return beneath && openBoards([beneath]) ? document.elementFromPoint?.(e.clientX, e.clientY) ?? under : under
   }
 
   // the real boxes of the active board, measured after every draw (only this one, and only while it is on screen)
-  const activeTree = activeBoard && isVisible(activeBoard) ? treeFor(activeBoard) : null
+  const activeTree = activeBoard && whole.has(activeBoard.header.id) ? treeFor(activeBoard) : null
   useLayoutEffect(() => {
     const el = selectedBoardId ? boardEls.current.get(selectedBoardId) : null
     const root = activeTree ? el?.querySelector("[data-board]") : null
     setBoxes(root ? measureBoxes(root, view.zoom) : new Map())
-  }, [activeTree, selectedBoardId, view.zoom, size.w])
+  }, [activeTree, selectedBoardId, view.zoom, size.w, pictures.has(selectedBoardId ?? "")])
 
   // owner's notes: a marker on every element that has one
   useLayoutEffect(() => {
@@ -451,25 +738,79 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     setMarkers((cur) => (cur.length === next.length && cur.every((m, i) => m.id === next[i]!.id && m.x === next[i]!.x && m.y === next[i]!.y && m.note === next[i]!.note) ? cur : next))
     // the markers follow what is drawn
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveBoards, view, size, boards, theme])
+  }, [liveBoards, view, size, boards, theme, picturesKey])
 
-  // wheel: pan, ctrl/pinch: zoom at the pointer
+  // wheel: pan, ctrl/pinch: zoom at the pointer. A move of the view shifts and scales the drawn layers directly, and the editor is told once
+  // it shows what is not drawn yet or has stopped: drawing the whole editor for every step of the wheel made it stutter.
+  const viewNow = useRef(view)
+  const pending = useRef<{ view: View | null; timer: number }>({ view: null, timer: 0 })
+  /** While the canvas is being moved the boards are one ready picture that is only shifted and scaled, not painted again. */
+  const lifted = useRef(0)
+  const lift = useCallback((on: boolean) => {
+    window.clearTimeout(lifted.current)
+    for (const el of [world.current, grid.current, overlay.current]) if (el) el.style.willChange = on ? "transform" : ""
+    if (on) lifted.current = window.setTimeout(() => lift(false), 700)
+  }, [])
+  const placeLayers = useCallback(() => {
+    const v = viewNow.current, at = pending.current.view ?? v
+    if (world.current) world.current.style.transform = worldTransform(at)
+    if (grid.current) placeGrid(grid.current, at)
+    // the selection, the guides and the notes are drawn for the view the editor knows: they go along
+    const k = at.zoom / v.zoom, x = at.x - v.x * k, y = at.y - v.y * k
+    if (overlay.current) overlay.current.style.transform = x || y || k !== 1 ? `translate(${x}px, ${y}px)${k !== 1 ? ` scale(${k})` : ""}` : ""
+  }, [])
+  /** Tells the editor where the canvas has come to. */
+  const endMove = useCallback(() => {
+    const at = pending.current.view
+    window.clearTimeout(pending.current.timer)
+    pending.current = { view: null, timer: 0 }
+    if (cover.current) cover.current.hidden = true
+    if (!at) return
+    // after a zoom the picture is painted anew at its scale: a scaled one is not sharp
+    if (at.zoom !== viewNow.current.zoom) lift(false)
+    viewNow.current = at
+    setView(at)
+  }, [lift])
+  /** Shows the canvas at `at` without drawing the editor. */
+  const showView = useCallback((at: View) => {
+    const v = viewNow.current, el = viewport.current
+    pending.current.view = at
+    lift(true)
+    placeLayers()
+    if (cover.current) cover.current.hidden = false
+    window.clearTimeout(pending.current.timer)
+    // the window onto the canvas, in the pixels of the view that is drawn: past the drawn margin there is nothing yet
+    const k = at.zoom / v.zoom, m = DRAW_MARGIN * 0.6
+    const x = v.x - at.x / k, y = v.y - at.y / k
+    if (k > 2 || x < -m || y < -m || x + (el?.clientWidth ?? 0) / k > (el?.clientWidth ?? 0) + m || y + (el?.clientHeight ?? 0) / k > (el?.clientHeight ?? 0) + m) endMove()
+    else pending.current.timer = window.setTimeout(endMove, k === 1 ? 250 : 130)
+  }, [lift, placeLayers, endMove])
+  useLayoutEffect(() => {
+    viewNow.current = view
+    // the view was set by something else meanwhile (a button, a fit): that is where the canvas stands
+    window.clearTimeout(pending.current.timer)
+    pending.current = { view: null, timer: 0 }
+    placeLayers()
+  }, [view, placeLayers])
+  useEffect(() => () => { window.clearTimeout(pending.current.timer); window.clearTimeout(lifted.current) }, [])
   useEffect(() => {
     const el = viewport.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
-      const rect = el.getBoundingClientRect()
-      if (e.ctrlKey || e.metaKey) setView((v) => zoomAt(v, v.zoom * Math.exp(-e.deltaY * 0.01), { x: e.clientX - rect.left, y: e.clientY - rect.top }))
-      else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }))
+      const at = pending.current.view ?? viewNow.current
+      if (e.ctrlKey || e.metaKey) {
+        const rect = el.getBoundingClientRect()
+        showView(zoomAt(at, at.zoom * Math.exp(-e.deltaY * 0.01), { x: e.clientX - rect.left, y: e.clientY - rect.top }))
+      } else showView({ ...at, x: at.x - e.deltaX, y: at.y - e.deltaY })
     }
     el.addEventListener("wheel", onWheel, { passive: false })
     return () => el.removeEventListener("wheel", onWheel)
-  }, [])
+  }, [showView])
 
   const commit = useCallback((board: Board, group?: string) => {
     const prev = doc.boards.find((b) => b.header.id === board.header.id)
-    p.onEdit(board.header.id, prev ? revokeApproval(prev, board) : board, group)
+    p.onEdit(board.header.id, unplaced(board.header.id, prev ? revokeApproval(prev, board) : board), group)
   }, [p, doc.boards])
   const edit = useCallback((fn: (b: Board) => Board, group?: string) => {
     if (!activeBoard || !canEdit) return
@@ -505,7 +846,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   }
 
   const itemsFor = (ids: readonly string[], board: Board, measured: Map<string, Box>): { items: Item[]; map: Map<string, Resolved> } => {
-    const map = new Map(flattenResolved(resolveBoard(live(board), options)).map((r) => [r.n.id, r]))
+    const map = new Map(flattenResolved(resolveBoard(live(board), optionsFor(board))).map((r) => [r.n.id, r]))
     const items: Item[] = []
     for (const id of ids) {
       const entry = map.get(id)
@@ -537,17 +878,17 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     viewport.current!.setPointerCapture(e.pointerId)
   }
 
-  const startCreate = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const wrap = (e.target as Element).closest("[data-board-wrap]") as HTMLElement | null
+  const startCreate = (e: ReactPointerEvent<HTMLDivElement>, target: Element) => {
+    const wrap = target.closest("[data-board-wrap]") as HTMLElement | null
     const boardId = wrap?.dataset.boardWrap
     const board = boards.find((b) => b.header.id === boardId)
     const rootEl = boardId ? boardEls.current.get(boardId)?.querySelector("[data-board]") : null
     if (!board || !rootEl || p.v1.has(board.header.id) || p.readOnly) return
     const o = rootEl.getBoundingClientRect()
     // the container: the deepest frame or group under the pointer that is drawn as it is stored; else the board
-    const map = new Map(flattenResolved(resolveBoard(live(board), options)).map((r) => [r.n.id, r]))
+    const map = new Map(flattenResolved(resolveBoard(live(board), optionsFor(board))).map((r) => [r.n.id, r]))
     let parent = board.nodes[0]!.id
-    let el: Element | null = e.target as Element
+    let el: Element | null = target
     while (el && el !== rootEl.parentElement) {
       const id = (el as HTMLElement).dataset?.id
       const r = id ? map.get(id) : undefined
@@ -567,7 +908,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     for (const b of boards) {
       if (only && b.header.id !== only) continue
       if (!isVisible(b) || p.v1.has(b.header.id)) continue
-      const rows = flattenResolved(resolveBoard(live(b), options))
+      const rows = flattenResolved(resolveBoard(live(b), optionsFor(b)))
       const root = rows[0]?.n.id
       info.push({ boardId: b.header.id, kids: rows.filter((r) => r.parent === root && r.n.visible !== false && !r.n.locked).map((r) => r.n.id) })
     }
@@ -586,30 +927,37 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
       if (touches.current.size >= 2) {
         const [a, b] = [...touches.current.values()] as [{ x: number; y: number }, { x: number; y: number }]
         stopGesture()
-        gesture.current = { k: "pinch", dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view }
+        gesture.current = { k: "pinch", dist: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, view: viewNow.current }
         return
       }
       const hit = hitAt(e.target)
       const direct = !linkMode && (!!handle || tool !== "select" || (!!hit && !hit.title && sel.includes(hit.id) && !doc.boards.some((b) => b.nodes[0]?.id === hit.id)))
-      if (!direct) { gesture.current = { k: "pan", startX: e.clientX, startY: e.clientY, view, tap: hit ?? "none", moved: false }; return }
+      if (!direct) { gesture.current = { k: "pan", startX: e.clientX, startY: e.clientY, view: viewNow.current, tap: hit ?? "none", moved: false }; return }
     }
     if (e.button === 1 || space.current) {
-      gesture.current = { k: "pan", startX: e.clientX, startY: e.clientY, view }
+      gesture.current = { k: "pan", startX: e.clientX, startY: e.clientY, view: viewNow.current }
       viewport.current!.setPointerCapture(e.pointerId)
       return
     }
     if (e.button !== 0) return
-    if (linkMode) { const hit = hitAt(e.target); if (hit && !hit.title) select([hit.id], hit.boardId); return }
+    const title = (e.target as Element).closest?.("[data-section-title]") as HTMLElement | null
+    if (title) {
+      pickSection(title.dataset.sectionTitle!)
+      if (canPlace) { gesture.current = { k: "section", name: title.dataset.sectionTitle!, startX: e.clientX, startY: e.clientY, moved: false }; viewport.current!.setPointerCapture(e.pointerId) }
+      return
+    }
+    const target = targetAt(e)
+    if (linkMode) { const hit = hitAt(target); if (hit && !hit.title) select([hit.id], hit.boardId); return }
     if (handle) { startDrag(e, sel, selectedBoardId!, handle, null); return }
     if (tool === "note") {
-      const hit = hitAt(e.target)
+      const hit = hitAt(target)
       // the browser focuses the editor after this event: the note field takes the focus a moment later
       if (hit) { select([hit.id], hit.boardId); setTimeout(() => setNoteFocus((n) => n + 1), 0) }
       setTool("select")
       return
     }
-    if (tool !== "select") { if (canEdit || !p.readOnly) startCreate(e); return }
-    const hit = hitAt(e.target)
+    if (tool !== "select") { if (canEdit || !p.readOnly) startCreate(e, target); return }
+    const hit = hitAt(target)
     // Shift adds to the selection; Cmd/Ctrl while dragging only switches snapping off
     const additive = e.shiftKey
     if (!hit) { startMarquee(e, null, null); return }
@@ -626,6 +974,18 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     select(ids, hit.boardId)
     if (additive && sel.includes(hit.id)) return
     startDrag(e, ids, hit.boardId, "move", clickId)
+  }
+
+  /** Shifts a section on screen while it is carried (world units); the editor is not drawn for it. */
+  const shiftSection = (name: string, x: number, y: number) => {
+    const els = [world.current?.querySelector<HTMLElement>(`[data-section="${esc(name)}"]`), ...spots.filter((b) => b.section === name).map((b) => boardEls.current.get(b.id))]
+    for (const el of els) if (el) { el.style.translate = x || y ? `${x}px ${y}px` : ""; el.style.zIndex = x || y ? "2" : "" }
+  }
+  /** The section a carried board would stand in; undefined while no whole board is carried. */
+  const dropSection = (g: Gesture | null, next: Board | null): string | null | undefined => {
+    if (!g || g.k !== "drag" || !g.moved || g.kind !== "move" || !g.items[0]?.root || g.alt || !next || !canPlace) return undefined
+    const spot = spots.find((x) => x.id === g.boardId)
+    return spot ? sectionAt(spots, { ...spot, x: next.header.x, y: next.header.y }) : undefined
   }
 
   const applyDrag = (d: DragGesture, e: ReactPointerEvent<HTMLDivElement>) => {
@@ -648,13 +1008,19 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
       const o = viewport.current!.getBoundingClientRect()
       const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
       const z = zoomAt(g.view, clampZoom(g.view.zoom * (Math.hypot(a.x - b.x, a.y - b.y) / g.dist)), { x: g.mid.x - o.left, y: g.mid.y - o.top })
-      setView({ ...z, x: z.x + mid.x - g.mid.x, y: z.y + mid.y - g.mid.y })
+      showView({ ...z, x: z.x + mid.x - g.mid.x, y: z.y + mid.y - g.mid.y })
       return
     }
     if (g.k === "pan") {
       if (g.tap && !g.moved && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) < 6) return
       g.moved = true
-      setView({ ...g.view, x: g.view.x + e.clientX - g.startX, y: g.view.y + e.clientY - g.startY })
+      showView({ zoom: g.view.zoom, x: g.view.x + e.clientX - g.startX, y: g.view.y + e.clientY - g.startY })
+      return
+    }
+    if (g.k === "section") {
+      if (!g.moved && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) < 3) return
+      g.moved = true
+      shiftSection(g.name, (e.clientX - g.startX) / view.zoom, (e.clientY - g.startY) / view.zoom)
       return
     }
     if (g.k === "drag") {
@@ -677,6 +1043,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
       const dx = e.clientX - g.startX, dy = e.clientY - g.startY
       if (!g.moved && Math.hypot(dx, dy) < 3) return
       g.moved = true
+      openBoards(g.info.map((bi) => bi.boardId))
       const o = viewport.current!.getBoundingClientRect()
       const x0 = Math.min(g.startX, e.clientX), y0 = Math.min(g.startY, e.clientY), x1 = Math.max(g.startX, e.clientX), y1 = Math.max(g.startY, e.clientY)
       setMarquee({ x: x0 - o.left, y: y0 - o.top, w: x1 - x0, h: y1 - y0 })
@@ -711,24 +1078,39 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (viewport.current?.hasPointerCapture(e.pointerId)) viewport.current.releasePointerCapture(e.pointerId)
+    endMove()
+    if (opened.current.size) { opened.current.clear(); setFarTick((n) => n + 1) }
     const g = gesture.current
     touches.current.delete(e.pointerId)
     if (g?.k === "pinch") {
       // one finger stays down: it goes on moving the canvas from where the two left it
       const rest = [...touches.current.values()][0]
-      gesture.current = rest ? { k: "pan", startX: rest.x, startY: rest.y, view } : null
+      gesture.current = rest ? { k: "pan", startX: rest.x, startY: rest.y, view: viewNow.current } : null
       return
     }
     gesture.current = null
     setGuides([]); setMarks([]); setMarquee(null); setDraft(null)
     if (g?.k === "pan" && g.tap && !g.moved && e.type !== "pointercancel") {
-      const hit = g.tap === "none" ? null : g.tap
+      let hit = g.tap === "none" ? null : g.tap
+      // a far board was tapped on its picture: draw it and ask again what is under the finger
+      if (hit && openBoards([hit.boardId])) { hit = hitAt(document.elementFromPoint?.(e.clientX, e.clientY) ?? null) ?? hit; opened.current.clear() }
       if (linkMode) { if (hit && !hit.title) select([hit.id], hit.boardId) }
       else if (hit) select([hit.id], hit.boardId)
       else select([])
     }
+    if (g?.k === "section") {
+      shiftSection(g.name, 0, 0)
+      if (g.moved && e.type !== "pointercancel") {
+        const dx = Math.round((e.clientX - g.startX) / view.zoom), dy = Math.round((e.clientY - g.startY) / view.zoom)
+        p.onPlace?.(spots.filter((b) => b.section === g.name).map((b) => ({ id: b.id, x: b.x + dx, y: b.y + dy })))
+      }
+      return
+    }
     if (g?.k === "drag") {
-      if (g.moved && preview) commit(preview)
+      const into = dropSection(g, preview)
+      // a whole screen that was carried is placed, not edited: it keeps its approval and needs no «Сохранить»
+      if (into !== undefined && preview) p.onPlace!([{ id: g.boardId, x: preview.header.x, y: preview.header.y, section: into }])
+      else if (g.moved && preview) commit(preview)
       else if (g.clickId) select([g.clickId], g.boardId)
     } else if (g?.k === "marquee" && !g.moved) {
       if (g.clickId && g.only) select([g.clickId], g.only)
@@ -749,6 +1131,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   }
 
   const onDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const title = (document.elementFromPoint?.(e.clientX, e.clientY) ?? (e.target as Element)).closest?.("[data-section-title]") as HTMLElement | null
+    if (title) { if (canPlace) setRenaming(title.dataset.sectionTitle!); return }
     if (!canEdit || tool !== "select") return
     // the pointer is captured while pressed, so the event's own target is the viewport: ask the page what is under the pointer
     const hit = hitAt(document.elementFromPoint(e.clientX, e.clientY))
@@ -780,7 +1164,13 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   }
   const onMoveLayers = (moving: string[], parentId: string, index: number | undefined) => {
     if (!activeBoard || !canEdit) return
-    edit((b) => moveNodes(b, moving, parentId, index, boxes))
+    let measured = boxes
+    if (openBoards([activeBoard.header.id])) {
+      const root = boardEls.current.get(activeBoard.header.id)?.querySelector("[data-board]")
+      if (root) measured = measureBoxes(root, view.zoom)
+    }
+    opened.current.delete(activeBoard.header.id)
+    edit((b) => moveNodes(b, moving, parentId, index, measured))
   }
 
   // ---- keys ----
@@ -822,6 +1212,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     if (e.shiftKey && !mod && e.key === "!") { e.preventDefault(); fit(); return }
     if (e.shiftKey && !mod && e.key === "@") { e.preventDefault(); fitSelection(); return }
     if (e.key === "Escape") { if (tool !== "select") setTool("select"); else select([]); return }
+    if (pickedSection && e.key === "Enter" && canPlace) { e.preventDefault(); setRenaming(pickedSection); return }
+    if (pickedSection && (e.key === "Delete" || e.key === "Backspace")) { e.preventDefault(); dissolveSection(pickedSection); return }
     if (e.key === "Delete" || e.key === "Backspace") { if (selNodes.length) { e.preventDefault(); doDelete() } return }
     if (e.key === "Enter" && selNodes.length === 1 && selNodes[0]!.n.type === "TEXT" && canEdit) { e.preventDefault(); setEditing({ id: selNodes[0]!.n.id, fresh: false }); return }
     if (!mod && !e.altKey && !e.shiftKey && KEY_TOOL[key] && (canEdit || KEY_TOOL[key] === "select")) { setTool(KEY_TOOL[key]!); return }
@@ -926,26 +1318,79 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   const suggestions = selNodes.length ? [ke("suggest.bigger"), ke("suggest.align"), ke("suggest.color")] : [ke("suggest.screen"), ke("suggest.tablet")]
   const previewHint = tool !== "select" ? ke(`hint.${tool}`) : null
 
-  const qaLines = activeBoard && !p.v1.has(activeBoard.header.id) ? boardQaLines(live(activeBoard)) : undefined
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const qaLines = useMemo(() => (activeLive && !p.v1.has(activeLive.header.id) ? boardQaLines(activeLive) : undefined), [activeLive, p.v1])
+  const dropInto = dropSection(gesture.current, preview) ?? null
+  const endRenaming = useCallback(() => setRenaming(null), [])
+  const probed = probe && !whole.has(probe) ? unknown.find((b) => b.header.id === probe) : undefined
+  /** The colour of a board that is not in the page yet. */
+  const sheetOf = (b: Board): string => resolver.hex((b.nodes[0]?.fills ?? []).find((f) => f.type === "SOLID" && f.visible !== false)?.color) ?? "transparent"
+  // the list: the sections with their screens, then the screens that stand in none
+  const boardById = new Map(listBoards.map((b) => [b.header.id, b] as const))
+  const inSections = [...frames.keys()].map((name) => ({ name, boards: shownSpots.filter((x) => x.section === name).sort((a, b) => a.y - b.y || a.x - b.x).flatMap((x) => { const b = boardById.get(x.id); return b ? [b] : [] }) }))
+  const loose = frames.size ? listBoards.filter((b) => !b.header.section) : listBoards
+  /** A page of many sections lists their names; the one being worked in is open. */
+  const sectionOpen = (name: string): boolean => sectionFolds.get(name) ?? (frames.size <= 6 || activeBoard?.header.section === name)
   // the screen's own panel: whole when nothing is picked, its head and checks over the sections when the screen itself is
   const boardPanel = (brief: boolean) => (activeBoard ? (
           <BoardPanel
             name={activeBoard.header.name}
             w={activeBoard.nodes[0]?.w ?? 0}
             h={activeBoard.nodes[0]?.h ?? 0}
-            device={activeBoard.header.dev ? `${ke(`device.${kindOf(activeBoard.header.dev)}`)} ${DEVICE_SIZES[kindOf(activeBoard.header.dev)].w}` : undefined}
+            device={ke(`device.${kindOfBoard(activeBoard)}`)}
             status={activeBoard.header.status}
             dirty={p.dirty.has(activeBoard.header.id)}
             canEdit={canEdit}
             brief={brief}
             qa={qaLines}
             onOpenChecks={() => setInspTab("checks")}
+            section={onKit ? undefined : {
+              name: activeBoard.header.section ?? null,
+              others: [...frames.keys()],
+              fresh: activeBoard.header.section ? null : freeSection(sectionNameOf(activeBoard.header.name)),
+              onPick: canPlace ? (name) => putInSection(activeBoard.header.id, name) : undefined,
+            }}
             onRename={(v) => edit((b) => ({ ...b, header: { ...b.header, name: v }, nodes: b.nodes.map((n, i) => (i === 0 ? { ...n, name: v } : n)) }))}
             onSize={(w, h) => edit((b) => (b.nodes[0] ? setFields(b, b.nodes[0].id, { w, h, layoutSizingHorizontal: "FIXED", layoutSizingVertical: "FIXED" }) : b))}
           />
   ) : null)
 
   const zoomBy = (f: number) => setView((v) => zoomAt(v, clampZoom(v.zoom * f), { x: size.w / 2, y: size.h / 2 }))
+  const boardRow = (b: Board, inside: boolean) => {
+              const Dev = DEVICE_ICON[kindOfBoard(b)]
+              const active = b.header.id === selectedBoardId
+              const open = active && !folded
+              const st = b.header.status
+              const picked = active && sel.length <= 1 && (sel.length === 0 || sel[0] === b.header.id || sel[0] === b.nodes[0]?.id)
+              return (
+                <div key={b.header.id} data-testid="canvas-board-row" data-active={active ? "1" : undefined}>
+                  <div className={cn("group flex h-8 items-center gap-1 pr-2.5 text-meta", inside ? "pl-5" : "pl-1.5", picked ? "bg-foreground/[0.1] text-foreground" : active ? "text-foreground" : "text-foreground/80 hover:bg-foreground/[0.05]")} data-status={st} data-layer-id={open ? b.nodes[0]?.id : undefined} onClick={(e) => { if (e.target === e.currentTarget && b.nodes[0]) select([b.nodes[0].id], b.header.id) }}>
+                    <button type="button" className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground" onClick={() => { if (active) setFolded(!folded); else { setFolded(false); focusBoard(b) } }} aria-expanded={open} aria-label={ke(open ? "fold" : "unfold")} data-testid="canvas-board-fold">
+                      {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                    </button>
+                    <Dev className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" aria-hidden />
+                    <button type="button" className={cn("h-full min-w-0 flex-1 truncate text-left", active && "font-medium")} onClick={() => { focusBoard(b); if (compact) setSheet(null) }} onDoubleClick={() => setFolded(false)} title={`${b.header.name} · ${Math.round(b.nodes[0]?.w ?? 0)} × ${Math.round(b.nodes[0]?.h ?? 0)}`} data-testid="canvas-board-chip">{b.header.name}</button>
+                    {open && resolved.length > 2 ? <button type="button" className="hidden h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground group-hover:flex" onClick={() => setFoldAllKey((n) => n + 1)} title={ke("unfoldAll")} aria-label={ke("unfoldAll")} data-testid="canvas-layers-unfold"><ChevronsUpDown className="h-3.5 w-3.5" /></button> : null}
+                    {p.dirty.has(b.header.id) ? <span className="flex-shrink-0 text-muted-foreground" title={ke("boardDirty")}>•</span> : null}
+                    {st === "approved" ? <Check className="h-3.5 w-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-500" aria-label={t("structure.designCanvas.status.approved")} /> : st === "review" ? <span className="mx-1 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500" title={t("structure.designCanvas.status.review")} aria-label={t("structure.designCanvas.status.review")} role="img" /> : null}
+                  </div>
+                  {open ? (
+                    <LayersPanel
+                      embedded
+                      foldAllKey={foldAllKey}
+                      rows={resolved}
+                      selected={sel}
+                      canEdit={canEdit}
+                      onSelect={(id, additive) => { if (additive && sel.length && selectedBoardId) select(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]); else select([id], selectedBoardId) }}
+                      onToggleVisible={(id, visible) => edit((x) => setFields(x, id, { visible }))}
+                      onToggleLock={(id, locked) => edit((x) => setFields(x, id, { locked }))}
+                      onRename={(id, name) => edit((x) => renameNode(x, id, name))}
+                      onMove={onMoveLayers}
+                    />
+                  ) : null}
+                </div>
+              )
+  }
   // how far the page is: approved screens of all (only where approving is possible)
   const approvedCount = p.onApprove && boards.length > 1 ? boards.filter((b) => b.header.status === "approved").length : null
   const qaOpen = qaLines ? qaLines.filter((l) => l.state === "bad" || l.state === "warn" || l.state === "stale").length : 0
@@ -980,7 +1425,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
               return (
                 <button key={pg.id} type="button" role="option" aria-selected={on} onClick={() => { setPageId(pg.id); select([]) }} className={cn("flex h-8 w-full items-center gap-2 pl-3 pr-2.5 text-left text-meta", on ? "bg-foreground/[0.08] font-medium text-foreground" : "text-foreground/80 hover:bg-foreground/[0.05]")} data-testid="canvas-page" data-page={pg.id}>
                   <span className="min-w-0 flex-1 truncate">{pg.name}</span>
-                  <span className="flex-shrink-0 font-normal tabular-nums text-muted-foreground">{doc.boards.filter((b) => b.header.page === pg.id).length}</span>
+                  <span className="flex-shrink-0 font-normal tabular-nums text-muted-foreground">{doc.boards.filter((b) => pageOf(b) === pg.id).length}</span>
                 </button>
               )
             })}
@@ -996,7 +1441,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
                 ) })}
               </div>
             ) : null}
-            {p.onAddBoard && !p.readOnly ? (
+            {canPlace && pageBoards.length > 1 ? <button type="button" className={cn(headerBtn, "h-6 w-6")} onClick={() => setArranging(true)} disabled={arranging} title={ke("section.arrangeTitle")} aria-label={ke("section.arrange")} data-testid="canvas-arrange">{arranging ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <SectionsGlyph className="h-3.5 w-3.5" />}</button> : null}
+            {p.onAddBoard && !p.readOnly && page?.id !== UI_KIT_PAGE ? (
               <span className="relative flex-shrink-0">
                 <button type="button" className={cn(headerBtn, "h-6 w-6", addOpen && "bg-foreground/[0.1] text-foreground")} onClick={() => setAddOpen(!addOpen)} title={ke("addBoard")} aria-label={ke("addBoard")} aria-expanded={addOpen} data-testid="canvas-board-add"><Plus className="h-4 w-4" strokeWidth={2} /></button>
                 {addOpen ? (
@@ -1008,41 +1454,23 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
             ) : null}
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto pb-1" data-testid="canvas-board-list">
-            {listBoards.map((b) => {
-              const Dev = DEVICE_ICON[kindOf(b.header.dev)]
-              const active = b.header.id === selectedBoardId
-              const open = active && !folded
-              const st = b.header.status
-              const picked = active && sel.length <= 1 && (sel.length === 0 || sel[0] === b.header.id || sel[0] === b.nodes[0]?.id)
+            {inSections.map(({ name, boards: list }) => {
+              const open = sectionOpen(name)
               return (
-                <div key={b.header.id} data-testid="canvas-board-row" data-active={active ? "1" : undefined}>
-                  <div className={cn("group flex h-8 items-center gap-1 pl-1.5 pr-2.5 text-meta", picked ? "bg-foreground/[0.1] text-foreground" : active ? "text-foreground" : "text-foreground/80 hover:bg-foreground/[0.05]")} data-status={st} data-layer-id={open ? b.nodes[0]?.id : undefined} onClick={(e) => { if (e.target === e.currentTarget && b.nodes[0]) select([b.nodes[0].id], b.header.id) }}>
-                    <button type="button" className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground" onClick={() => { if (active) setFolded(!folded); else { setFolded(false); focusBoard(b) } }} aria-expanded={open} aria-label={ke(open ? "fold" : "unfold")} data-testid="canvas-board-fold">
+                <div key={`section:${name}`} data-testid="canvas-section-row" data-section-row={name}>
+                  <div className={cn("flex h-8 items-center gap-1 pl-1.5 pr-2.5 text-meta", pickedSection === name ? "bg-foreground/[0.1] text-foreground" : "text-foreground hover:bg-foreground/[0.05]")}>
+                    <button type="button" className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground" onClick={() => setSectionFolds((m) => new Map(m).set(name, !open))} aria-label={t("structure.designCanvas.layers")} aria-expanded={open} data-testid="canvas-section-fold">
                       {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                     </button>
-                    <Dev className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" aria-hidden />
-                    <button type="button" className={cn("h-full min-w-0 flex-1 truncate text-left", active && "font-medium")} onClick={() => { focusBoard(b); if (compact) setSheet(null) }} onDoubleClick={() => setFolded(false)} title={`${b.header.name} · ${Math.round(b.nodes[0]?.w ?? 0)} × ${Math.round(b.nodes[0]?.h ?? 0)}`} data-testid="canvas-board-chip">{b.header.name}</button>
-                    {open && resolved.length > 2 ? <button type="button" className="hidden h-5 w-5 flex-shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground group-hover:flex" onClick={() => setFoldAllKey((n) => n + 1)} title={ke("unfoldAll")} aria-label={ke("unfoldAll")} data-testid="canvas-layers-unfold"><ChevronsUpDown className="h-3.5 w-3.5" /></button> : null}
-                    {p.dirty.has(b.header.id) ? <span className="flex-shrink-0 text-muted-foreground" title={ke("boardDirty")}>•</span> : null}
-                    {st === "approved" ? <Check className="h-3.5 w-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-500" aria-label={t("structure.designCanvas.status.approved")} /> : st === "review" ? <span className="mx-1 h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500" title={t("structure.designCanvas.status.review")} aria-label={t("structure.designCanvas.status.review")} role="img" /> : null}
+                    <SectionsGlyph className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
+                    <button type="button" className="h-full min-w-0 flex-1 truncate text-left font-medium" onClick={() => { focusSection(name); if (compact) setSheet(null) }} title={name}>{name}</button>
+                    <span className="flex-shrink-0 tabular-nums text-muted-foreground">{list.length}</span>
                   </div>
-                  {open ? (
-                    <LayersPanel
-                      embedded
-                      foldAllKey={foldAllKey}
-                      rows={resolved}
-                      selected={sel}
-                      canEdit={canEdit}
-                      onSelect={(id, additive) => { if (additive && sel.length && selectedBoardId) select(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]); else select([id], selectedBoardId) }}
-                      onToggleVisible={(id, visible) => edit((x) => setFields(x, id, { visible }))}
-                      onToggleLock={(id, locked) => edit((x) => setFields(x, id, { locked }))}
-                      onRename={(id, name) => edit((x) => renameNode(x, id, name))}
-                      onMove={onMoveLayers}
-                    />
-                  ) : null}
+                  {open ? list.map((b) => boardRow(b, true)) : null}
                 </div>
               )
             })}
+            {loose.map((b) => boardRow(b, false))}
           </div>
         </div>
         <div className="flex h-8 flex-shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap border-t border-border px-3 text-[0.6875rem] text-muted-foreground" data-testid="canvas-status">
@@ -1058,7 +1486,9 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
           <div
             ref={viewport}
             className="absolute inset-0 touch-none select-none overflow-hidden bg-muted/60 outline-none"
-            style={{ cursor: space.current ? "grab" : tool !== "select" ? "crosshair" : undefined, backgroundImage: "radial-gradient(circle, rgba(120,124,132,.38) 1px, transparent 1.4px)", backgroundSize: `${view.zoom * 24 < 10 ? view.zoom * 96 : view.zoom * 24}px ${view.zoom * 24 < 10 ? view.zoom * 96 : view.zoom * 24}px`, backgroundPosition: `${view.x}px ${view.y}px` }}
+            style={{ cursor: space.current ? "grab" : tool !== "select" ? "crosshair" : undefined }}
+            // what is pressed is found by the view the editor knows: it is told first
+            onPointerDownCapture={() => { if (pending.current.view) flushSync(endMove) }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -1067,28 +1497,32 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
             data-testid="canvas-viewport"
             data-tool={tool}
           >
-            <div className="absolute left-0 top-0" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, transformOrigin: "0 0" }} data-testid="canvas-world" data-zoom={view.zoom}>
+            <div ref={grid} aria-hidden className="pointer-events-none absolute bottom-0 right-0" style={{ left: -gridStep(view.zoom), top: -gridStep(view.zoom), transform: gridTransform(view), backgroundImage: "radial-gradient(circle, rgba(120,124,132,.38) 1px, transparent 1.4px)", backgroundSize: `${gridStep(view.zoom)}px ${gridStep(view.zoom)}px` }} data-testid="canvas-grid" />
+            <div ref={world} className="absolute left-0 top-0" style={{ transform: worldTransform(view), transformOrigin: "0 0" }} data-testid="canvas-world" data-zoom={view.zoom}>
+              {frames.size ? <SectionFrames frames={frames} zoom={view.zoom} picked={pickedSection} target={dropInto} renaming={renaming} counts={sectionCounts} onRename={renameSection} onRenameEnd={endRenaming} /> : null}
               {boards.map((board) => {
                 const lb = live(board)
-                const w = lb.nodes[0]?.w ?? 0
+                const { w, h } = drawnSize(lb)
                 const st = lb.header.status
                 const active = board.header.id === selectedBoardId
                 const caption = `${lb.header.name} ${Math.round(w)}${st ? ` · ${t(`structure.designCanvas.status.${st}`)}` : ""}${p.dirty.has(board.header.id) ? " •" : ""}`
+                // (inside a section there is room for it only while the strip over the boards is as high as a line)
                 // the name has the board's width and the gap to the next one; when that is too little to read, only the picked board is named
                 const room = (w + 56) * view.zoom
                 return (
-                  <div key={board.header.id} data-board-wrap={board.header.id} ref={(el) => { if (el) boardEls.current.set(board.header.id, el); else boardEls.current.delete(board.header.id) }} className={cn("absolute shadow-sm", active && "z-[1]")} style={{ left: lb.header.x, top: lb.header.y, width: w, height: lb.nodes[0]?.h ?? 0 }}>
-                    {active || room >= 72 ? (
+                  <div key={board.header.id} data-board-wrap={board.header.id} ref={(el) => { if (el) boardEls.current.set(board.header.id, el); else boardEls.current.delete(board.header.id) }} className={cn("absolute shadow-sm", active && "z-[1]")} style={{ left: lb.header.x, top: lb.header.y, width: w || undefined, height: h || undefined }}>
+                    {active || (room >= 72 && !(lb.header.section && SECTION_TOP * view.zoom < 22)) ? (
                       <div className={cn("absolute bottom-full left-0 mb-1.5 flex cursor-default items-center gap-1 whitespace-nowrap text-meta", active ? "font-medium text-foreground" : "text-muted-foreground")} style={{ transform: `scale(${1 / view.zoom})`, transformOrigin: "left bottom", maxWidth: active ? undefined : room }} title={caption} data-board-title data-status={st}>
                         {st === "approved" ? <Check className="h-3 w-3 flex-shrink-0 text-emerald-600" aria-hidden /> : st === "review" ? <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500" aria-hidden /> : null}
                         <span className="block min-w-0 truncate">{lb.header.name}</span>
                         {p.dirty.has(board.header.id) ? <span className="flex-shrink-0 text-muted-foreground" aria-hidden>•</span> : null}
                       </div>
                     ) : null}
-                    {isVisible(board) ? <RNodeView node={treeFor(board)} /> : null}
+                    {isDrawn(board) ? <div style={{ contentVisibility: active || isVisible(board) ? undefined : "hidden" }}>{pictures.has(board.header.id) ? <FarBoard picture={pictures.get(board.header.id)!} /> : whole.has(board.header.id) ? <RNodeView node={treeFor(board)} /> : <div style={{ width: w, height: h, backgroundColor: sheetOf(lb) }} data-testid="canvas-sheet" />}</div> : null}
                   </div>
                 )
               })}
+            {probed ? <div ref={probeEl} aria-hidden className="pointer-events-none invisible absolute left-0 top-0" style={{ contain: "layout style" }} data-testid="canvas-probe"><RNodeView node={treeFor(probed)} /></div> : null}
             {linkMode ? (
               <LinksOverlay
                 arrows={arrows}
@@ -1102,6 +1536,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
               />
             ) : null}
             </div>
+            <div ref={farHost} aria-hidden className="pointer-events-none invisible absolute left-0 top-0" style={{ contain: "layout style" }} />
+            <div ref={overlay} className="absolute left-0 top-0 h-0 w-0">
             {selBoxes.length > 1 ? selBoxes.map((b, i) => { const s = toScreen(b); return <span key={i} className="pointer-events-none absolute border border-[#0a4dff]/60 dark:border-[#7b95ff]/60" style={{ left: s.x, top: s.y, width: s.w, height: s.h }} /> }) : null}
             {sb && sel.length ? (
               <div className="pointer-events-none absolute border border-[#0a4dff] shadow-[0_0_0_1px_rgba(255,255,255,0.92)] dark:border-[#7b95ff]" style={{ left: sb.x, top: sb.y, width: sb.w, height: sb.h }} data-testid="canvas-selection" data-count={sel.length}>
@@ -1159,6 +1595,9 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
                 />
               )
             })() : null}
+            </div>
+            {/* on top only while the canvas is panned: the browser does not look for what is under the pointer among thousands of elements */}
+            <div ref={cover} hidden className="absolute inset-0 z-10" onPointerMove={endMove} />
           </div>
 
           {/* top left: the folded layers panel comes back from here */}
@@ -1167,6 +1606,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
               <button type="button" className={cn(headerBtn, "gap-1.5 pl-1.5 pr-2 text-caption")} onClick={() => togglePanel("left")} title={ke("panelLeft")} aria-label={ke("panelLeft")} data-testid="canvas-open-left"><PanelLeft {...headerIcon} />{t("structure.designCanvas.layers")}</button>
             </div>
           ) : null}
+          {/* under it: the sections of the tab */}
+          {p.rail?.(leftOpen && !compact ? "bottom-16 left-3 top-3" : "bottom-16 left-3 top-14")}
           {/* top right: the zoom, the screen's own action and a menu of everything rare, each by its name */}
           <div ref={toolbarEl} className={cn(pill, "absolute right-3 top-3 z-30 max-w-[calc(100%-24px)]")} data-testid="canvas-toolbar">
             {compact ? null : (
@@ -1216,16 +1657,22 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
                       </>
                     ) : null}
                     {p.onBack ? <MenuRow label={t("structure.designCanvas.back")} onSelect={() => { close(); p.onBack!() }} testId="canvas-back" /> : null}
+                    {canPlace && pageBoards.length > 1 ? <MenuRow label={ke("section.arrange")} disabled={arranging} onSelect={() => { close(); setArranging(true) }} testId="canvas-arrange-menu" /> : null}
                     <MenuRow label={t("structure.designCanvasLinks.mode")} checked={linkMode} onSelect={() => { close(); setLinkMode((x) => !x); setPickThen(null) }} testId="canvas-links-toggle" />
                     <MenuRow label={t("structure.designCanvas.themeDark")} checked={theme === "dark"} onSelect={() => { close(); p.onTheme(theme === "dark" ? "light" : "dark") }} testId="canvas-theme" />
-                    {p.menuActions?.length ? <MenuLine /> : null}
-                    {p.menuActions?.map((a) => <MenuRow key={a.id} label={a.label} onSelect={() => { close(); a.onSelect() }} testId={`canvas-more-${a.id}`} />)}
                   </>
                 )}
               </TextMenu>
-              {p.menuPopovers}
             </span>
           </div>
+
+          {p.tools ? <div className="absolute right-3 z-20 flex flex-col items-center gap-0.5 rounded-lg bg-background p-1 shadow-md ring-1 ring-border" style={{ top: 56 + barExtra }} data-testid="canvas-tools">{p.tools}</div> : null}
+          {boards.length === 0 && page?.id === UI_KIT_PAGE ? (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 p-8 text-center" data-testid="canvas-kit-empty">
+              <p className="text-heading font-medium text-foreground">{ke("uiKit")}</p>
+              <p className="max-w-sm text-body text-muted-foreground">{ke("uiKitEmpty")}</p>
+            </div>
+          ) : null}
 
           <BottomBar
             compact={compact}
@@ -1237,7 +1684,9 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
             onSend={sendAsk}
             canAsk={!!p.onAsk && !!activeBoard}
             suggestions={suggestions}
-            above={previewHint ? (
+            above={arranging && unknown.length ? (
+              <p className="pointer-events-none whitespace-nowrap rounded-sm bg-foreground px-2 py-0.5 text-meta tabular-nums text-background" data-testid="canvas-measuring">{ke("section.measuring", { done: pageBoards.length - unknown.length, total: pageBoards.length })}</p>
+            ) : previewHint ? (
               <p className="pointer-events-none whitespace-nowrap rounded-sm bg-foreground px-2 py-0.5 text-meta text-background" data-testid="canvas-hint">{previewHint}</p>
             ) : p.agent ? (
               <span className="pointer-events-auto flex h-7 max-w-full items-center gap-2 rounded-md bg-background px-2.5 text-meta text-foreground shadow-md ring-1 ring-border" data-testid="canvas-agent">
@@ -1296,6 +1745,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
               />
             ) : null}
           </>
+        ) : pickedSection && frames.has(pickedSection) ? (
+          <SectionPanel name={pickedSection} count={sectionCounts.get(pickedSection) ?? 0} canEdit={canPlace} onRename={(to) => renameSection(pickedSection, to)} onTidy={() => { const moves = tidySection(spots, pickedSection); if (moves.length) p.onPlace?.(moves) }} onDissolve={() => dissolveSection(pickedSection)} />
         ) : !primary || !geom ? (activeBoard ? boardPanel(false) : <p className="text-meta text-muted-foreground">{t("structure.designCanvas.panel.none")}</p>) : (
           <Inspector
             head={singleRoot ? boardPanel(true) : undefined}

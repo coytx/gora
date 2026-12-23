@@ -277,7 +277,7 @@ export function NewProjectDialog() {
 
   return (
     <Dialog open={current.open} onOpenChange={(open) => { if (!open) closeNewProjectDialog() }}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-w-xl">
         <DialogHeader>
           <DialogTitle>{t("core.newProject.title")}</DialogTitle>
           <DialogDescription>{isServer ? t("core.newProject.descriptionServer") : t("core.newProject.descriptionLocal")}</DialogDescription>

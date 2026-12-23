@@ -22,6 +22,7 @@ const putBoard = (id: string, text: string) => { srv.boards.set(pathOf(id), { id
 const sent: Array<[string, string]> = []
 vi.mock("../../../results/use-result-actions", () => ({ sendMessageToChat: async (chat: string, message: string) => { sent.push([chat, message]); return true } }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+const place = vi.hoisted(() => ({ calls: [] as Array<Array<{ id: string; x: number; y: number; section?: string | null }>>, wait: null as Promise<void> | null, fail: false }))
 vi.mock("../build/use-owner", () => ({ useIsOwner: () => true }))
 vi.mock("../../../../lib/trpc", () => {
   const doc = (known?: Record<string, string>) => {
@@ -39,6 +40,23 @@ vi.mock("../../../../lib/trpc", () => {
         canvasRev: { useQuery: () => ({ data: { rev: String(useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f) }, () => srv.rev)), boards: srv.boards.size } }) },
         canvasFontCss: { useQuery: () => ({ data: { css: "" } }) },
         canvasBoardSave: { useMutation: () => ({ mutateAsync: async (i: { id: string; text: string }) => { calls.save.push(i); putBoard(i.id, i.text); bump(); return { path: pathOf(i.id), text: i.text, warnings: 0 } } }) },
+        canvasPlace: { useMutation: () => ({ mutateAsync: async (i: { moves: Array<{ id: string; x: number; y: number; section?: string | null }> }) => {
+          place.calls.push(i.moves)
+          if (place.wait) await place.wait
+          if (place.fail) throw new Error("no room")
+          const keys: Record<string, string> = {}
+          for (const m of i.moves) {
+            const old = srv.boards.get(pathOf(m.id))!
+            const [head, ...rest] = old.text.split("\n")
+            const h = { ...JSON.parse(head!), x: m.x, y: m.y } as Record<string, unknown>
+            if (m.section === null) delete h.section; else if (m.section) h.section = m.section
+            const { v, kind, id, name, page, x, y, screen, dev, section, ...more } = h
+            putBoard(m.id, [JSON.stringify({ v, kind, id, name, page, x, y, ...(screen ? { screen } : {}), ...(dev ? { dev } : {}), ...(section ? { section } : {}), ...more }), ...rest].join("\n"))
+            keys[pathOf(m.id)] = srv.boards.get(pathOf(m.id))!.key
+          }
+          srv.rev++
+          return { rev: String(srv.rev), keys, moved: i.moves.length }
+        } }) },
         canvasImportJson: { useMutation: () => ({ mutateAsync: async () => ({ boards: 1 }) }) },
         canvasLinksSync: { useMutation: () => ({ mutateAsync: async () => ({ screens: [], journeys: [], skipped: [] }) }) },
         canvasLinkChecks: { useQuery: () => ({ data: { findings: [], suggestions: [] } }) },
@@ -61,6 +79,7 @@ describe("the editor container keeps in step with the server", () => {
   let host: HTMLDivElement
   let root: Root
   beforeEach(() => {
+    place.calls.length = 0; place.wait = null; place.fail = false
     srv.rev = 1; srv.boards.clear(); calls.doc.length = 0; calls.media.length = 0; calls.save.length = 0; keyCount.n = 0
     for (const b of fx.doc.boards) if (b.header.page === "0:1") putBoard(b.header.id, serializeBoard(b))
     vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
@@ -185,6 +204,46 @@ describe("the editor container keeps in step with the server", () => {
     expect(sent[0]![1]).toContain("1:3")
     expect(sent[0]![1]).toContain("Сделай крупнее")
     expect(sent[0]![1]).toContain(fx.board("1:1").header.name)
+  })
+
+  it("«Разложить по секциям» frames the screens at once, keeps it on the server without «Сохранить», and fetches nothing again", async () => {
+    await mount()
+    expect(q("[data-testid=canvas-section]")).toBeNull()
+    await act(async () => { q("[data-testid=canvas-arrange]")!.click() })
+    await settle()
+    expect(place.calls).toHaveLength(1)
+    expect(new Set(place.calls[0]!.map((m) => m.id))).toEqual(new Set(["1:1", "2:1", "3:1", "4:1", "5:1"]))
+    expect(host.querySelectorAll("[data-testid=canvas-section]")).toHaveLength(5)
+    expect(host.querySelectorAll("[data-testid=canvas-section-row]")).toHaveLength(5)
+    // it is no edit: nothing to save, and the server's own answer is not read anew
+    expect(q("[data-testid=canvas-save]")).toBeNull()
+    expect(q("[data-testid=canvas-saved]")).not.toBeNull()
+    await act(async () => { bump() })
+    await settle()
+    expect(Object.values(calls.doc.at(-1)!)).toEqual([...srv.boards.values()].map((b) => b.key))
+    expect(host.querySelectorAll("[data-testid=canvas-section]")).toHaveLength(5)
+  })
+
+  it("an agent's change that arrives while the places are on their way keeps them; a refusal puts the boards back", async () => {
+    await mount()
+    let go: () => void = () => {}
+    place.wait = new Promise((r) => { go = r })
+    const at = () => q("[data-board-wrap='3:1']")!.style.left
+    const before = at()
+    await act(async () => { q("[data-testid=canvas-arrange]")!.click() })
+    await settle()
+    const placed = at()
+    expect(placed).not.toBe(before)
+    putBoard("3:1", serializeBoard({ ...fx.board("3:1"), nodes: fx.board("3:1").nodes.map((n) => (n.id === "3:6" ? { ...n, characters: "drawn meanwhile" } : n)) }))
+    await act(async () => { bump() })
+    await settle()
+    expect(host.textContent).toContain("drawn meanwhile")
+    expect(at()).toBe(placed)
+    place.fail = true
+    await act(async () => { go() })
+    await settle()
+    expect(q("[data-board-wrap='1:1']")!.style.left).toBe(`${fx.board("1:1").header.x}px`)
+    expect(q("[data-testid=canvas-save]")).toBeNull()
   })
 
   it("without a chat the bar is off and says so", async () => {

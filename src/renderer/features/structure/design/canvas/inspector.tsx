@@ -6,6 +6,7 @@ import { defaultVariables, type ColorResolver } from "../../../../../shared/desi
 import { ColorPicker } from "../../../../components/ui/color-picker"
 import { ChevronRight, Eye, EyeOff, Link2, Plus, X } from "../../../../icons/gora"
 import { useT } from "../../../../lib/i18n"
+import { MenuLine, MenuRow, TextMenu } from "../../text-menu"
 import { cn } from "../../../../lib/utils"
 import { qaEmpty, type QaLine, type QaState } from "./board-qa"
 import { AlignBottomGlyph, AlignHCenterGlyph, AlignLeftGlyph, AlignRightGlyph, AlignTopGlyph, AlignVCenterGlyph, LayoutColumnGlyph, LayoutRowGlyph, RadiusGlyph, SizeFillGlyph, SizeFixedGlyph, SizeHugGlyph, TextCenterGlyph, TextLeftGlyph, TextRightGlyph } from "./canvas-glyphs"
@@ -332,7 +333,7 @@ export function Inspector(p: InspectorProps) {
 const QA_DOT: Record<QaState, string> = { ok: "bg-emerald-500", warn: "bg-amber-500", bad: "bg-red-500", stale: "bg-foreground/30", none: "bg-transparent ring-1 ring-inset ring-foreground/30" }
 
 /** What the right panel shows when nothing is selected: the screen itself (name, size, status and its checks), as Figma shows the page's frame. */
-export function BoardPanel({ name, w, h, device, status, dirty, canEdit, qa, brief, onRename, onSize, onOpenChecks }: { name: string; w: number; h: number; device?: string; status?: string; dirty: boolean; canEdit: boolean; qa?: readonly QaLine[]; /** Only the head and the checks: the screen itself is selected and the sections under it are its own. */ brief?: boolean; onRename: (v: string) => void; onSize: (w: number, h: number) => void; /** Opens the «Проверки» tab of the inspector. */ onOpenChecks?: () => void }) {
+export function BoardPanel({ name, w, h, device, status, dirty, canEdit, qa, brief, section, onRename, onSize, onOpenChecks }: { name: string; /** The section the board stands in, the ones it could, and a new one by its own name. */ section?: { name: string | null; others: readonly string[]; fresh: string | null; onPick?: (name: string | null) => void }; w: number; h: number; device?: string; status?: string; dirty: boolean; canEdit: boolean; qa?: readonly QaLine[]; /** Only the head and the checks: the screen itself is selected and the sections under it are its own. */ brief?: boolean; onRename: (v: string) => void; onSize: (w: number, h: number) => void; /** Opens the «Проверки» tab of the inspector. */ onOpenChecks?: () => void }) {
   const t = useT()
   const k = (s: string, v?: Record<string, string | number>) => t(`structure.designCanvasEditor.${s}`, v)
   const open = qa ? qa.filter((l) => l.state === "bad" || l.state === "warn" || l.state === "stale").length : 0
@@ -354,6 +355,19 @@ export function BoardPanel({ name, w, h, device, status, dirty, canEdit, qa, bri
           {device ? <p className="text-meta text-muted-foreground">{device}</p> : null}
         </Section>
       )}
+      {section && (section.name || section.onPick) ? (
+        <Section title={k("section.one")}>
+          <TextMenu label={<span className="min-w-0 truncate" data-testid="canvas-board-section">{section.name ?? k("section.none")}</span>} title={k("section.pick")} testId="canvas-board-section-menu" width={220} className="max-w-full text-caption">
+            {(close) => (
+              <>
+                {section.fresh ? <MenuRow label={k("section.fresh", { name: section.fresh })} disabled={!section.onPick} onSelect={() => { close(); section.onPick?.(section.fresh) }} testId="canvas-board-section-new" /> : null}
+                {section.others.map((name) => <MenuRow key={name} label={name} current={name === section.name} disabled={!section.onPick} onSelect={() => { close(); section.onPick?.(name) }} />)}
+                {section.name ? <><MenuLine /><MenuRow label={k("section.leave")} disabled={!section.onPick} onSelect={() => { close(); section.onPick?.(null) }} testId="canvas-board-section-leave" /></> : null}
+              </>
+            )}
+          </TextMenu>
+        </Section>
+      ) : null}
       <Section title={k("boardStatus")}>
         <div className="flex min-h-6 min-w-0 items-center gap-2 text-meta">
           <span className={cn("h-1.5 w-1.5 flex-shrink-0 rounded-full", status === "approved" ? "bg-emerald-500" : status === "review" ? "bg-amber-500" : "bg-foreground/30")} aria-hidden />

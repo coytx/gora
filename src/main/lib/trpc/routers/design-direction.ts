@@ -7,11 +7,25 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { screensViewOf } from "../../../../shared/design-screens-view"
+import { approveStage } from "../../design/approval"
+import { editBrandColor, type BrandColorEdit } from "../../design/brand-colors"
 import { historyNewestFirst } from "../../design/direction"
 import { thumbnailsFor } from "../../design/shots"
+import { buildDesignSnapshot } from "../../design/snapshot"
 import { readDesignModel } from "../../design/store"
 import { publicProcedure, router } from "../index"
-import { projectId, projectOf, storeError } from "./design-shared"
+import { ownerProcedure, projectId, projectOf, requireEnabled, storeError } from "./design-shared"
+
+const colorName = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/i)
+const hex = z.string().regex(/^#[0-9a-f]{6}$/i)
+
+/** The owner's own edit of an approved brand does not ask for the approval again. */
+async function ownerColorEdit(id: string, root: string, edit: BrandColorEdit) {
+  const approved = (await buildDesignSnapshot({ projectId: id, root })).snapshot.stages.brand.status === "approved"
+  const result = await editBrandColor(root, edit)
+  if (approved) approveStage(id, "brand", await readDesignModel(root), Date.now())
+  return { name: result.name }
+}
 
 export const designDirectionRouter = router({
   /** The one brand, the history of replaced brands (newest first, at most five) and the brand's components. A plain read like `get`. */
@@ -27,6 +41,18 @@ export const designDirectionRouter = router({
     } catch (error) {
       return storeError(error)
     }
+  }),
+
+  /** The owner sets one colour of the brand (of the palette, or an own one) or takes an own one away; the canvas is repainted with it. */
+  brandColor: ownerProcedure.input(z.object({ projectId, name: colorName, light: hex, dark: hex }).strict()).mutation(async ({ ctx, input }) => {
+    const project = projectOf(ctx, input.projectId)
+    requireEnabled(input.projectId)
+    try { return await ownerColorEdit(input.projectId, project.path, { name: input.name, light: input.light, dark: input.dark }) } catch (error) { return storeError(error) }
+  }),
+  brandColorRemove: ownerProcedure.input(z.object({ projectId, name: colorName }).strict()).mutation(async ({ ctx, input }) => {
+    const project = projectOf(ctx, input.projectId)
+    requireEnabled(input.projectId)
+    try { return await ownerColorEdit(input.projectId, project.path, { name: input.name, remove: true }) } catch (error) { return storeError(error) }
   }),
 
   /** The screens as the map needs them: blocks, transitions, journeys, component names. */

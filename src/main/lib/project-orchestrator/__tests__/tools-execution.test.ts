@@ -44,7 +44,13 @@ vi.mock("../execution-view", () => ({
   getTaskExecutionViews: (tasks: any[]) => tasks.map(task => state.rows.find(t => t.id === task.id) ?? task),
 }))
 
-import { createProjectAcpTools, createProjectMcpServer, runProjectTasksTool, runTaskReportTool } from "../tools"
+vi.mock("../../structure/tool-run", async (original) => ({
+  ...(await original<typeof import("../../structure/tool-run")>()),
+  resolveChatInfo: (id: string) => id === "schema-chat" ? { projectId: "project", root: "/p", projectPath: "/p" } : id === "schema-worktree" ? { projectId: "project", root: "/w", projectPath: "/p" } : null,
+  isEnabledFor: (id: string) => id === "project",
+}))
+
+import { createProjectAcpTools, createProjectMcpServer, runProjectTasksTool, schemaToolRole, runTaskReportTool } from "../tools"
 import { buildOrchestratorContext, buildProjectTurnContext } from "../context"
 import { projectTaskRunner } from "../runner"
 
@@ -265,5 +271,21 @@ describe("memory tools for coding chats", () => {
     // Writes are refused before any memory handler runs.
     expect(await tools.memory_graph.execute({ action: "delete_node", nodeId: "person" })).toMatchObject({ isError: true })
     expect(await tools.evo_memory.execute({ action: "record", task: "t", lesson: "l" })).toMatchObject({ isError: true })
+  })
+})
+
+describe("the «Схема» tools in an ordinary project chat", () => {
+  it("are there when the project's toggle is on, on both transports", async () => {
+    expect(Object.keys(createProjectAcpTools({ chatId: "schema-chat" }))).toEqual(expect.arrayContaining(["structure", "design", "canvas"]))
+    const server = await createProjectMcpServer({ chatId: "schema-chat" }) as unknown as { tools: { name: string }[] }
+    expect(server.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["structure", "design", "canvas"]))
+    expect(server.tools.map((t) => t.name)).not.toContain("project_tasks")
+    expect(Object.keys(createProjectAcpTools({ chatId: "plain-chat" }))).not.toContain("design")
+  })
+  it("carry the orchestrator's actions in the project folder and a task's in a working copy", () => {
+    expect(schemaToolRole("schema-chat", null)).toBe("orchestrator")
+    expect(schemaToolRole("schema-worktree", null)).toBe("task")
+    expect(schemaToolRole("schema-chat", "task")).toBe("task")
+    expect(schemaToolRole("plain-chat", null)).toBeNull()
   })
 })

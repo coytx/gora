@@ -4,7 +4,7 @@ import { useT } from "../../../../lib/i18n"
 import { cn } from "../../../../lib/utils"
 import { SCREEN_STATES } from "../../../../../shared/design"
 import type { StateDotStatus } from "../../../../../shared/design-findings"
-import { CARD, LINKED, LinkSaid, StatusDot } from "../../canvas/cards"
+import { CARD, LINKED, SELECTED, LinkSaid, StatusDot } from "../../canvas/cards"
 import { registerCanvasKind, type NodeCardProps } from "../../canvas/kinds"
 import { lookCardClass } from "../../canvas/look"
 import { SketchSvg } from "./sketch-svg"
@@ -55,7 +55,6 @@ const BoundCount = ({ data }: { data: ScreenNodeData }) => {
 /** A screen of the map: its sketch (or the real snapshot once one is attached), name, route, five state dots and how many actions are bound. */
 export const ScreenCard = memo(function ScreenCard({ node, selected, dim, link, onClick, onHover }: NodeCardProps) {
   const data = node.data as ScreenNodeData
-  const attention = node.status === "attention"
   return (
     <button
       type="button"
@@ -68,7 +67,7 @@ export const ScreenCard = memo(function ScreenCard({ node, selected, dim, link, 
       data-status={node.status}
       aria-pressed={selected}
       title={node.tooltip}
-      className={cn(CARD, "flex-col items-stretch justify-start gap-1.5 p-2 text-left", lookCardClass({ shape: "box", attention }), "hover:bg-foreground/[0.04]", selected ? "ring-1 ring-primary" : link && LINKED, dim && "gora-dim opacity-[0.55]")}
+      className={cn(CARD, "flex-col items-stretch justify-start gap-1.5 p-2 text-left", lookCardClass({ shape: "box" }), "hover:bg-foreground/[0.04]", selected ? SELECTED : link && LINKED, dim && "gora-dim opacity-[0.55]")}
     >
       <StatusDot status={node.status} />
       <SketchSvg regions={data.regions} image={node.thumbnail} className="h-[112px] w-full flex-shrink-0 rounded-sm bg-foreground/[0.025] p-1" />
@@ -92,7 +91,6 @@ export const ScreenCard = memo(function ScreenCard({ node, selected, dim, link, 
 /** The row of a large map: status dot, name, route, state dots and the bound count on one line. */
 export const ScreenRow = memo(function ScreenRow({ node, selected, dim, link, onClick, onHover }: NodeCardProps) {
   const data = node.data as ScreenNodeData
-  const attention = node.status === "attention"
   return (
     <button
       type="button"
@@ -104,7 +102,7 @@ export const ScreenRow = memo(function ScreenRow({ node, selected, dim, link, on
       data-kind="screen-row"
       data-status={node.status}
       aria-pressed={selected}
-      className={cn(CARD, "justify-start gap-2 px-2 text-left", lookCardClass({ shape: "box", attention }), "hover:bg-foreground/[0.04]", selected ? "ring-1 ring-primary" : link && LINKED, dim && "gora-dim opacity-[0.55]")}
+      className={cn(CARD, "justify-start gap-2 px-2 text-left", lookCardClass({ shape: "box" }), "hover:bg-foreground/[0.04]", selected ? SELECTED : link && LINKED, dim && "gora-dim opacity-[0.55]")}
     >
       <LookRowName name={node.title} route={data.route} />
       <span className="gora-lod-aux flex flex-shrink-0 items-center gap-2 text-[10.5px]">

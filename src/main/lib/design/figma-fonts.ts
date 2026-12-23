@@ -4,11 +4,12 @@
  * The editor and the server PNG load them from there. A family Google does not have is listed as missing (the text stays in
  * the embedded PT Sans and the report says so). Only fonts.googleapis.com and fonts.gstatic.com are ever contacted.
  */
+import { remember, sharedReading } from "./read-cache"
 import { createHash } from "node:crypto"
 import { lstat, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { CANVAS_DIR } from "../../../shared/design-canvas/format"
-import type { Board } from "../../../shared/design-canvas/model"
+import type { Board, CanvasDocument } from "../../../shared/design-canvas/model"
 import { canvasDir } from "./canvas-store"
 import { withDesignLock, writeDesignAtomic } from "./store"
 
@@ -151,7 +152,66 @@ export async function downloadGoogleFonts(root: string, uses: readonly FontUse[]
   return result
 }
 
+/** Google serves a variable font as one file under every weight asked for: such faces become one face with a weight range, so the bytes are on the page once. */
+export function mergeFaces(faces: readonly FontFace[]): FontFace[] {
+  const by = new Map<string, FontFace>()
+  for (const f of faces) {
+    const key = `${f.file}|${f.style}|${f.range ?? ""}`
+    const old = by.get(key)
+    if (!old) { by.set(key, f); continue }
+    const ws = `${old.weight} ${f.weight}`.split(" ").map(Number).filter((n) => Number.isFinite(n))
+    by.set(key, { ...old, weight: `${Math.min(...ws)} ${Math.max(...ws)}` })
+  }
+  return [...by.values()]
+}
+
+/** The weights a brand's fonts are fetched in: what the size words and the kit use. */
+const BRAND_WEIGHTS: Record<string, number[]> = { display: [500, 600, 700, 800], body: [400, 500, 600, 700], mono: [400, 500, 600] }
+/** What was already asked for in this process, so a family Google does not have is not asked for on every call. */
+const askedFonts = new Set<string>()
+const FONT_FETCH_MS = 12_000
+
+/**
+ * The fonts a canvas needs and does not have yet: the brand's (`font.display`, `font.body`, `font.mono` of the variables) and every family
+ * its texts name. A design with its own typeface is drawn in it, not in a stand-in nobody notices. Never throws; a failed download is tried again after a restart.
+ */
+export async function ensureCanvasFonts(root: string, doc: Pick<CanvasDocument, "boards" | "variables">, env: FontFetchEnv = {}): Promise<FontResult | null> {
+  const want = new Map<string, FontUse>()
+  const add = (u: FontUse): void => {
+    if (u.family === "Geist" || EMBEDDED.has(u.family)) return
+    const old = want.get(u.family)
+    want.set(u.family, old ? { family: u.family, weights: [...new Set([...old.weights, ...u.weights])].sort((a, b) => a - b), italic: old.italic || u.italic } : u)
+  }
+  for (const c of doc.variables.collections) for (const v of c.variables) {
+    const role = /^font\.(display|body|mono)$/.exec(v.name)?.[1]
+    const family = role ? v.values[c.defaultModeId] ?? Object.values(v.values)[0] : undefined
+    if (role && typeof family === "string" && family.trim()) add({ family: family.trim(), weights: BRAND_WEIGHTS[role]!, italic: false })
+  }
+  for (const u of collectFontUsage(doc.boards)) add(u)
+  const todo = [...want.values()].filter((u) => { const key = `${root}|${u.family}|${u.weights.join(",")}|${u.italic}`; if (askedFonts.has(key)) return false; askedFonts.add(key); return true })
+  if (!todo.length) return null
+  const base = env.fetchImpl ?? fetch
+  const timed = ((url: string, init?: RequestInit) => base(url, { ...init, signal: AbortSignal.timeout(FONT_FETCH_MS) })) as typeof fetch
+  return downloadGoogleFonts(root, todo, { ...env, fetchImpl: timed }).catch(() => null)
+}
+
 const CSS_STR = (s: string): string => s.replace(/[^\p{L}\p{N} ._-]/gu, "")
+
+const fontSheets = new Map<string, { stamp: string; value: { css: string; families: string[] } }>()
+
+/** Changes when the project's fonts do: the manifest is rewritten after every download. */
+export async function fontsStamp(root: string): Promise<string> {
+  const dir = await canvasDir(root).catch(() => null)
+  const st = dir ? await lstat(join(dir, "media", "fonts", "fonts.json")).catch(() => null) : null
+  return st ? `${st.mtimeMs}-${st.ctimeMs}-${st.size}` : "none"
+}
+
+export const projectFontsShared = sharedReading(async (root: string): Promise<{ css: string; families: string[] }> => {
+  const stamp = await fontsStamp(root)
+  const hit = fontSheets.get(root)
+  if (hit?.stamp === stamp) return remember(fontSheets, root, hit, 2).value
+  return remember(fontSheets, root, { stamp, value: await projectFonts(root) }, 2).value
+})
 
 /** `@font-face` rules of the project's downloaded fonts (data: URLs, so the server page and the editor need no network) and the families. */
 export async function projectFonts(root: string): Promise<{ css: string; families: string[] }> {
@@ -164,7 +224,7 @@ export async function projectFonts(root: string): Promise<{ css: string; familie
   const cache = new Map<string, string>()
   for (const [family, entry] of Object.entries(manifest.families)) {
     let any = false
-    for (const face of entry.faces) {
+    for (const face of mergeFaces(entry.faces)) {
       if (!/^[0-9a-f]{12}\.woff2$/.test(face.file) || budget <= 0) continue
       let b64 = cache.get(face.file)
       if (!b64) {

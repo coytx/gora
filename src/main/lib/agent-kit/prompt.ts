@@ -23,13 +23,15 @@ export interface KitPromptInput {
   cwd: string
   /** A turn with a working folder (not hub, document or locked phone). */
   workspaceTurn: boolean
+  /** False when the caller's workspace context already carries the run guide. */
+  runGuide?: boolean
 }
 
 /** The shared guides and the kit's rules for the system prompt of a workspace turn; empty for other turns. */
 export async function kitSystemGuides(input: KitPromptInput): Promise<string> {
   if (!input.workspaceTurn) return ""
   const [runGuide, structureGuide] = await Promise.all([
-    buildRunGuideForCwd(input.cwd).catch(() => ""),
+    input.runGuide === false ? "" : buildRunGuideForCwd(input.cwd).catch(() => ""),
     buildStructureGuideForCwd(input.cwd).catch(() => ""),
   ])
   return [ACP_ENGINE_GUIDE, KIT_TOOL_RULES, buildDockerGuide(), buildAgentToolsGuide(), runGuide, structureGuide].filter(Boolean).join("\n\n")

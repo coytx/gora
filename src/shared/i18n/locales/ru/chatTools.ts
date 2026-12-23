@@ -522,6 +522,7 @@ export const chatTools = {
     question: "Вопрос",
     multi: "Несколько вариантов",
     single: "Один вариант",
+    own: "Свой вариант",
     skipAll: "Пропустить все",
     sending: "Отправляю",
     answer: "Ответить",

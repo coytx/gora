@@ -30,7 +30,7 @@ const procedures = designRouter._def.procedures as Record<string, { _def: { type
 const names = Object.keys(procedures).sort()
 
 /** The owner's decisions: nothing but the owner's own devices may make them. */
-const OWNER_DECISIONS = ["acceptScreen", "approve", "buildMissing", "canvasBoardSave", "canvasImportJson", "canvasLinksSync", "noteScreen", "unacceptScreen", "unapprove"]
+const OWNER_DECISIONS = ["acceptScreen", "approve", "brandColor", "brandColorRemove", "buildMissing", "canvasBoardSave", "canvasImportJson", "canvasLinksSync", "canvasPlace", "noteScreen", "unacceptScreen", "unapprove"]
 /** The one write that is not a decision: it only rescans the code of a project the caller may see and stores the result in the profile. */
 const PLAIN_WRITES = ["rescan"]
 /**
@@ -66,7 +66,7 @@ describe("the design tool: no action decides for the owner", () => {
 
 describe("the design router: owner-only means owner-only on every path in", () => {
   it("lists exactly the procedures that were reviewed (a new one must be classified here)", () => {
-    expect(names.filter((n) => !PROVIDER.includes(n))).toEqual(["acceptScreen", "approve", "brand", "buildMissing", "canvasBoardSave", "canvasDoc", "canvasFontCss", "canvasImportJson", "canvasLinkChecks", "canvasLinksSync", "canvasMedia", "canvasRev", "canvasShot", "get", "impact", "links", "noteScreen", "rescan", "scan", "screen", "screenNotes", "screenShots", "screens", "unacceptScreen", "unapprove"])
+    expect(names.filter((n) => !PROVIDER.includes(n))).toEqual(["acceptScreen", "approve", "brand", "brandColor", "brandColorRemove", "buildMissing", "canvasBoardSave", "canvasBoards", "canvasDoc", "canvasFontCss", "canvasImportJson", "canvasLinkChecks", "canvasLinksSync", "canvasMedia", "canvasPlace", "canvasRev", "canvasShot", "canvasView", "get", "impact", "links", "noteScreen", "rescan", "scan", "screen", "screenNotes", "screenShots", "screens", "unacceptScreen", "unapprove"])
     expect(names.filter((n) => PROVIDER.includes(n)).sort()).toEqual([...PROVIDER].sort())
     expect(names.filter((n) => !PROVIDER.includes(n) && /pick|choose|direction/i.test(n))).toEqual([])
   })
@@ -124,7 +124,7 @@ describe("the design router: owner-only means owner-only on every path in", () =
     // the owner's decisions say FORBIDDEN, not just "bad input": an agent never gets as far as validation of a real request
     for (const name of OWNER_DECISIONS) {
       const call = (agent as unknown as Record<string, (i: unknown) => Promise<unknown>>)[name]!
-      const valid = name === "buildMissing" ? { projectId: "p" } : name === "approve" || name === "unapprove" ? { projectId: "p", stage: "ux" } : name === "noteScreen" ? { projectId: "p", screen: "screen:web/x", text: "x" } : name === "canvasBoardSave" ? { projectId: "p", page: "p1", id: "1:2", text: "{}" } : name === "canvasImportJson" ? { projectId: "p", json: "{}" } : { projectId: "p", screen: "screen:web/x" }
+      const valid = name === "brandColor" ? { projectId: "p", name: "cover", light: "#112233", dark: "#112233" } : name === "brandColorRemove" ? { projectId: "p", name: "cover" } : name === "buildMissing" ? { projectId: "p" } : name === "approve" || name === "unapprove" ? { projectId: "p", stage: "ux" } : name === "noteScreen" ? { projectId: "p", screen: "screen:web/x", text: "x" } : name === "canvasBoardSave" ? { projectId: "p", page: "p1", id: "1:2", text: "{}" } : name === "canvasImportJson" ? { projectId: "p", json: "{}" } : { projectId: "p", screen: "screen:web/x" }
       await expect(call(valid), name).rejects.toMatchObject({ code: "FORBIDDEN" })
     }
   })

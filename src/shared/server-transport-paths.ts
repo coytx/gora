@@ -33,3 +33,15 @@ export const HEAVY_SERVER_PATHS: ReadonlySet<string> = new Set([
   "chats.getParsedDiff",
   "chats.exportChat",
 ])
+
+/**
+ * A query is sent as a GET with its input in the URL, and a URL has a ceiling (the browser link refuses one over 4 000
+ * characters, the server's HTTP parser one over 16 KB). A query whose input is larger (the canvas names every board it
+ * holds, a page asks for hundreds of pictures) failed without a word: nothing was sent, or the server answered 431.
+ * Such a query travels as a POST in a request of its own (`methodOverride`; the server allows it).
+ */
+export const LARGE_QUERY_INPUT_CHARS = 1_500
+export function isLargeQuery(op: { type: string; input: unknown }): boolean {
+  if (op.type !== "query" || op.input === undefined || op.input === null) return false
+  try { return JSON.stringify(op.input).length > LARGE_QUERY_INPUT_CHARS } catch { return false }
+}

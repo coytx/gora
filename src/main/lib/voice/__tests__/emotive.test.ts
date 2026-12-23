@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { resetEmotiveHealth, synthesizeWith } from "../engines"
 import { emotiveGender, normalizeEmotion, parseSaySegments, splitSentences, stripSayTags } from "../emotive"
 import { splitVoiceReply, stripSayTagsForDisplay } from "../../../../shared/device-context"
 
@@ -43,5 +44,33 @@ describe("emotive helpers", () => {
 
   it("stripSayTagsForDisplay removes only the tags", () => {
     expect(stripSayTagsForDisplay('A <say emotion="happy">B</say> C')).toBe("A B C")
+  })
+})
+
+describe("emotive guard", () => {
+  it("finishes a stuck sentence in Piper and skips the engine for a while", async () => {
+    vi.useFakeTimers()
+    resetEmotiveHealth()
+    const urls: string[] = []
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      urls.push(String(url))
+      if (!String(url).includes("omni")) return new Response(new Uint8Array(4))
+      // 200 at once, then no audio until aborted: what the stuck sidecar did.
+      return new Response(new ReadableStream({ start: (c) => init.signal!.addEventListener("abort", () => c.error(init.signal!.reason)) }))
+    }) as never
+    const settings = { emotiveUrl: "http://omni", localUrl: "http://speech" } as never
+    const speak = async () => {
+      const out = await synthesizeWith("emotive", {}, settings, { text: "Готово.", format: "pcm", speed: 1 }, fetchImpl)
+      let bytes = 0
+      for await (const chunk of out.chunks) bytes += chunk.length
+      return { engine: out.engine, bytes }
+    }
+    const first = speak()
+    await vi.advanceTimersByTimeAsync(6_100)
+    expect(await first).toEqual({ engine: "emotive", bytes: 4 })
+    expect(await speak()).toEqual({ engine: "local", bytes: 4 })
+    expect(urls.filter((u) => u.includes("omni"))).toHaveLength(1)
+    resetEmotiveHealth()
+    vi.useRealTimers()
   })
 })

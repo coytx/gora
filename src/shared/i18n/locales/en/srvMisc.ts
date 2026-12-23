@@ -25,6 +25,7 @@ export const srvMisc: Messages<typeof source> = {
     kimiEmptyResponse: "Kimi finished the request without an answer and gave no reason. The usual cause is an exhausted plan limit: wait for the window to reset or move the task to another engine, then try again.",
     toolFailed: "The tool failed and printed nothing.",
     questionsDropped: "Questions 2–{count} were not asked: the agent only forwards the first",
+    planAdvisory: "Plan mode is only advisory here: the agent did not let Gora turn on a read-only mode, so Gora cannot stop it from changing files.\n\n",
   },
   capabilityTools: {
     errors: {

@@ -12,6 +12,8 @@ import { slotKeyOf } from "./slot-key"
 import { TASK_UPDATE_PREFIX } from "./brief"
 import { ChildResultCollector, formatChildResult } from "./child-result"
 import { getProjectChat } from "./repository"
+import { hubChatOfSubChat, hubNotices } from "./hub-link"
+import { isEngineAccessRefusal } from "../usage-limits/errors"
 
 /** The run registry's reason for cancelling a run that the owner's next message replaced. */
 const SUPERSEDED_REASON = "Superseded by a newer message"
@@ -215,9 +217,95 @@ export function detachesFromParent(
   }
 }
 
+/** The `explore` type reads files already on disk. A task that must fetch a remote repository needs a type that can run commands. */
+const REMOTE_REPO_RE = /\bgit\s+clone\b|\b(?:https?:\/\/|ssh:\/\/git@|git@)(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org|sr\.ht)[/:][\w.-]+\/[\w.-]+|https?:\/\/\S+\.git\b/i
+
+/** An instant, actionable error for an `explore` Task whose prompt names a remote repository (it cannot clone or download); null otherwise. */
+export function exploreNeedsCommandsError(task: Pick<TaskToolInput, "subagent_type" | "prompt" | "description">): string | null {
+  if (task.subagent_type.trim().toLowerCase() !== "explore") return null
+  if (!REMOTE_REPO_RE.test(`${task.description}\n${task.prompt}`)) return null
+  // i18n-ignore: text for the parent model
+  return 'The "explore" subagent is read-only over files already on disk: it cannot git clone, download or run commands, so a task that names a remote repository (a GitHub URL) cannot work there. ' +
+    'Nothing was started. Start this Task again with subagent_type "bash" to clone/download and inspect it with commands, or with a type that can run commands and write files (a configured agent type, or "general-purpose"); keep "explore" for code that is already in the working directory.'
+}
+
+/** What a finished child says to the Hub: how it ended and its last words. */
+async function hubReportOf(record: { id: string; status: string; errorText?: string | null }, description: string | undefined, note?: string): Promise<string> {
+  const title = description ?? "subagent"
+  const prefix = note ? `${note} ` : ""
+  if (record.status === "completed") {
+    let last = ""
+    try {
+      const { subagentActivityRegistry } = await import("../subagents/activity-registry")
+      last = subagentActivityRegistry.get(record.id)?.events.findLast((event) => event.type === "text-delta")?.text ?? ""
+    } catch { /* the answer stays in subagent_status */ }
+    // i18n-ignore: text for the Hub model
+    return `${prefix}Subagent "${title}" (${record.id}) finished.${last.trim() ? ` Its closing words: ${last.trim().slice(-1500)}` : ""} Details: subagent_status {runId: "${record.id}"}.`
+  }
+  // i18n-ignore: text for the Hub model
+  return `${prefix}Subagent "${title}" (${record.id}) FAILED: ${record.errorText?.trim().slice(0, 600) || record.status}. Tell the owner now and offer the next step.`
+}
+
+/** A background child of a Hub chat reports how it ended to the Hub, success and failure alike (a stopped one stays silent). */
+async function notifyHubOfChild(context: ManagedSubagentToolContext, record: { id: string; status: string; errorText?: string | null }, description: string | undefined, note?: string): Promise<boolean> {
+  if (record.status === "cancelled" || !hubChatOfSubChat(context.parent.subChatId)) return false
+  const failed = record.status !== "completed"
+  hubNotices.notify({
+    text: await hubReportOf(record, description, note), from: description ?? "subagent", status: failed ? "failed" : "done",
+    subChatId: context.parent.subChatId, dedupeKey: `subagent:${record.id}`,
+  })
+  return true
+}
+
+const ENGINE_RETRY_SUFFIX = ":engine-retry"
+
+/**
+ * A child whose engine refused the owner's account (no subscription access, not logged in) is retried once on the next
+ * usable engine: the engine is marked unavailable first, so the selection moves on. Only for a Task that named no engine
+ * of its own and is not itself a retry. Null: not retryable.
+ */
+export function engineRetryOf(task: TaskToolInput, record: { provider: string; status: string; errorText?: string | null }): { task: TaskToolInput; note: string } | null {
+  if (record.status !== "failed" || !isEngineAccessRefusal(record.errorText)) return null
+  if (task.provider !== undefined || task.model !== undefined || task.idempotencyKey?.endsWith(ENGINE_RETRY_SUFFIX)) return null
+  const key = task.idempotencyKey ?? ""
+  const reason = (record.errorText ?? "").replace(/\s+/g, " ").trim().slice(0, 160)
+  return {
+    task: { ...task, idempotencyKey: `${key.slice(0, 200 - ENGINE_RETRY_SUFFIX.length)}${ENGINE_RETRY_SUFFIX}` },
+    // i18n-ignore: text for the parent model
+    note: `${record.provider} refused access (${reason}); it is left out of automatic selection for a while and this Task was retried once on the next usable engine.`,
+  }
+}
+
+async function markEngineRefused(provider: string): Promise<void> {
+  try { (await import("../usage-limits/runtime")).recordEngineAccessRefusal(provider) } catch { /* the run row's own failure hook records it */ }
+}
+
+/**
+ * A background (wait:false) child: when it ends it is retried once on another engine if its engine refused the account,
+ * and a Hub parent is told how it ended (the Hub's turn is over by then, so nothing else would wake it).
+ */
+function followBackgroundChild(registry: ReturnType<typeof getRunRegistry>, task: TaskToolInput, context: ManagedSubagentToolContext, childId: string, note?: string): void {
+  void registry.whenFinished(childId).then(async (record) => {
+    const retry = engineRetryOf(task, record)
+    if (retry) {
+      await markEngineRefused(record.provider)
+      try {
+        // The parent turn is usually over: the retry starts detached from it, without its abort signal.
+        await runManagedSubagentToText({ ...retry.task, wait: false }, { ...context, signal: undefined }, { detached: true, retryNote: retry.note })
+        return
+      } catch (error) {
+        await notifyHubOfChild(context, record, task.description, `${retry.note} The retry could not start: ${error instanceof Error ? error.message : String(error)}.`)
+        return
+      }
+    }
+    await notifyHubOfChild(context, record, task.description, note)
+  }).catch((error) => console.warn("[subagents] background child follow-up failed:", error instanceof Error ? error.message : error))
+}
+
 /** A child that outlived its parent turn tells the project's main agent how it ended (the parent's Task call is gone). */
 function announceDetachedChild(registry: ReturnType<typeof getRunRegistry>, context: ManagedSubagentToolContext, childId: string, description: string | undefined): void {
   void registry.whenFinished(childId).then(async (record) => {
+    if (await notifyHubOfChild(context, record, description)) return
     const { projectTaskRunner } = await import("./runner")
     const how = record.status === "completed" ? "finished" : record.status === "cancelled" ? "was stopped" : "failed"
     // i18n-ignore: text for the main agent
@@ -228,11 +316,19 @@ function announceDetachedChild(registry: ReturnType<typeof getRunRegistry>, cont
 }
 
 /** Replays an accepted invocation before reading mutable policy or discovery. */
-export async function runManagedSubagentToText(task: TaskToolInput, context: ManagedSubagentToolContext): Promise<string> {
+export async function runManagedSubagentToText(
+  task: TaskToolInput,
+  context: ManagedSubagentToolContext,
+  /** `detached`: the parent turn is over (an automatic retry of a background child), so its being active is not checked. `retryNote`: why this is a retry, shown on the result. */
+  options: { detached?: boolean; retryNote?: string } = {},
+): Promise<string> {
   const key = task.idempotencyKey
   if (!key || !key.trim() || key.length > 200) throw new Error("Task requires a non-blank idempotencyKey (1–200 characters)")
+  const exploreError = exploreNeedsCommandsError(task)
+  if (exploreError) throw new Error(exploreError)
   const registry = getRunRegistry()
   const assertParent = () => {
+    if (options.detached) return
     if (context.signal?.aborted) throw new Error("Subagent cancelled")
     const parent = registry.get(context.parent.runId)
     if (!parent || parent.chatId !== context.parent.chatId || parent.subChatId !== context.parent.subChatId) throw new Error("Task parent execution is unavailable")
@@ -255,7 +351,7 @@ export async function runManagedSubagentToText(task: TaskToolInput, context: Man
   if (previous && previous.requestHash !== requestHash) throw new Error(`Task ${key} was already submitted with a different payload`)
   let runId = previous?.id
   // When the default provider could not take the child, the line that says what ran instead.
-  let movedNote: string | undefined
+  let movedNote: string | undefined = options.retryNote
   if (!runId) {
     const acceptedParent = registry.getInput(context.parent.runId)
     const legacySubagentSelection = acceptedParent?.legacySubagentSelection as LegacySubagentSnapshot | undefined
@@ -290,7 +386,7 @@ export async function runManagedSubagentToText(task: TaskToolInput, context: Man
       signal: context.signal,
     })
     assertParent()
-    movedNote = [selection.fallbackNote, selection.effortNote].filter(Boolean).join(" ") || undefined
+    movedNote = [options.retryNote, selection.fallbackNote, selection.effortNote].filter(Boolean).join(" ") || undefined
     const instructions = systemAgent
       ? await import("../gora-agents/prompt").then(({ buildAgentBlock }) => buildAgentBlock(systemAgent, { cwd: context.cwd })).catch(() => null)
       : definition ? agentTypes.agentBrief(definition) : null
@@ -334,6 +430,7 @@ export async function runManagedSubagentToText(task: TaskToolInput, context: Man
       signal.addEventListener("abort", onAbort, { once: true })
       registry.whenFinished(childId).then(() => signal.removeEventListener("abort", onAbort), () => {})
     }
+    followBackgroundChild(registry, task, context, childId, options.retryNote)
     return JSON.stringify({ runId: childId, status: "running", hint: "poll subagent_status", ...(movedNote ? { note: movedNote } : {}) })
   }
   return new Promise<string>((resolve, reject) => {
@@ -363,6 +460,17 @@ export async function runManagedSubagentToText(task: TaskToolInput, context: Man
         },
         complete: () => {
           const record = registry.get(runId!)
+          const retry = record && !settled ? engineRetryOf(task, record) : null
+          if (record && retry) {
+            // The engine refused the account: it is marked unavailable and the same Task runs once on the next usable engine.
+            settled = true
+            context.signal?.removeEventListener("abort", onAbort)
+            attachment?.detach()
+            void markEngineRefused(record.provider)
+              .then(() => runManagedSubagentToText(retry.task, context, { ...options, retryNote: retry.note }))
+              .then(resolve, (error) => reject(new Error(`${retry.note} The retry failed too: ${error instanceof Error ? error.message : String(error)}`)))
+            return
+          }
           finish(record?.status === "completed" ? undefined : new Error(record?.errorText || `Subagent ${record?.status ?? "failed"}`))
         },
       })

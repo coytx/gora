@@ -24,8 +24,10 @@ export const KIT_USAGE: Readonly<Record<string, string>> = {
   Card: "comp Card kind=outline|flat|raised  (children go inside)",
   Section: 'comp Section "Заголовок"  (children go inside)', // i18n-ignore
   AppBar: 'comp AppBar "Чаты" back sub=".." actions=search,plus', // i18n-ignore
-  TabBar: 'comp TabBar items=home:Главная,message:Чаты:3,star:Пространства active=1 labels=active|all|none  (item = icon:label[:badge]; labels=active shows the label of the active tab only)', // i18n-ignore
-  Segmented: 'comp Segmented items="Все,Ждут,В работе" active=0', // i18n-ignore
+  TabBar: 'comp TabBar items=home:Главная,message:Чаты:3,star:Пространства active=1 labels=all|active|none  (item = icon:label[:badge])', // i18n-ignore
+  Segmented: 'comp Segmented items="Все,Ждут,В работе" active=0 hug  (2-4 modes of one list; hug = as wide as its words, for the web)', // i18n-ignore
+  Tabs: 'comp Tabs items="Обзор,Новости:12,Рынки" active=0  (sections of a page: words on a hairline, the current one underlined)', // i18n-ignore
+  Editor: 'comp Editor "Ваш ответ" who="Илья Ким" action="Ответить" tools=image,link,paperclip,at-sign value=".." image=<path> link="Заголовок|site.ru" files="Смета.pdf,Фото.png" count="120 / 500"  state: focus error=".."  (where people post: reply, comment, post, ticket)', // i18n-ignore
   Sheet: 'comp Sheet "Контекст чата"  (a bottom sheet over the screen: put it last; rows go inside)', // i18n-ignore
   Dialog: 'comp Dialog "Удалить?" text=".." actions="Отмена|Удалить"  (an overlay: put it last)', // i18n-ignore
   Fab: "comp Fab icon=plus badge=2  (absolute, bottom right above the TabBar)",
@@ -62,7 +64,7 @@ export function kitCatalog(): KitCatalog {
       space: `pad= gap= : ${Object.entries(SPACE).map(([k, v]) => `${k}=${v}`).join(" ")} (or numbers; pad=m,l)`,
       radius: `r= : ${Object.entries(RADIUS).map(([k, v]) => `${k}=${v}`).join(" ")}`,
       shadow: `shadow= : ${Object.keys(SHADOWS).join(" ")}`,
-      text: `t= : ${Object.entries(TEXT_STYLES).map(([k, v]) => `${k}=${v.size}/${v.weight}${v.color ? ` ${v.color}` : ""}`).join(" ")} (Geist; c= after t= changes the colour)`,
+      text: `t= : ${Object.entries(TEXT_STYLES).map(([k, v]) => `${k}=${v.size}/${v.weight}${v.color ? ` ${v.color}` : ""}`).join(" ")} (in the brand's fonts when it has them: display from 24 px up, body below; mega hero h1 are for pages that sell or tell; c= after t= changes the colour)`,
     },
     colors: DEFAULT_TOKEN_KEYS.map((k) => `$${k}`).join(" "),
     icons: iconGroups(),
