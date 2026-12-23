@@ -87,6 +87,11 @@ services:
       - /srv/gora/staging:/srv/gora/staging
       # Ephemeral private-disclosure staging, excluded from normal backups/shares.
       - /srv/gora/vault-staging:/srv/gora/vault-staging
+    # In memory, not on the disk. Playwright starts Chromium with --disable-dev-shm-usage, so every page keeps its shared
+    # memory in files under /tmp: a few layout audits wrote 40 MB/s to the hard disk and stalled the whole server.
+    # Counts against mem_limit. `exec`: agents run scripts from /tmp, and Docker's default is noexec.
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,mode=1777,size=8g
     # One limit. The former stack set mem_limit three times (6g, 12g, 40g); the
     # container actually ran with 40g, which is preserved here.
     mem_limit: 40g

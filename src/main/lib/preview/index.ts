@@ -8,6 +8,7 @@
 import { isNotNull } from "drizzle-orm"
 import { chats, getDatabase, projects } from "../db"
 import { getJson, setJson } from "../db/kv"
+import { readPublishedPorts } from "./docker-ports"
 import { scanListeningPorts } from "./port-scan"
 import { getPreviewRunner } from "../preview-runner"
 import { PreviewPorts, agentDockerPreviewFromEnv, reservedPortsFromEnv, type PreviewPortsDeps, type PreviewProjectRoot } from "./preview-ports"
@@ -51,6 +52,7 @@ export function configurePreviewPorts(overrides: Partial<PreviewPortsDeps> = {})
     trustedPids: () => getPreviewRunner().rootPids(),
     reservedPorts: reservedPortsFromEnv(process.env.GORA_PREVIEW_RESERVED_PORTS),
     agentDocker: agentDockerPreviewFromEnv(process.env),
+    published: () => readPublishedPorts(),
     ...overrides,
   })
   return instance

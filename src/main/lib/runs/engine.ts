@@ -243,6 +243,8 @@ export interface ChildTurn {
   input: ChildRunInput & { managedParent?: { runId: string; subChatId: string; chatId: string; serviceJob?: true } }
   signal: AbortSignal
   emit(chunk: UIMessageChunk): void
+  /** The concrete model the engine says it runs (`runs.resolved_model`). */
+  reportModel?(model: string): void
   log: Logger
 }
 

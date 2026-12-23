@@ -12,8 +12,11 @@ import { Worker } from "node:worker_threads"
 import type Database from "better-sqlite3"
 
 export const CHECKPOINT_INTERVAL_MS = 20_000
-/** The main connection still checkpoints by itself if the worker falls this far behind (pages; 4 KB each, ~400 MB). */
-export const SAFETY_AUTOCHECKPOINT_PAGES = 100_000
+/**
+ * The main connection still checkpoints by itself if the worker falls this far behind (pages; 4 KB each, ~2 GB). At 400 MB two answers in a
+ * chat of 100 MB were enough to get there while the worker was still copying, and the server stood still for 20-36 s.
+ */
+export const SAFETY_AUTOCHECKPOINT_PAGES = 500_000
 const DEFAULT_AUTOCHECKPOINT_PAGES = 1_000
 /** Pages in the WAL that make a checkpoint worth it (~160 MB; below the safety limit above). */
 export const CHECKPOINT_MIN_PAGES = 40_000

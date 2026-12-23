@@ -10,7 +10,7 @@ import { cleanupAfterTask } from "../server-resources/task-cleanup"
 import { stopAgentProcessesOfChat } from "../agent-processes/service"
 import { chats, getDatabase, getSqlite, projects, subChats } from "../db"
 import { isDemoMode } from "../demo"
-import { getRunRegistry, SubChatBusyError, type RunAttachment, type RunRegistry, type StartRunResult } from "../runs/registry"
+import { getRunRegistry, SubChatBusyError, type RunAttachment, type RunRegistry, type RunTarget, type StartRunResult } from "../runs/registry"
 import { hasCancelIntent, isTerminationMessage, markCancelIntent } from "../runs/cancel-intent"
 import { updateNeedsDecision } from "./update-policy"
 import { postOrchestratorStatus } from "./status-note"
@@ -129,6 +129,7 @@ import {
   addDrainStoppedChatChild, addDrainStoppedChild, clearDrainStoppedChildren, takeDrainStoppedChatChildren, DRAIN_CHILD_REASON, drainChildrenNote, isChildRun, takeDrainStoppedChildren,
 } from "./drain"
 import { listAgentProcesses } from "../agent-processes/service"
+import { withParentWake } from "../subagents/parent-wake"
 
 const STALL_AFTER_MS = 10 * 60_000
 const STALL_CHECK_INTERVAL_MS = 60_000
@@ -197,6 +198,8 @@ export interface EngineTurnInput {
   onlyIfIdle?: boolean
   /** The prompt is not the owner's: stored on the user message so the chat shows it as an agent row. */
   origin?: AgentOrigin
+  /** The kind of chat the run belongs to (default: a project task). */
+  target?: RunTarget
 }
 
 export interface EngineTurnHandle {
@@ -238,7 +241,7 @@ export async function startEngineTurn(input: EngineTurnInput): Promise<EngineTur
     ...(input.origin ? { origin: input.origin } : {}),
     ...(input.reasoning ? { reasoning: input.reasoning } : {}),
   }
-  const options = { clientMessageId, target: "project-task" as const, ...(input.onlyIfIdle ? { onlyIfIdle: true } : {}) }
+  const options = { clientMessageId, target: input.target ?? ("project-task" as const), ...(input.onlyIfIdle ? { onlyIfIdle: true } : {}) }
   let started: StartRunResult
   const { startEngineRun } = await import("../runs/engine")
   if (isOpenAICompatibleProviderId(input.provider)) {
@@ -3037,6 +3040,8 @@ export class ProjectTaskRunner {
     const heard = rows.filter((row) => !row.decision).map((row) => row.text).slice(-MAX_DIGEST_LINES)
     const cut = takeOrchestratorCut(orchestratorChatId)
     const stoppedHelpers = takeDrainStoppedChatChildren(orchestratorChatId)
+    // Told here: they do not bring the chat back once more.
+    if (stoppedHelpers.length) withParentWake((wake) => wake.seen(subChat.id, stoppedHelpers.map((helper) => helper.id)))
     // The owner's request through the Hub comes first, as its own message; task updates follow as one block.
     const body = [...delegations.map((row) => row.text), ...(updates.length ? [withDigest(combineTaskUpdates(updates), heard)] : [])].join("\n\n---\n\n")
     const prompt = (cut ? `${DRAIN_ORCHESTRATOR_CUT_NOTE}\n\n` : "") + (stoppedHelpers.length ? `${drainChildrenNote(stoppedHelpers)}\n\n` : "") + (updates.length ? body : withDigest(body, heard))

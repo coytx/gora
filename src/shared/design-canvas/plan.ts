@@ -9,6 +9,8 @@ import type { Board } from "./model"
 /** More places than this and nobody reads the menu. */
 export const MAX_PLACES = 5
 export const MAX_BLOCKS = 9
+/** Screens of one plan. More is refused with a message: a plan cut short in silence loses other people's screens. */
+export const MAX_PLAN_SCREENS = 400
 /** From this width a board is a page on a computer. */
 const WIDE = 700
 
@@ -55,7 +57,7 @@ export function mergePlan(input: unknown, old: DesignPlan | null): { plan: Desig
   if (places.length > MAX_PLACES) problems.push(`places: ${places.length} is a list nobody reads, ${MAX_PLACES} is the most. Group them by what a person comes to do; the rest lives inside a place, behind one «more», or in the search`)
 
   const screens = new Map((old?.screens ?? []).map((s) => [s.screen, s] as const))
-  list(o.screens).slice(0, 60).forEach((v, i) => {
+  list(o.screens).slice(0, MAX_PLAN_SCREENS + 1).forEach((v, i) => {
     const x = obj(v)
     const s: PlanScreen = {
       screen: str(x.screen, 120), name: str(x.name, 120), seconds5: str(x.seconds5, 300), action: str(x.action, 160),
@@ -71,6 +73,7 @@ export function mergePlan(input: unknown, old: DesignPlan | null): { plan: Desig
     if (s.blocks.length > MAX_BLOCKS) problems.push(`${at}: ${s.blocks.length} blocks, ${MAX_BLOCKS} is the most. Keep the ones a person would miss, name the rest in cut`)
     screens.set(s.screen, s)
   })
+  if (screens.size > MAX_PLAN_SCREENS) problems.push(`screens: ${MAX_PLAN_SCREENS} is the most one plan holds, nothing was saved`)
   return { plan: { kind, sizes, promise, people, places, screens: [...screens.values()] }, problems }
 }
 

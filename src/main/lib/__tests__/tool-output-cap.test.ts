@@ -245,3 +245,25 @@ describe("the compaction script uses the same rules", () => {
     expect(spilled).toEqual(["toolu_01.txt"])
   })
 })
+
+describe("a result kept twice", () => {
+  const stored = (part: unknown) => (capToolOutputsInMessages([{ id: "m", role: "assistant", parts: [part] }], "s", { spill: () => {} })[0] as { parts: Record<string, unknown>[] }).parts[0]!
+
+  it("is stored once when `result` repeats `output`, also after both were cut", () => {
+    expect(stored(readPart("text", { result: "text" }))).toEqual(readPart("text"))
+    expect(stored(readPart({ file: { content: "a" } }, { result: { file: { content: "a" } } }))).toEqual(readPart({ file: { content: "a" } }))
+    const long = stored(readPart(big(90), { result: big(90) }))
+    expect(long).not.toHaveProperty("result")
+    expect(long).toMatchObject({ truncated: true, fullBytes: 90 * KB })
+  })
+
+  it("stays when it says something else or is read on its own", () => {
+    for (const part of [
+      readPart("text", { result: "other" }),
+      readPart(undefined, { result: "only here" }),
+      readPart({ success: false }, { result: { success: false } }),
+      { ...readPart("answer", { result: "answer" }), type: "tool-AskUserQuestion" },
+      { ...readPart("report", { result: "report" }), type: "tool-Task" },
+    ]) expect(stored(part)).toEqual(part)
+  })
+})

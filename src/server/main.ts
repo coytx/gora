@@ -20,6 +20,7 @@
  * lease stops accepting connections, runs the domain teardown with the same
  * ordering as the desktop, releases the lease and closes the database.
  */
+import { markServerStopping } from "../main/lib/project-orchestrator/drain"
 import { randomUUID, sign, createPublicKey } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import type { Server } from "node:http"
@@ -501,6 +502,8 @@ async function main(): Promise<void> {
   setTimeout(() => {
     void Promise.all([import("../main/lib/engines/claude/adapter"), import("../main/lib/log")]).then(([{ resumeCutBackgroundWork }, { createLogger }]) => resumeCutBackgroundWork(createLogger("claude")))
       .catch((error) => console.warn(`[server] cut background work was not resumed: ${error instanceof Error ? error.message : String(error)}`))
+    void import("../main/lib/subagents/parent-wake").then(({ parentWake }) => parentWake()).then((wake) => wake.resume())
+      .catch((error) => console.warn(`[server] chats with cut helpers were not resumed: ${error instanceof Error ? error.message : String(error)}`))
   }, 15_000).unref()
   // Finished chats quiet for the board's chosen days go to the archive by themselves
   void import("../main/lib/kanban/auto-archive").then(({ startAutoArchive }) => startAutoArchive())
@@ -639,6 +642,7 @@ async function main(): Promise<void> {
   const shutdown = async (reason: string, exitCode: number): Promise<void> => {
     if (shuttingDown) return
     shuttingDown = true
+    markServerStopping()
     console.log(`[server] Shutting down (${reason})`)
     stopHeartbeat()
     stopAgentJanitor()
@@ -718,6 +722,7 @@ async function main(): Promise<void> {
       // Fenced: another runtime owns the profile now; stop writing and exit.
       // Active runs stop persisting first — their rows are the new owner's.
       console.error(`[server] ${error.message}`)
+      markServerStopping()
       getRunRegistry().fence(error.message)
       void shutdown("runtime lease lost", SERVER_EXIT_CODES.leaseLost)
     },

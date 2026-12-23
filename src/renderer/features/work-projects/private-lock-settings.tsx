@@ -29,7 +29,7 @@ export function PrivateLockSettings() {
     if (!ok) return
     try {
       await reset.mutateAsync({ confirm: true })
-      await utils.invalidate()
+      void utils.invalidate()
       toast.success(t("macDock.privateLock.resetDone"))
     } catch {
       toast.error(t("macDock.privateLock.failed"))

@@ -7,6 +7,7 @@ import { registerMemoryProbe } from "./memory-probes"
 import { getHeapStatistics } from "node:v8"
 import type { NameCatalog, NameCatalogHit } from "./file-manager/core"
 import { createPosixCommitter } from "./finder/posix-commit"
+import { startCheckpointer } from "../main/lib/db/checkpointer"
 
 const recordSchema = z.object({
   id: z.string().uuid(), rootId: z.enum(["workspaces", "library"]), relativePath: z.string().min(1),
@@ -55,6 +56,8 @@ async function openIndexStore(directory: string, ignore: { names: readonly strin
   db.pragma("journal_mode = WAL")
   // NORMAL: no disk sync per commit on the server's only JS thread. WAL keeps the file consistent; a pass re-reads what a power cut lost.
   db.pragma("synchronous = NORMAL")
+  // Copying the WAL into this file syncs the disk: on the server's only JS thread that was up to 9 s while the disk was busy.
+  const checkpointer = startCheckpointer(db, { minPages: 10_000 })
   db.exec(`CREATE TABLE IF NOT EXISTS shared_files (
       id TEXT PRIMARY KEY, root_id TEXT NOT NULL, relative_path TEXT NOT NULL, state TEXT NOT NULL,
       identity TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL, version TEXT NOT NULL, stat_token TEXT);
@@ -111,7 +114,7 @@ async function openIndexStore(directory: string, ignore: { names: readonly strin
     records, ignoredRows, forgottenRows, catalog: names.catalog,
     write: (changed: SharedFileRecord[]) => { write(changed); names.noteDirectories(changed) },
     noteDirectory: names.noteDirectory,
-    close: () => { purge.stop(); names.stop(); db.close() },
+    close: () => { purge.stop(); names.stop(); void checkpointer.stop(); db.close() },
   }
 }
 

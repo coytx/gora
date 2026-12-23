@@ -782,6 +782,7 @@ class Runner {
         const phone = (n: CanvasNode | undefined): boolean => (n?.w ?? 0) < 700
         if (screen && SCREEN_RE.test(screen) && w.doc.boards.some((b) => b.header.screen === screen && phone(b.nodes[0]) === phone(finalRoot))) { this.err(`draw: the screen ${screen} already has a board of this size`, "a redraw replaces it: batch [{action:delete, board:..}, {action:draw, ..}]; or draw into it (board=...); a state of the screen takes no screen= key", rs?.no); continue }
         if (nodes.length > CANVAS_LIMITS.nodes) { this.err(`draw: more than ${CANVAS_LIMITS.nodes} nodes`); continue }
+        if (w.doc.boards.length >= CANVAS_LIMITS.boards) { this.err(`draw: the canvas holds ${CANVAS_LIMITS.boards} boards, the most it can show: ${board.header.name} was not added. Remove boards nobody needs first`); continue }
         for (const m of at.moves) { const b = w.boardById(m.id); if (b) w.setQa({ ...b, header: { ...b.header, x: m.x, y: m.y } }) }
         w.addBoard(board)
         for (const n of nodes) if (n.type === "COMPONENT" || n.type === "COMPONENT_SET") { w.doc.components[n.id] = { name: n.name }; w.meta.components = true }

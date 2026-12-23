@@ -104,3 +104,25 @@ it("ignores a refresh asked again within the floor (the desktop asks on every mo
   expect(supportedModels).toHaveBeenCalledTimes(3)
  } finally { vi.useRealTimers() }
 })
+
+it("keeps the account's last list when a refresh runs out of time, and does not start the CLI again within the floor",async()=>{
+ vi.useFakeTimers()
+ try {
+  const slow=()=>new Promise<never>(()=>{})
+  const supportedModels=vi.fn<()=>Promise<any[]>>(async()=>[{value:"m",displayName:"M",description:""}])
+  const catalog=createClaudeModelCatalog(()=>({supportedModels,close:vi.fn()}),50,{refreshFloorMs:1000})
+  const good=await catalog.get({scope:"a",options:{}})
+  await vi.advanceTimersByTimeAsync(1001)
+  supportedModels.mockImplementation(slow)
+  const late=catalog.get({scope:"a",options:{},refresh:true})
+  await vi.advanceTimersByTimeAsync(51)
+  expect(await late).toBe(good)
+  expect(await catalog.get({scope:"a",options:{},refresh:true})).toBe(good)
+  expect(supportedModels).toHaveBeenCalledTimes(2)
+  const other=expect(catalog.get({scope:"b",options:{}})).rejects.toThrow("timed out")
+  await vi.advanceTimersByTimeAsync(51);await other
+  await vi.advanceTimersByTimeAsync(1001)
+  supportedModels.mockRejectedValueOnce(new Error("Account unavailable"))
+  await expect(catalog.get({scope:"a",options:{},refresh:true})).rejects.toThrow("Account unavailable")
+ }finally{vi.useRealTimers()}
+})

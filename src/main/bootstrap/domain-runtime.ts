@@ -11,6 +11,7 @@
  * Requires an installed runtime (`installRuntime(...)`) and never imports
  * `electron`.
  */
+import { markServerStopping } from "../lib/project-orchestrator/drain"
 import { join } from "node:path"
 import { installAcpProviderLogFilter } from "../lib/acp-provider-log"
 import { ensureSharedSkillsLayout } from "../lib/agent-skills/shared-skills"
@@ -268,6 +269,7 @@ export async function stopDomainServices(options: StopDomainServicesOptions = {}
 
 /** Both teardown phases; the caller closes the database afterwards. */
 export async function stopDomainRuntime(options: StopDomainServicesOptions = {}): Promise<void> {
+  markServerStopping()
   await abortDomainStreams()
   await stopDomainServices(options)
 }

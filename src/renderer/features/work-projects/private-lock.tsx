@@ -118,9 +118,11 @@ export function PrivateLockDialog({ mode, open, onOpenChange, onDone }: { mode: 
         const result = mode === "setup" ? await setup.mutateAsync({ pin }) : await change.mutateAsync({ current, next: pin })
         if (!result.ok) { if (mode === "change") setCurrent(""); return setError(refusal(result)) }
       }
-      await utils.invalidate()
+      // Only what opening a project needs. The rest reloads behind it: a slow query (the engines' model list) held the dialog for 20 s
+      await Promise.all([utils.projects.privateLockStatus.invalidate(), utils.projects.list.invalidate()])
       onOpenChange(false)
       onDone?.()
+      void utils.invalidate()
     } catch {
       setError(t("macDock.privateLock.failed"))
     }

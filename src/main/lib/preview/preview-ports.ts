@@ -9,6 +9,8 @@
  *    container every such process was started from a Gora terminal or an agent
  *    run; a dev server the agent backgrounded keeps its working directory even
  *    after it is re-parented to the container's init; or
+ *  - a container whose compose folder or mounted folder lies in one of those
+ *    folders publishes it in the agents' Docker range (`docker-ports.ts`); or
  *  - the owner added it to the project's «порты превью» by hand.
  *
  * Never a project port, whatever the list says:
@@ -29,6 +31,7 @@ import { realpathSync } from "node:fs"
 import { isIP } from "node:net"
 import { sep } from "node:path"
 import { PREVIEW_MAX_PORT, PREVIEW_MIN_PORT } from "../../../shared/preview-proxy"
+import type { PublishedPort } from "./docker-ports"
 import type { ListeningSocket, PortScan, ScannedProcess } from "./port-scan"
 
 /** Reserved whatever the project says. 8000/8080 stay open: they are common dev ports and the model containers' 8080 is in their own network namespace. */
@@ -125,6 +128,8 @@ export function agentDockerPreviewFromEnv(env: { GORA_AGENT_DOCKER_ADDR?: string
 export interface PreviewPortsDeps {
   /** Containers of agents published on another address: ports of this range that nothing listens on locally go there. */
   agentDocker?: AgentDockerPreview | null
+  /** What running containers publish; asked only when `agentDocker` is set. */
+  published?: () => Promise<PublishedPort[]>
   scan: () => Promise<PortScan>
   /** Project folders and chat worktrees, each with its project. */
   roots: () => PreviewProjectRoot[]
@@ -172,6 +177,11 @@ export type PreviewPortDecision =
 
 export const MAX_MANUAL_PORTS_PER_PROJECT = 20
 
+/** Databases published next to an app: nothing to look at. */
+const DATABASE_TARGETS = new Set([5432, 3306, 6379, 27017, 9200])
+/** How long the containers' list is reused: every open preview asks for the ports every few seconds. */
+const PUBLISHED_CACHE_MS = 3_000
+
 const isPortNumber = (port: number) => Number.isInteger(port) && port >= 1 && port <= PREVIEW_MAX_PORT
 
 function connectHost(sockets: ListeningSocket[]): string | null {
@@ -199,6 +209,7 @@ export class PreviewPorts {
   private readonly reserved: Set<number>
   private cached: { at: number; scan: PortScan; roots: PreviewProjectRoot[] } | null = null
   private inflight: Promise<{ scan: PortScan; roots: PreviewProjectRoot[] }> | null = null
+  private containers: { at: number; ports: Promise<PublishedPort[]> } | null = null
 
   constructor(deps: PreviewPortsDeps) {
     this.deps = deps
@@ -240,6 +251,20 @@ export class PreviewPorts {
   /** Forget the cached scan (tests, and right after the owner changes the list). */
   invalidate(): void {
     this.cached = null
+    this.containers = null
+  }
+
+  /** Ports of the agents' Docker range that containers publish and nothing listens on locally, lowest first. */
+  private async published(scan: PortScan): Promise<PublishedPort[]> {
+    const range = this.deps.agentDocker
+    if (!range || !this.deps.published) return []
+    if (!this.containers || this.now() - this.containers.at >= PUBLISHED_CACHE_MS) {
+      this.containers = { at: this.now(), ports: this.deps.published().catch(() => []) }
+    }
+    const local = new Set(scan.sockets.map((socket) => socket.port))
+    return (await this.containers.ports)
+      .filter((entry) => entry.port >= range.min && entry.port <= range.max && !this.isReserved(entry.port) && !local.has(entry.port))
+      .sort((a, b) => a.port - b.port)
   }
 
   async supported(): Promise<boolean> {
@@ -309,11 +334,12 @@ export class PreviewPorts {
     return Array.isArray(value) ? value.filter((port) => isPortNumber(port)).sort((a, b) => a - b) : []
   }
 
-  /** The project's ports for the preview: detected first, then the ones added by hand. */
+  /** The project's ports for the preview: detected first, then its containers' ones, then the ones added by hand. */
   async listForProject(projectId: string): Promise<PreviewPortEntry[]> {
-    const { scan } = await this.snapshot()
+    const { scan, roots } = await this.snapshot()
     const detected = (await this.detected()).filter((entry) => entry.projectId === projectId)
-    const listening = new Set(scan.sockets.map((socket) => socket.port))
+    const published = await this.published(scan)
+    const listening = new Set([...scan.sockets, ...published].map((entry) => entry.port))
     const manual = this.manualPorts(projectId).filter((port) => !this.isReserved(port))
     const entries: PreviewPortEntry[] = detected.map((entry) => ({
       port: entry.port,
@@ -324,6 +350,21 @@ export class PreviewPorts {
       owner: entry.owner,
       role: entry.role,
     }))
+    for (const { port, target, label, paths } of published) {
+      if (DATABASE_TARGETS.has(target)) continue
+      // The first path that lies in a project decides (the compose folder comes before the mounts).
+      const root = paths.flatMap((path) => roots.find((candidate) => within(path, candidate.path)) ?? [])[0]
+      if (root?.projectId !== projectId) continue
+      entries.push({
+        port,
+        detected: true,
+        manual: manual.includes(port),
+        listening: true,
+        label: label || null,
+        ...(root.chatId ? { owner: { kind: "chat" as const, chatId: root.chatId, title: root.chatName ?? null, createdAt: root.createdAt } } : {}),
+        role: "unknown",
+      })
+    }
     for (const port of manual) {
       if (entries.some((entry) => entry.port === port)) continue
       entries.push({ port, detected: false, manual: true, listening: listening.has(port), label: null })

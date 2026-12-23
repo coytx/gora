@@ -35,6 +35,7 @@ import {
 } from "../../../../shared/subagent-activity"
 import { subagentActivityRegistry } from "../../subagents/activity-registry"
 import { subagentActivityService } from "../../subagents/activity-service"
+import { withParentWake } from "../../subagents/parent-wake"
 import { runEngineOf, runMovedOf, toBackgroundRun } from "../../subagents/background-runs"
 import { startChildRun, type EngineAdapter } from "../../runs/engine"
 import {
@@ -334,7 +335,7 @@ async function runSubagentEngine(
       const emitRaw = (chunk: UIMessageChunk) => {
         if (owned()) run.sink.emit(chunk)
       }
-      const ctx: StreamCtx = { toolNameById: new Map<string, string>() }
+      const ctx: StreamCtx = { toolNameById: new Map<string, string>(), reportModel: (model) => run.recordResolvedModel?.(model) }
 
       try {
         emitMapped({
@@ -567,9 +568,12 @@ export const subagentsRouter = router({
 
   cancel: publicProcedure
     .input(z.object({ runId: z.string() }))
-    .mutation(({ input }) => ({
-      cancelled: subagentActivityService.cancel(input.runId, "user"),
-    })),
+    .mutation(({ input }) => {
+      const run = getRunRegistry().get(input.runId)
+      // The owner stopped it: its chat is not continued for it, even when the server is preparing an update.
+      if (run) withParentWake((wake) => wake.seen(run.subChatId, [run.id]))
+      return { cancelled: subagentActivityService.cancel(input.runId, "user") }
+    }),
 
   run: publicProcedure
     .input(
@@ -1036,7 +1040,7 @@ type RunInput = {
 type EmitFn = (chunk: OrchestratorChunk) => void
 /** Receives every UIMessageChunk before orchestrator mapping (durable runs persist them). */
 type RawEmitFn = (chunk: UIMessageChunk) => void
-type StreamCtx = { toolNameById: Map<string, string> }
+type StreamCtx = { toolNameById: Map<string, string>; reportModel?: (model: string) => void }
 
 /** One provider child run (Claude or the ACP family), its raw chunks mapped to the orchestrator protocol. */
 function runChildOn(adapter: EngineAdapter<any, any>) {
@@ -1045,6 +1049,7 @@ function runChildOn(adapter: EngineAdapter<any, any>) {
       input,
       signal,
       log: createLogger(`subagent:${input.runId.slice(-8)}`),
+      ...(ctx.reportModel ? { reportModel: ctx.reportModel } : {}),
       emit: (chunk) => {
         raw?.(chunk)
         const mapped = mapUIMessageChunk(chunk, ctx)

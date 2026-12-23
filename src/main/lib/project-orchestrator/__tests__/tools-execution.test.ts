@@ -50,7 +50,7 @@ vi.mock("../../structure/tool-run", async (original) => ({
   isEnabledFor: (id: string) => id === "project",
 }))
 
-import { createProjectAcpTools, createProjectMcpServer, runProjectTasksTool, schemaToolRole, runTaskReportTool } from "../tools"
+import { createChildDesignAcpTools, createChildDesignMcpServer, createProjectAcpTools, createProjectMcpServer, runProjectTasksTool, schemaToolRole, runTaskReportTool } from "../tools"
 import { buildOrchestratorContext, buildProjectTurnContext } from "../context"
 import { projectTaskRunner } from "../runner"
 
@@ -281,6 +281,15 @@ describe("the «Схема» tools in an ordinary project chat", () => {
     expect(server.tools.map((t) => t.name)).toEqual(expect.arrayContaining(["structure", "design", "canvas"]))
     expect(server.tools.map((t) => t.name)).not.toContain("project_tasks")
     expect(Object.keys(createProjectAcpTools({ chatId: "plain-chat" }))).not.toContain("design")
+  })
+  it("a Task child gets the map, the design system and the canvas of its parent's chat, and nothing else", async () => {
+    const own = ["structure", "design", "canvas"]
+    expect(Object.keys(createChildDesignAcpTools({ chatId: "schema-chat", runId: "child" }))).toEqual(own)
+    const server = await createChildDesignMcpServer({ chatId: "schema-chat", runId: "child" }) as unknown as { name: string; tools: { name: string }[] }
+    expect(server.name).toBe("gora-project")
+    expect(server.tools.map((t) => t.name)).toEqual(own)
+    expect(createChildDesignAcpTools({ chatId: "plain-chat" })).toEqual({})
+    expect(await createChildDesignMcpServer({ chatId: "plain-chat" })).toBeNull()
   })
   it("carry the orchestrator's actions in the project folder and a task's in a working copy", () => {
     expect(schemaToolRole("schema-chat", null)).toBe("orchestrator")

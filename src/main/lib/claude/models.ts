@@ -58,6 +58,8 @@ export function resetClaudeModelReasoningForTests(): void {
   lastUltracodeAvailable = false
 }
 
+class DiscoveryTimeout extends Error {}
+
 /** Control-plane discovery only: the prompt iterator never submits a user message. */
 export function createClaudeModelCatalog(
   query: (input: any) => ModelSession,
@@ -66,6 +68,8 @@ export function createClaudeModelCatalog(
   { ttlMs = 5 * 60_000, refreshFloorMs = 60_000 }: { ttlMs?: number; refreshFloorMs?: number } = {},
 ) {
   let cache: { scope: string; expires: number; at: number; result: ClaudeModelCatalog } | null = null
+  /** The last good list, kept through a refresh: a busy machine that cannot start the CLI in time has not changed it. */
+  let last: { scope: string; result: ClaudeModelCatalog } | null = null
   const pending = new Map<string, Promise<ClaudeModelCatalog>>()
 
   return {
@@ -105,7 +109,7 @@ export function createClaudeModelCatalog(
               session.ultracodeAvailable ? session.ultracodeAvailable().catch(() => false) : Promise.resolve(undefined),
             ]),
             new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error(
+              timer = setTimeout(() => reject(new DiscoveryTimeout(
                 "Claude model discovery timed out. Retry or reconnect the account.",
               )), timeoutMs)
             }),
@@ -139,7 +143,12 @@ export function createClaudeModelCatalog(
       try {
         const result = await run
         cache = { scope: input.scope, expires: Date.now() + ttlMs, at: Date.now(), result }
+        last = { scope: input.scope, result }
         return result
+      } catch (error) {
+        if (!(error instanceof DiscoveryTimeout) || last?.scope !== input.scope) throw error
+        cache = { scope: input.scope, expires: Date.now() + refreshFloorMs, at: Date.now(), result: last.result }
+        return last.result
       } finally {
         pending.delete(input.scope)
       }
@@ -192,7 +201,7 @@ export function createClaudeModelSession(query: (input: any) => ModelSession, in
           exited,
           new Promise<never>((_, reject) => {
             killTimer = setTimeout(() => child?.kill("SIGKILL"), 5000)
-            timeoutTimer = setTimeout(() => reject(new Error("Claude discovery process did not close.")), 6500)
+            timeoutTimer = setTimeout(() => reject(new DiscoveryTimeout("Claude discovery process did not close.")), 6500)
           }),
         ])
       } finally {

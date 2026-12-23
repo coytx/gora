@@ -50,7 +50,7 @@ import { isLessonSubChat } from "../../voice/english-lesson"
 import { waitForAttempt } from "../../voice/pronunciation-log"
 import { replaceSubChatMessagesCas } from "../../workspace-intelligence/sub-chat-messages"
 import { childQuestionScope, clearPendingApprovals, createCanUseTool, createChildCanUseTool } from "./approvals"
-import { getProjectToolRole, taskReportedInRun, taskWaitsForBackgroundJob } from "../../project-orchestrator/tools"
+import { createChildDesignMcpServer, getProjectToolRole, PROJECT_MCP_SERVER_NAME, taskReportedInRun, taskWaitsForBackgroundJob } from "../../project-orchestrator/tools"
 import { awaitClaudeTailWake, backgroundFollowUpPrompt, hasAnyLiveClaudeTail, hasLiveClaudeTail, notifyBackgroundFollowUpStarted, noteBackgroundExit, taskTailWaitMs, watchClaudeTail, type BackgroundTaskNotice, type ClaudeStreamTail } from "./background-tail"
 import { closeOpenBackground, forgetOpenBackground, noteOpenBackground, restartFollowUpPrompt, takeOpenBackgrounds } from "./background-open"
 import { claudeThinkingOptions, prepareIsolatedConfigDir } from "./config"
@@ -550,6 +550,9 @@ async function runClaudeChild(turn: ChildTurn): Promise<void> {
     // A fanned-out «Ультракод» needs the managed Task tool, which only a managed child has.
     const fanout = Boolean(effort?.fanout && input.managedParent)
     if (effort) turn.log.debug(`child effort=${effort.effort ?? "default"}${effort.ultracodeAtLevel ? "+ultracode" : ""}${fanout ? " fanout" : ""}${effort.thinkingBudget !== undefined ? ` thinking=${effort.thinkingBudget || "off"}` : ""}`)
+    const designMcp = input.managedParent && input.mode !== "plan"
+      ? await createChildDesignMcpServer({ chatId: input.managedParent.chatId, subChatId: input.managedParent.subChatId, runId: input.runId })
+      : null
     const queryOptions = {
       prompt: input.prompt,
       options: {
@@ -565,6 +568,7 @@ async function runClaudeChild(turn: ChildTurn): Promise<void> {
             [MANAGED_SUBAGENT_MCP_SERVER_NAME]: await createManagedClaudeMcpServer({
               parent: input.managedParent, provider: input.provider, model: input.model, cwd: input.cwd, mode: input.mode, signal,
             }),
+            ...(designMcp ? { [PROJECT_MCP_SERVER_NAME]: designMcp } : {}),
           },
         }),
         settingSources: [],
@@ -586,6 +590,8 @@ async function runClaudeChild(turn: ChildTurn): Promise<void> {
     let failure: string | undefined
     for await (const msg of query(queryOptions as any)) {
       if (signal.aborted) break
+      const ran = msg.type === "system" && msg.subtype === "init" ? msg.model : msg.type === "assistant" && !msg.parent_tool_use_id ? msg.message?.model : undefined
+      if (typeof ran === "string" && ran !== "<synthetic>") turn.reportModel?.(ran)
       if (msg.type === "result" && msg.is_error) failure = ("errors" in msg ? msg.errors?.join("; ") : undefined) || "Claude child execution failed"
       for (const chunk of transform(msg as any)) {
         turn.emit(chunk)

@@ -3,6 +3,8 @@ import { acpTools, type ACPProvider } from "@mcpc-tech/acp-ai-provider"
 import { z } from "zod"
 import { GORA_SUBAGENTS_MCP_SERVER } from "../../../shared/gora-mcp-servers"
 import { MAX_CHILDREN_GLOBAL, MAX_CHILDREN_PER_PARENT } from "./limits"
+import { withParentWake } from "./parent-wake"
+import { isChildRun } from "../project-orchestrator/drain"
 import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
 import type { SubagentActivityEvent, SubagentRunSnapshot } from "../../../shared/subagent-activity"
 import type { RunRecord, RunRegistry } from "../runs/registry"
@@ -54,7 +56,7 @@ subagent_catalog also gives every model's profile (strengths, weakAt, speed, cos
 Choose provider and model per child on purpose: a strong model for hard reasoning, Codex for heavy implementation or review, a fast or local model for mechanical or bulk work. Omit provider/model to use the active runtime profile's Settings default for subagents. Set provider and/or model for one child only; this never changes Settings.
 Every Task requires idempotencyKey (1–200 non-blank characters): keep the same key and payload when retrying that invocation; choose a different key for a separately intended task.
 A subagent keeps running when the turn that started it ends. subagent_status lists the running subagents of this whole chat, subagent_send {runId, text} sends a running one a correction, subagent_stop {runId} or {all: true} stops them. A subagent's question goes to the project's main agent.
-On Claude and OpenAI-compatible endpoints, Task waits for the child's final text (its last message, not its whole transcript); on Codex, Kimi and other ACP agents it returns {runId, status:"running"} at once while the child keeps running (set wait to choose). Follow this execution's children with subagent_status (optional runId: status, reason, elapsed time, latest output) and stop one with subagent_stop.
+On Claude and OpenAI-compatible endpoints, Task waits for the child's final text (its last message, not its whole transcript); on Codex, Kimi and other ACP agents it returns {runId, status:"running"} at once while the child keeps running (set wait to choose). A background child brings its result back by itself: when it ends after your turn is over, a chat gets a new turn with it. A project task and a subagent do not: there, wait for your children before you finish. Follow this execution's children with subagent_status (optional runId: status, reason, elapsed time, latest output) and stop one with subagent_stop.
 Parallel by default: when the work has two or more independent parts, start them all in ONE message (several Task calls together; on Claude that is what makes them run at the same time, one call per message runs them one after another). Give each child a self-contained prompt, the exact files it may write and a done criterion. At most ${MAX_CHILDREN_PER_PARENT} children of one execution run at once, and ${MAX_CHILDREN_GLOBAL} on the whole server (an engine near its usage limit gets fewer); further ones wait for a free place. A local model (acp:local-…) serves one request at a time: Gora lets one child per local server run and the others wait their turn, so spread children over different servers or use a cloud engine. Children edit only the files you give them and never commit, stash, install packages or edit lockfiles: the parent does that. Do serial work only for steps that depend on each other. Background shell jobs are for long commands, not a substitute for parallel children.
 Task is a durable isolated child of this execution. It does not create a workspace. Delegate only through this Task, never through an engine's own native subagent tool; never bypass a failed or unavailable managed tool with another delegation path.
 Provider/model IDs are opaque: pass them exactly as subagent_catalog lists them (a Codex id already carries its effort suffix). Do not invent model names or transfer another provider's model.
@@ -222,7 +224,7 @@ function describeChild(run: RunRecord, registry: RunRegistry, activity: Activity
     runId: run.id,
     ...(typeof requested?.description === "string" ? { description: requested.description } : {}),
     // The engine that actually runs it (what routing chose, which can differ from what was asked) and why it moved.
-    engine: { provider: run.provider, ...(model ? { model } : {}), ...(effort ? { effort } : {}) },
+    engine: { provider: run.provider, ...(model ? { model } : {}), ...(run.resolvedModel && run.resolvedModel !== model ? { runs: run.resolvedModel } : {}), ...(effort ? { effort } : {}) },
     ...(typeof selection?.fallbackNote === "string" && selection.fallbackNote ? { moved: selection.fallbackNote } : {}),
     status: childStatus(run, snapshot),
     ...(reason ? { statusReason: reason } : {}),
@@ -277,6 +279,10 @@ async function statusResult(raw: unknown, context: ManagedSubagentToolContext) {
       : children.filter((run) => run.id === runId)
     if (runId !== undefined && !selected.length) throw new Error(`Subagent ${runId} is not a subagent of this chat`)
     const questions = await pendingQuestionsByRun(selected.map((run) => run.id))
+    const over = selected.filter((run) => !isActiveRun(run)).map((run) => run.id)
+    // What a helper reads about the others of its chat, the chat has not read.
+    const caller = registry.get(context.parent.runId)
+    if (over.length && !(caller && isChildRun(caller))) withParentWake((wake) => wake.seen(context.parent.subChatId, over))
     return content(JSON.stringify({
       subagents: selected.map((run) => ({
         ...describeChild(run, registry, activity),
@@ -294,11 +300,13 @@ async function stopResult(raw: unknown, context: ManagedSubagentToolContext) {
     const { registry, activity, children } = await chatChildren(context)
     if (all) {
       const stopped = children.filter((child) => isActiveRun(child) && registry.cancel(child.id, "Stopped by its parent agent")).map((child) => child.id)
+      withParentWake((wake) => wake.seen(context.parent.subChatId, stopped))
       return content(JSON.stringify({ stopped, count: stopped.length }))
     }
     if (!runId) throw new Error("subagent_stop needs a runId, or all: true")
     const run = children.find((child) => child.id === runId)
     if (!run) throw new Error(`Subagent ${runId} is not a subagent of this chat`)
+    withParentWake((wake) => wake.seen(context.parent.subChatId, [runId]))
     // cancel() is false for a child that has already finished: report how it ended.
     return content(JSON.stringify(registry.cancel(runId, "Stopped by its parent agent")
       ? { runId, stopped: true }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { parseProcNetTcp, parseStatPpid, processLabel, scanListeningPorts, type PortScan, type ScannedProcess } from "../port-scan"
+import { parsePublishedPorts, readPublishedPorts } from "../docker-ports"
 import { PreviewPortReservedError, PreviewPorts, RESERVED_PREVIEW_PORTS, agentDockerPreviewFromEnv, reservedPortsFromEnv } from "../preview-ports"
 
 const TCP_HEADER = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
@@ -257,6 +258,64 @@ describe("agents' Docker apps (GORA_AGENT_DOCKER_ADDR / _PORTS)", () => {
 
   it("changes nothing without the setting", async () => {
     expect(await withDocker(null).decide(20000)).toEqual({ allowed: false, reason: "not-project" })
+  })
+})
+
+describe("ports that a project's containers publish", () => {
+  const container = (over: Record<string, unknown> = {}) => ({
+    Names: ["/shop-db-1"],
+    Labels: { "com.docker.compose.project": "shop", "com.docker.compose.project.working_dir": "/srv/projects/shop/.gora" },
+    Mounts: [{ Source: "/var/volumes/data" }],
+    Ports: [
+      { IP: "0.0.0.0", PrivatePort: 5310, PublicPort: 20310, Type: "tcp" },
+      { IP: "::", PrivatePort: 5310, PublicPort: 20310, Type: "tcp" },
+      { PrivatePort: 5432, PublicPort: 20320, Type: "tcp" },
+      { PrivatePort: 9000, Type: "tcp" },
+      { PrivatePort: 53, PublicPort: 20353, Type: "udp" },
+      { PrivatePort: 80, PublicPort: 8080, Type: "tcp" },
+    ],
+    ...over,
+  })
+  const registry = (containers: unknown[], { local = [] as number[], manual = {} as Record<string, number[]>, fail = false } = {}) => {
+    const asked = { count: 0 }
+    const ports = new PreviewPorts({
+      scan: async (): Promise<PortScan> => ({ supported: true, sockets: local.map((port) => ({ port, family: 4, address: "any", inode: String(port) })), owners: new Map(), processes: new Map() }),
+      roots: () => [
+        { projectId: "shop", path: "/srv/projects/shop" },
+        { projectId: "shop", path: "/srv/worktrees/task", chatId: "c1", chatName: "Корзина", createdAt: 5 },
+        { projectId: "other", path: "/srv/projects/other" },
+      ],
+      manual: { read: () => manual, write: () => {} },
+      selfPid: 1,
+      agentDocker: { host: "172.21.0.1", min: 20000, max: 20999 },
+      published: async () => { asked.count++; if (fail) throw new Error("no docker"); return parsePublishedPorts(containers) },
+    })
+    return { ports, asked }
+  }
+
+  it("lists them as running ports of that project only, without databases and ports outside the range", async () => {
+    const { ports, asked } = registry([container()])
+    expect(await ports.listForProject("shop")).toEqual([{ port: 20310, detected: true, manual: false, listening: true, label: "shop", role: "unknown" }])
+    expect(await ports.listForProject("other")).toEqual([])
+    expect(asked.count).toBe(1)
+    expect(await ports.decide(20310)).toEqual({ allowed: true, host: "172.21.0.1", projectId: null })
+  })
+
+  it("goes by the mounted folder without a compose folder, and names the task whose copy runs it", async () => {
+    const { ports } = registry([container({ Labels: {}, Mounts: [{ Source: "/var/volumes/data" }, { Source: "/srv/worktrees/task/web" }] })])
+    expect(await ports.listForProject("shop")).toMatchObject([{ port: 20310, label: "shop-db-1", owner: { kind: "chat", chatId: "c1", title: "Корзина" } }])
+  })
+
+  it("shows a port added by hand as running when any container publishes it", async () => {
+    const { ports } = registry([container({ Labels: {}, Mounts: [] })], { manual: { shop: [20310, 20400] } })
+    expect((await ports.listForProject("shop")).map((entry) => [entry.port, entry.listening])).toEqual([[20310, true], [20400, false]])
+  })
+
+  it("leaves a port that listens locally to the scan, and survives a silent Docker", async () => {
+    expect(await registry([container()], { local: [20310] }).ports.listForProject("shop")).toEqual([])
+    expect(await registry([container()], { fail: true }).ports.listForProject("shop")).toEqual([])
+    expect(await readPublishedPorts("unix:///nowhere/docker.sock")).toEqual([])
+    expect(await readPublishedPorts(undefined)).toEqual([])
   })
 })
 

@@ -297,7 +297,23 @@ export function capToolPart<T>(part: T, subChatId: string, options: CapPartOptio
   return next as T
 }
 
-/** The messages with every oversized tool output shortened; the same array when nothing changed. */
+/** Clients read `result` of these on its own; everywhere else it is only the fallback for a missing `output`. */
+const RESULT_READ_ALONE = new Set(["tool-AskUserQuestion", "tool-Task"])
+
+/**
+ * The tool part without a `result` that repeats its `output`. A Claude turn records both, and a long chat is one row that every
+ * message writes anew: half of a 104 MB transcript was this copy, and the disk work of saving it held the whole server.
+ */
+export function dropRepeatedResult<T>(part: T): T {
+  if (!isToolPart(part) || RESULT_READ_ALONE.has(part.type)) return part
+  const { result, ...rest } = part
+  if (result === undefined || result === null || part.output === undefined || part.output === null) return part
+  if (isRecord(result) && result.success === false) return part
+  if (result !== part.output && (typeof result === "string" || typeof part.output === "string" || jsonText(result) !== jsonText(part.output))) return part
+  return rest as T
+}
+
+/** The messages as they are stored: every oversized tool output shortened, no result kept twice; the same array when nothing changed. */
 export function capToolOutputsInMessages(messages: readonly unknown[], subChatId: string, options: CapPartOptions = {}): unknown[] {
   let out: unknown[] | null = null
   messages.forEach((message, messageIndex) => {
@@ -305,7 +321,7 @@ export function capToolOutputsInMessages(messages: readonly unknown[], subChatId
     const source: unknown[] = message.parts
     let parts: unknown[] | null = null
     source.forEach((part, partIndex) => {
-      const next = capToolPart(part, subChatId, options)
+      const next = dropRepeatedResult(capToolPart(part, subChatId, options))
       if (next !== part) {
         parts ??= source.slice()
         parts[partIndex] = next

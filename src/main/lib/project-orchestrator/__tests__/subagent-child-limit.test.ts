@@ -201,12 +201,12 @@ describe("a child whose caller cannot wait", () => {
     fake.finish("c")
   })
 
-  it("drops a queued child when its parent is cancelled, and says why in the log callback", async () => {
+  it("drops a queued child when its parent is cancelled, and says why", async () => {
     const fake = fakeRegistry()
     fake.start("busy")
     const controller = new AbortController()
     const failures: unknown[] = []
-    const placed = await startWithinChildLimitOrQueue(fake.registry as any, "parent-c", { max: 1, mayWait: false, signal: controller.signal, assertParent: ok }, () => "never", error => failures.push(error))
+    const placed = await startWithinChildLimitOrQueue(fake.registry as any, "parent-c", { max: 1, mayWait: false, signal: controller.signal, assertParent: ok }, () => "never", { failed: (error) => { failures.push(error) } })
     expect(placed).toMatchObject({ queued: true })
     controller.abort()
     await tick(40)

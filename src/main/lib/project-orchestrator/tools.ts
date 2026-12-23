@@ -1513,6 +1513,26 @@ export async function createProjectMcpServer(context: ProjectToolContext) {
   return createSdkMcpServer({ name: PROJECT_MCP_SERVER_NAME, version: "1.0.0", tools })
 }
 
+/**
+ * What a Task child gets of the project's tools: the map, the design system and the canvas, with the rights of the chat that
+ * started it. Null outside a project and where the owner turned «Схема» off. Several children may draw at once: canvas writes
+ * of one working copy run one after another (canvas-tool-run.ts, `exclusive`).
+ */
+export async function createChildDesignMcpServer(context: ProjectToolContext) {
+  const role = schemaToolRole(context.chatId, getProjectToolRole(context.chatId))
+  if (!role) return null
+  const { createSdkMcpServer, tool } = await import("@anthropic-ai/claude-agent-sdk")
+  const tools = [...structureTool.structureMcpTools(tool, context, role), ...designTool.designMcpTools(tool, context, role), ...canvasTool.canvasMcpTools(tool, context, role)] as any[]
+  return tools.length ? createSdkMcpServer({ name: PROJECT_MCP_SERVER_NAME, version: "1.0.0", tools }) : null
+}
+
+/** The same tools for a child on an ACP engine, Codex or an API model. */
+export function createChildDesignAcpTools(context: ProjectToolContext): Record<string, any> {
+  const role = schemaToolRole(context.chatId, getProjectToolRole(context.chatId))
+  const short = { short: context.compactTools === true }
+  return role ? { ...structureTool.structureAcpTools(context, role), ...designTool.designAcpTools(context, role, short), ...canvasTool.canvasAcpTools(context, role, short) } : {}
+}
+
 /** AI SDK tools for ACP engines and Codex (wrap with `acpTools`). */
 export function createProjectAcpTools(context: ProjectToolContext): Record<string, any> {
   const role = getProjectToolRole(context.chatId)

@@ -74,7 +74,13 @@ export function endDrainState(): boolean {
 
 export function resetDrainForTests(): void {
   state = null
+  stopping = false
 }
+
+let stopping = false
+/** The process goes down: runs that end as cancelled from now on were cut, nobody stopped them. */
+export function markServerStopping(): void { stopping = true }
+export function isServerStopping(): boolean { return stopping }
 
 // ── the note a task resumes with ─────────────────────────────────────────────
 

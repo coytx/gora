@@ -29,7 +29,7 @@ import { buildSuperpowersGuide } from "../../agent-skills/superpowers"
 import { planAcpHubTurn, readAcpTurnState, writeAcpTurnState, type AcpHubTurnState } from "../../life/hub-acp-turn-state"
 import { createLifeAcpTools, getAcpMcpToolTraceResolver } from "../../life/mcp-server"
 import { prepareTurnPrompt } from "../../life/turn-context"
-import { createProjectAcpTools } from "../../project-orchestrator/tools"
+import { createChildDesignAcpTools, createProjectAcpTools } from "../../project-orchestrator/tools"
 import { getProviderRuntimeSecrets } from "../../provider-availability"
 import {
   engineTurnInputSchema,
@@ -883,8 +883,11 @@ async function runAcpChild(turn: ChildTurn): Promise<void> {
     const managedTools = managedParent
       ? await prepareManagedAcpTools(provider, {
           parent: managedParent, provider: turn.input.provider, model: turn.input.model, cwd: turn.input.cwd, mode: turn.input.mode, signal: turn.signal,
-        }, turn.input.mode !== "plan" && !isPrivateSession(turn.input.cwd, managedParent.chatId)
-          ? await hubAiSdkTools({ projectPath: resolveProjectPathFromWorktree(turn.input.cwd) || turn.input.cwd, signal: turn.signal }) : {}, wireModelId)
+        }, {
+          ...(turn.input.mode !== "plan" && !isPrivateSession(turn.input.cwd, managedParent.chatId)
+            ? await hubAiSdkTools({ projectPath: resolveProjectPathFromWorktree(turn.input.cwd) || turn.input.cwd, signal: turn.signal }) : {}),
+          ...(turn.input.mode !== "plan" ? createChildDesignAcpTools({ chatId: managedParent.chatId, subChatId: managedParent.subChatId, runId: turn.input.runId }) : {}),
+        }, wireModelId)
       : {}
     // A child's tool permissions are approved. Its questions go to the project's main agent through the
     // QuestionBroker (by its root task, never the parent that waits for it), and to the owner when they are theirs.

@@ -22,7 +22,7 @@ export const CANVAS_LIMITS = {
   /** Nodes in one board. */
   nodes: 5000,
   /** Boards per import / per document read. */
-  boards: 400,
+  boards: 1200,
   /** One image in `media/`, in bytes. */
   mediaBytes: 8 * 1024 * 1024,
   /** A small metadata file (index, variables, components, styles). */

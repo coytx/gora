@@ -8,6 +8,22 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.121] - 2026-12-23
+
+### Added
+- Helpers of an agent can draw: they get the project's map, design system and canvas, so a mock-up can go to a helper directly.
+- Ports that a project's Docker containers publish are listed among its running servers and open in the preview.
+
+### Changed
+- A plan of the design canvas holds 400 screens (it was 60) and the canvas shows 1200 boards (it was 400). Past that the tool says so instead of dropping them silently.
+- A helper's card shows the model that really ran.
+
+### Fixed
+- The connection to the server no longer drops while a very long chat is saved on a busy disk: each tool result is stored once, and database checkpoints stay off the main thread, also for the file index.
+- A chat goes on by itself when helpers it started in the background finish, also after a server restart.
+- A private project opens right after its code is accepted instead of waiting for every open query.
+- Browsers that agents start keep their temporary files in memory instead of wearing out a slow disk.
+
 ## [0.0.120] - 2026-12-23
 
 ### Added

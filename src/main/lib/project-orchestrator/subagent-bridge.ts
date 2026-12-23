@@ -12,8 +12,10 @@ import { slotKeyOf } from "./slot-key"
 import { TASK_UPDATE_PREFIX } from "./brief"
 import { ChildResultCollector, formatChildResult } from "./child-result"
 import { getProjectChat } from "./repository"
+import { isChildRun, isDraining, isServerStopping } from "./drain"
 import { hubChatOfSubChat, hubNotices } from "./hub-link"
 import { isEngineAccessRefusal } from "../usage-limits/errors"
+import { parentWake, withParentWake } from "../subagents/parent-wake"
 
 /** The run registry's reason for cancelling a run that the owner's next message replaced. */
 const SUPERSEDED_REASON = "Superseded by a newer message"
@@ -182,11 +184,15 @@ export async function startWithinChildLimitOrQueue<T>(
   parentRunId: string,
   options: Parameters<typeof startWithinChildLimit<T>>[2],
   start: () => T,
-  onQueueFailed: (error: unknown) => void = error => console.warn("[subagents] queued child did not start:", error instanceof Error ? error.message : error),
+  /** What becomes of a queued child: it started later, or it never will. */
+  onQueued: { started?(value: Awaited<T>): void; failed?(error: unknown): void } = {},
 ): Promise<{ started: Awaited<T> } | { queued: true; reason: string }> {
   const queue = (reason: string) => {
     const queuedOptions = { ...options, mayWait: true, assertParent: () => { if (options.signal?.aborted) throw new Error("Subagent cancelled") } }
-    void startWithinChildLimit<T>(registry, parentRunId, queuedOptions, start).catch(onQueueFailed)
+    void startWithinChildLimit<T>(registry, parentRunId, queuedOptions, start).then((value) => onQueued.started?.(value as Awaited<T>), (error) => {
+      console.warn("[subagents] queued child did not start:", error instanceof Error ? error.message : error)
+      onQueued.failed?.(error)
+    })
     return { queued: true as const, reason }
   }
   // Children of this parent already wait for a place: this one takes its turn behind them, and the caller is told at once.
@@ -280,11 +286,32 @@ async function markEngineRefused(provider: string): Promise<void> {
   try { (await import("../usage-limits/runtime")).recordEngineAccessRefusal(provider) } catch { /* the run row's own failure hook records it */ }
 }
 
+/** Whether the caller is a turn of the chat itself. A helper that starts helpers has to wait for them: nobody continues it. */
+function reportsToChat(registry: Pick<RunRegistry, "get">, context: Pick<ManagedSubagentToolContext, "parent">): boolean {
+  const caller = registry.get(context.parent.runId)
+  return !(caller && isChildRun(caller))
+}
+
+const openChildOf = (task: TaskToolInput, context: ManagedSubagentToolContext, id: string) =>
+  ({ id, chatId: context.parent.chatId, subChatId: context.parent.subChatId, description: task.description })
+
 /**
  * A background (wait:false) child: when it ends it is retried once on another engine if its engine refused the account,
- * and a Hub parent is told how it ended (the Hub's turn is over by then, so nothing else would wake it).
+ * and the parent hears how it ended even when its turn is over by then: the Hub through its notices, a chat through a turn
+ * of its own (parent-wake.ts). It stops with a stopped parent, as a waited-for child does; a parent that was only replaced
+ * by the owner's next message does not take it along.
  */
-function followBackgroundChild(registry: ReturnType<typeof getRunRegistry>, task: TaskToolInput, context: ManagedSubagentToolContext, childId: string, note?: string): void {
+function followBackgroundChild(registry: ReturnType<typeof getRunRegistry>, task: TaskToolInput, context: ManagedSubagentToolContext, childId: string, note?: string, wasOver = false): void {
+  const signal = context.signal
+  if (signal) {
+    const onAbort = () => {
+      if (!detachesFromParent(registry, context)) registry.cancel(childId, "Parent Task cancelled")
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    registry.whenFinished(childId).then(() => signal.removeEventListener("abort", onAbort), () => {})
+  }
+  // A repeated call for a helper that was over by then is no news.
+  if (!wasOver && reportsToChat(registry, context)) withParentWake((wake) => wake.follow(openChildOf(task, context, childId)))
   void registry.whenFinished(childId).then(async (record) => {
     const retry = engineRetryOf(task, record)
     if (retry) {
@@ -292,6 +319,8 @@ function followBackgroundChild(registry: ReturnType<typeof getRunRegistry>, task
       try {
         // The parent turn is usually over: the retry starts detached from it, without its abort signal.
         await runManagedSubagentToText({ ...retry.task, wait: false }, { ...context, signal: undefined }, { detached: true, retryNote: retry.note })
+        // The retry is followed instead. One that could not start leaves the note of this child, so its failure is told.
+        withParentWake((wake) => wake.seen(context.parent.subChatId, [childId]))
         return
       } catch (error) {
         await notifyHubOfChild(context, record, task.description, `${retry.note} The retry could not start: ${error instanceof Error ? error.message : String(error)}.`)
@@ -405,8 +434,22 @@ export async function runManagedSubagentToText(
       prompt: `You are the "${task.subagent_type}" subagent.${instructions ? `\n\n${instructions}` : ""}\n\nTask: ${task.description}\n\n${task.prompt}`,
       // A read-only agent (a system agent, the built-in explore, an owner's reviewer) runs in plan mode: it cannot change files whatever its engine.
       cwd: context.cwd, mode: readonly ? "plan" : context.mode ?? "agent", agentName: task.subagent_type,
-    }, { ...context.parent, parentRunId: context.parent.runId }))
+    }, { ...context.parent, parentRunId: context.parent.runId }), {
+      started: (value) => {
+        withParentWake((wake) => wake.unqueued(context.parent.subChatId, clientMessageId))
+        followBackgroundChild(registry, task, context, "runId" in value ? value.runId : value.id, options.retryNote)
+      },
+      failed: (error) => {
+        if (!reportsToChat(registry, context)) return
+        // Somebody stopped the parent, or the server did, with the parent, for an update or a shutdown.
+        const cut = isDraining() || isServerStopping()
+        withParentWake((wake) => context.signal?.aborted && !cut
+          ? wake.unqueued(context.parent.subChatId, clientMessageId)
+          : wake.notStarted(openChildOf(task, context, clientMessageId), key, cut ? "the server was updated or restarted" : error instanceof Error ? error.message : String(error)))
+      },
+    })
     if ("queued" in placed) {
+      if (reportsToChat(registry, context)) withParentWake((wake) => wake.queued(openChildOf(task, context, clientMessageId), key))
       return JSON.stringify({
         status: "queued", idempotencyKey: key,
         reason: placed.reason,
@@ -418,20 +461,15 @@ export async function runManagedSubagentToText(
     runId = "runId" in started ? started.runId : started.id
   }
   if (task.wait === false) {
-    // A background child outlives this call and its parent's normal end, and it stops with a stopped parent, as a
-    // waited-for child does; a parent that was only replaced by the owner's next message does not take it along.
+    // A background child outlives this call and its parent's normal end.
     const childId = runId
-    const signal = context.signal
-    if (signal) {
-      const onAbort = () => {
-        if (detachesFromParent(registry, context)) { announceDetachedChild(registry, context, childId, task.description); return }
-        registry.cancel(childId, "Parent Task cancelled")
-      }
-      signal.addEventListener("abort", onAbort, { once: true })
-      registry.whenFinished(childId).then(() => signal.removeEventListener("abort", onAbort), () => {})
-    }
-    followBackgroundChild(registry, task, context, childId, options.retryNote)
-    return JSON.stringify({ runId: childId, status: "running", hint: "poll subagent_status", ...(movedNote ? { note: movedNote } : {}) })
+    followBackgroundChild(registry, task, context, childId, options.retryNote, Boolean(previous && previous.status !== "accepted" && previous.status !== "running"))
+    const comesBack = reportsToChat(registry, context) && await parentWake().then((wake) => wake.handles(context.parent.chatId, context.parent.subChatId), () => false)
+    // i18n-ignore: text for the parent model
+    const hint = comesBack
+      ? "It works in the background. If your turn is over when it ends, this chat gets a turn with its result: end your turn when there is nothing else to do, do not wait in a loop. subagent_status shows how it is doing."
+      : "poll subagent_status"
+    return JSON.stringify({ runId: childId, status: "running", hint, ...(movedNote ? { note: movedNote } : {}) })
   }
   return new Promise<string>((resolve, reject) => {
     const collected = new ChildResultCollector()
@@ -447,8 +485,10 @@ export async function runManagedSubagentToText(
     }
     const onAbort = () => {
       // The owner's next message replaced the parent's turn: the child goes on and reports to the main agent when it ends.
-      if (detachesFromParent(registry, context)) announceDetachedChild(registry, context, runId!, task.description)
-      else registry.cancel(runId!, "Parent Task cancelled")
+      if (detachesFromParent(registry, context)) {
+        withParentWake((wake) => wake.seen(context.parent.subChatId, [runId!]))
+        announceDetachedChild(registry, context, runId!, task.description)
+      } else registry.cancel(runId!, "Parent Task cancelled")
       finish(new Error("Subagent cancelled"))
     }
     if (context.signal?.aborted) { onAbort(); return }
@@ -461,6 +501,8 @@ export async function runManagedSubagentToText(
         complete: () => {
           const record = registry.get(runId!)
           const retry = record && !settled ? engineRetryOf(task, record) : null
+          // This call brings the answer of a child that may have been started in the background.
+          if (!settled && reportsToChat(registry, context)) withParentWake((wake) => wake.seen(context.parent.subChatId, [runId!]))
           if (record && retry) {
             // The engine refused the account: it is marked unavailable and the same Task runs once on the next usable engine.
             settled = true
