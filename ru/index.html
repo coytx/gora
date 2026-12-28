@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-OKhIp0At6bnMQFlXqAg5/oJ+8OSn+UgBsmZLXtHh+JY='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-qZaFUiX9jK/GVGLjUhmqs21WvaqBJhvwZ8LIRyW2KQk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <script>(function (w, d) {
-var root = d.documentElement, small = w.matchMedia('(max-width: 1000px), (orientation: portrait) and (max-width: 1200px), (pointer: coarse) and (max-height: 540px)')
+var root = d.documentElement, small = w.matchMedia('(pointer: coarse) and (max-width: 1000px), (pointer: coarse) and (max-height: 540px)')
 var classic = w.goraClassic = function () { root.style.display = 'none'; w.location.replace('/gora/classic/ru/' + w.location.search + w.location.hash) }
 if (small.matches) return classic()
 try {
-var gl = d.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true })
+var gl = d.createElement('canvas').getContext('webgl2')
 if (!gl) return classic()
 var x = gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext()
 } catch (e) { return classic() }
