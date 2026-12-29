@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hlunujgQ2uBMMi4CBleB0K190UfSg6K6bcUhdKCu5nU='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-8bB6hrBkZrGmP5YT9eHpLfVx1jeV4bFzM8GDe8MB7n8='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <script>(function (w, d) {
 var root = d.documentElement, c = root.classList, small = w.matchMedia('(max-width: 1000px), (orientation: portrait) and (max-width: 1200px), (pointer: coarse) and (max-height: 540px)'), gl = null
 try {
 gl = d.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true })
 var x = gl && gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext()
 } catch (e) {}
-try { if (sessionStorage.getItem('gora-flat')) { gl = null; sessionStorage.removeItem('gora-flat') } } catch (e) {}
+try { if (sessionStorage.getItem('gora-flat') === w.location.pathname) gl = null; sessionStorage.removeItem('gora-flat') } catch (e) {}
 c.add('js')
 if (!gl) c.add('still'); else if (!small.matches) c.add('d'); else if (w.matchMedia('(prefers-reduced-motion: reduce)').matches || (navigator.connection || {}).saveData) c.add('still')
 try { w.goraFrom = sessionStorage.getItem('gora') || ''; sessionStorage.removeItem('gora') } catch (e) {}
@@ -20,7 +20,7 @@ var on = d.querySelector('#top nav a.on'); try { sessionStorage.setItem('gora', 
 small.removeEventListener('change', fits); w.goraFits = function () {}; w.location.reload()
 }
 small.addEventListener('change', fits)
-w.goraFlow = function () { try { sessionStorage.setItem('gora-flat', '1'); w.location.reload() } catch (e) { c.remove('d'); c.add('still'); gl = null } }
+w.goraFlow = function () { try { sessionStorage.setItem('gora-flat', w.location.pathname); w.location.reload() } catch (e) { c.remove('d'); c.add('still'); gl = null } }
 var fit = function () { root.style.setProperty('--u', String(Math.min(w.innerWidth / 1512, w.innerHeight / 850))) }
 fit(); w.addEventListener('resize', fit)
 d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = true })
@@ -59,8 +59,8 @@ d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = tr
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/gora/assets/geist-latin-wght-normal-BgDaEnEv.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/gora/assets/geologica-cyrillic-full-normal-rGVjBV5p.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/gora/assets/geologica-latin-full-normal-Bw0WcW38.woff2">
-  <script type="module" crossorigin src="/gora/assets/index-CJT_btQD.js"></script>
-  <link rel="stylesheet" crossorigin href="/gora/assets/index-CTpoxUMb.css">
+  <script type="module" crossorigin src="/gora/assets/index-CzkapwMx.js"></script>
+  <link rel="stylesheet" crossorigin href="/gora/assets/index-DBJ-Zxgl.css">
 </head>
 <body>
 <div id="bg" aria-hidden="true"></div>
