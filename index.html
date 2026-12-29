@@ -3,23 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-lAci8KplyZz1ecBbg6JtTQ59hJWaMavO8KOkyO2exIw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-hlunujgQ2uBMMi4CBleB0K190UfSg6K6bcUhdKCu5nU='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <script>(function (w, d) {
-var root = d.documentElement, small = w.matchMedia('(pointer: coarse) and (max-width: 1000px), (pointer: coarse) and (max-height: 540px)')
-var classic = w.goraClassic = function () { root.style.display = 'none'; w.location.replace('/gora/classic/' + w.location.search + w.location.hash) }
-if (small.matches) return classic()
+var root = d.documentElement, c = root.classList, small = w.matchMedia('(max-width: 1000px), (orientation: portrait) and (max-width: 1200px), (pointer: coarse) and (max-height: 540px)'), gl = null
 try {
-var gl = d.createElement('canvas').getContext('webgl2')
-if (!gl) return classic()
-var x = gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext()
-} catch (e) { return classic() }
-var fits = w.goraFits = function () { if (small.matches) classic() }
+gl = d.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true })
+var x = gl && gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext()
+} catch (e) {}
+try { if (sessionStorage.getItem('gora-flat')) { gl = null; sessionStorage.removeItem('gora-flat') } } catch (e) {}
+c.add('js')
+if (!gl) c.add('still'); else if (!small.matches) c.add('d'); else if (w.matchMedia('(prefers-reduced-motion: reduce)').matches || (navigator.connection || {}).saveData) c.add('still')
+try { w.goraFrom = sessionStorage.getItem('gora') || ''; sessionStorage.removeItem('gora') } catch (e) {}
+var fits = w.goraFits = function () {
+if (!gl || small.matches !== c.contains('d')) return
+var on = d.querySelector('#top nav a.on'); try { sessionStorage.setItem('gora', on ? on.getAttribute('data-go') : '') } catch (e) {}
+small.removeEventListener('change', fits); w.goraFits = function () {}; w.location.reload()
+}
 small.addEventListener('change', fits)
+w.goraFlow = function () { try { sessionStorage.setItem('gora-flat', '1'); w.location.reload() } catch (e) { c.remove('d'); c.add('still'); gl = null } }
 var fit = function () { root.style.setProperty('--u', String(Math.min(w.innerWidth / 1512, w.innerHeight / 850))) }
 fit(); w.addEventListener('resize', fit)
 d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = true })
 })(window, document)</script>
-<noscript><meta http-equiv="refresh" content="0; url=/gora/classic/"></noscript>
 <title>Gora: one request, a team of AI agents on your own server</title>
 <meta name="description" content="Open-source app. One request becomes a plan, and Claude Code, Codex, Kimi and local models work through it in parallel on your own server. For macOS, Windows and Linux.">
 <meta name="robots" content="index, follow, max-image-preview:large">
@@ -52,8 +57,8 @@ d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = tr
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Gora","url":"https://coytx.github.io/gora/","description":"Open-source app. One request becomes a plan, and Claude Code, Codex, Kimi and local models work through it in parallel on your own server. For macOS, Windows and Linux.","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows, Linux, Web","inLanguage":"en","image":"https://coytx.github.io/gora/og-en.jpg","isAccessibleForFree":true,"license":"https://www.gnu.org/licenses/agpl-3.0.html","downloadUrl":"https://github.com/coytx/gora/releases","sameAs":["https://github.com/coytx/gora"],"publisher":{"@type":"Organization","name":"Coytx & Dopnex"}}</script>
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/gora/assets/geist-latin-wght-normal-BgDaEnEv.woff2">
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/gora/assets/geologica-latin-full-normal-Bw0WcW38.woff2">
-  <script type="module" crossorigin src="/gora/assets/index-CDG1wzbG.js"></script>
-  <link rel="stylesheet" crossorigin href="/gora/assets/index-nFzMi6Dq.css">
+  <script type="module" crossorigin src="/gora/assets/index-CJT_btQD.js"></script>
+  <link rel="stylesheet" crossorigin href="/gora/assets/index-CTpoxUMb.css">
 </head>
 <body>
 <div id="bg" aria-hidden="true"></div>
@@ -62,6 +67,7 @@ d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = tr
     <section id="request" class="sec">
       <h1><span>One</span> <span>request.</span><br> <span>A</span> <span>team</span> <span>of</span> <span>agents.</span></h1>
       <p class="lead">Say what you need done. Gora writes the plan, then Claude Code, Codex, Kimi and local models work through it in parallel on your server.</p>
+      <div class="fig f-coil"><div class="coil"></div><div class="plan" id="plan" aria-hidden="true"></div></div>
       <form class="composer" id="composer">
         <textarea id="ask" rows="2" maxlength="160" spellcheck="false" autocomplete="off" aria-label="Your request" placeholder="What needs doing?"></textarea>
         <div class="composer-row"><span class="mute">Agent</span><span class="pick">Claude</span><i class="dot"></i><span class="pick">Opus</span><button type="button" class="plan-note" id="planNote"></button><span class="clip"></span><button class="send" type="submit" aria-label="Send the request"></button></div>
@@ -74,24 +80,33 @@ d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = tr
     <section id="team" class="sec dark">
       <h2>Four agents, four branches.</h2>
       <p class="lead">Up to 8 tasks at once, up to 50 in one plan. When one engine hits its limit, the next in your order picks up the task.</p>
+      <div class="fig f-team" id="crew" aria-hidden="true"></div>
     </section>
 
     <section id="answer" class="sec blue">
       <h2>Agents ask. You decide.</h2>
       <p class="lead">The question lands on your phone as a card, or in Telegram. Answer it and the work moves on. Changed your mind? Undo puts everything back.</p>
+      <i class="way"></i>
       <div class="persp"><div class="phone" id="phone"></div></div>
+      <i class="way"></i>
       <div class="shop" id="shop"></div>
     </section>
 
     <section id="blueprint" class="sec">
-      <div class="heads"><h2 class="h-map">The map is drawn from code</h2><h2 class="h-screen">Screens first, code second</h2><h2 class="h-code">Approved, and now it’s code</h2></div>
-      <div class="paras"><p class="p-map">Endpoints, services, tables and who calls whom. Agents read the same map.</p><p class="p-screen">Desktop and phone versions side by side. Go ahead, drag the bread around.</p><p class="p-code">Colours and fonts come from the project’s own brand, not from a guess.</p></div>
+      <i class="way"></i>
+      <div class="part"><h2 class="h-map">The map is drawn from code</h2><p class="p-map">Endpoints, services, tables and who calls whom. Agents read the same map.</p><div class="fig f-map" id="fMap" aria-hidden="true"></div></div>
+      <i class="way"></i>
+      <div class="part"><h2 class="h-screen">Screens first, code second</h2><p class="p-screen">Desktop and phone versions side by side. Go ahead, drag the bread around.</p><p class="t-screen">This is the phone version. Go ahead, drag the bread around.</p><div class="fig f-screen" id="fScreen"></div></div>
+      <i class="way"></i>
+      <div class="part"><h2 class="h-code">Approved, and now it’s code</h2><p class="p-code">Colours and fonts come from the project’s own brand, not from a guess.</p><div class="fig f-code" id="fCode" aria-hidden="true"></div></div>
+      <i class="way"></i>
       <div class="window" id="window"></div>
       <div class="lift" id="lift"></div>
     </section>
 
     <section id="own" class="sec dark">
       <h2>Everything stays with you</h2>
+      <div class="fig f-server" aria-hidden="true"></div>
       <ul class="facts" id="facts">
         <li><h3>Your server</h3><p>A Linux machine with SSH: a VPS or a box at home. Agents keep working while your laptop sleeps.</p></li>
         <li><h3>One folder</h3><p>Code, files and tokens live together, so a single backup covers them all.</p></li>
@@ -108,6 +123,7 @@ d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = tr
         <li><b>2</b><div><h3>Connect your server over SSH</h3><p>Gora checks the machine, installs Docker if it’s missing, pulls the image, starts it and pairs with it. <a data-out href="https://github.com/coytx/gora/blob/main/deploy/installer/README.md">Details</a></p></div></li>
         <li><b>3</b><div><h3>Sign in to an engine</h3><p>A Claude, ChatGPT or Kimi subscription, an API key or a local model. Then open a project and send your first request.</p></div></li>
       </ol>
+      <div class="fig f-end" aria-hidden="true"></div>
       <footer>
         <a data-out href="https://github.com/coytx/gora">GitHub</a><a data-out href="https://github.com/coytx/gora/blob/main/LICENSE">AGPL-3.0</a><a data-out href="https://github.com/coytx/gora/blob/main/COMMERCIAL.md">Commercial licence on request</a>
         <span>Gora is not affiliated with Anthropic, OpenAI or Moonshot AI. All names belong to their owners.</span>
@@ -120,9 +136,9 @@ d.addEventListener('submit', function (e) { e.preventDefault(); w.goraAsked = tr
 <div id="over"><div class="lanes" id="lanes"></div></div>
 <div id="slats" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
 <header id="top"><div class="top-in"><a class="brand" href="#request" data-go="request" aria-label="Gora, back to the top"><span class="mark"><svg class="bp-mark-svg" viewBox="64 64 1920 1920" fill="currentColor" aria-hidden="true"><path transform="translate(0 2048) scale(.1 -.1)" d="M7249 16425 c-8 -9 -43 -35 -76 -58 -116 -80 -238 -167 -293 -207 -30 -22 -86 -62 -125 -90 -38 -27 -81 -58 -95 -69 -14 -11 -28 -21 -32 -21 -4 0 -37 -13 -73 -30 -36 -16 -68 -30 -70 -30 -2 0 -28 -11 -57 -24 -29 -13 -73 -33 -98 -44 -25 -11 -65 -29 -90 -40 -118 -52 -147 -65 -177 -78 -18 -8 -48 -20 -65 -28 -18 -8 -55 -24 -83 -36 -27 -12 -69 -31 -92 -41 -24 -11 -62 -27 -85 -38 -24 -10 -65 -29 -93 -41 -52 -23 -100 -44 -150 -65 -33 -14 -84 -37 -262 -116 -27 -12 -68 -30 -93 -41 -25 -11 -69 -31 -98 -44 -29 -13 -55 -24 -57 -24 -2 0 -28 -11 -57 -24 -29 -13 -73 -33 -98 -44 -25 -11 -65 -29 -90 -40 -25 -11 -65 -29 -90 -40 -149 -66 -176 -78 -245 -107 -30 -13 -87 -38 -180 -80 -27 -12 -70 -30 -94 -41 -25 -10 -67 -30 -94 -44 l-50 -25 -23 -60 c-13 -33 -28 -69 -33 -80 -22 -50 -41 -93 -57 -135 -9 -25 -20 -49 -24 -55 -4 -5 -10 -22 -14 -36 l-6 -27 28 -7 c15 -4 79 -11 142 -17 111 -9 172 -15 403 -37 59 -6 154 -15 212 -21 58 -5 151 -14 208 -20 56 -5 152 -14 212 -20 61 -6 155 -15 210 -20 55 -5 148 -14 208 -20 59 -5 155 -15 215 -20 59 -6 152 -15 207 -20 55 -5 152 -14 215 -20 276 -26 320 -30 408 -36 50 -4 92 -10 92 -14 0 -4 -42 -12 -92 -19 -51 -7 -109 -14 -128 -17 -19 -3 -70 -10 -112 -15 -118 -14 -224 -27 -320 -38 -49 -6 -127 -16 -175 -22 -49 -6 -123 -15 -165 -20 -43 -5 -113 -13 -155 -18 -71 -9 -114 -14 -328 -41 -78 -10 -214 -27 -320 -40 -38 -5 -94 -12 -122 -16 -38 -5 -53 -3 -53 5 0 6 49 85 110 176 61 91 110 166 110 168 0 4 -55 10 -245 27 -229 21 -275 23 -275 13 0 -9 32 -93 65 -168 34 -81 45 -104 69 -158 14 -32 26 -63 26 -70 0 -9 -31 -17 -92 -25 -51 -7 -121 -17 -154 -22 -34 -6 -76 -10 -95 -10 -45 0 -149 -22 -149 -32 0 -4 4 -8 9 -8 4 0 62 -32 127 -72 66 -39 133 -79 149 -88 69 -40 103 -59 150 -87 l50 -30 485 -11 c1237 -30 2465 -36 2655 -14 61 7 153 17 205 22 203 22 414 45 550 61 123 15 860 23 860 10 0 -8 688 -11 2278 -11 l2279 0 32 -16 c17 -8 43 -32 59 -51 l27 -36 0 -291 0 -291 -23 -32 c-13 -18 -37 -39 -55 -48 l-32 -15 -4370 -2 -4370 -3 -40 -80 c-35 -71 -63 -131 -110 -240 -7 -16 -30 -73 -50 -125 -20 -52 -41 -104 -45 -115 -11 -25 -53 -146 -85 -240 -39 -118 -89 -293 -114 -400 -7 -27 -16 -66 -21 -85 -5 -19 -14 -56 -19 -82 -6 -27 -15 -67 -21 -90 -32 -147 -69 -393 -100 -683 -27 -255 -22 -824 10 -1145 14 -146 21 -204 26 -227 l4 -23 5002 0 5001 0 42 -25 c30 -17 49 -38 65 -72 l22 -48 -8 -279 -9 -278 -44 -39 -44 -39 -4921 -2 -4921 -3 2 -35 c1 -31 30 -135 53 -195 4 -11 13 -36 20 -55 7 -19 16 -44 20 -55 4 -11 13 -36 20 -55 7 -19 16 -44 20 -55 5 -11 20 -51 35 -90 15 -38 33 -85 41 -102 8 -18 21 -49 29 -68 39 -91 53 -121 131 -280 46 -93 100 -199 120 -235 19 -36 49 -90 66 -120 16 -30 38 -66 49 -81 10 -15 19 -30 19 -33 0 -19 258 -398 364 -535 300 -387 661 -754 1022 -1042 118 -93 166 -129 309 -231 55 -39 314 -208 319 -208 3 0 41 -22 85 -50 45 -27 143 -82 219 -121 75 -40 144 -76 152 -80 16 -9 155 -74 254 -118 33 -15 122 -51 196 -80 74 -29 144 -57 155 -61 11 -5 63 -23 115 -40 52 -17 104 -35 115 -40 24 -10 345 -100 395 -111 46 -9 135 -29 185 -40 102 -23 358 -66 480 -80 50 -6 122 -15 160 -19 200 -25 564 -34 850 -22 272 12 341 17 540 41 116 14 245 36 415 71 155 32 178 38 260 59 41 11 104 27 140 36 36 9 74 20 85 24 11 5 108 37 215 72 190 61 208 68 250 89 11 5 24 10 30 10 6 0 32 9 58 21 26 12 56 25 67 29 157 63 494 228 665 327 175 101 427 262 520 333 19 15 80 60 135 101 55 40 102 76 105 79 3 4 14 13 26 21 39 26 114 92 114 99 0 10 -48 19 -165 31 -186 19 -270 28 -367 38 -54 6 -141 16 -193 21 -52 6 -139 15 -192 21 -54 5 -136 14 -183 19 -121 13 -270 28 -380 40 -52 6 -138 15 -190 20 -52 6 -138 15 -190 20 -52 6 -138 15 -190 20 -52 6 -135 14 -185 20 -87 9 -178 19 -382 40 -54 6 -140 15 -190 20 -51 6 -136 15 -188 20 -52 6 -138 15 -190 20 -52 6 -137 14 -187 20 -51 5 -137 14 -190 20 -91 9 -154 16 -383 41 -49 5 -133 14 -185 19 -52 6 -135 14 -185 20 -49 5 -135 14 -190 20 -55 6 -140 15 -190 20 -99 11 -245 26 -375 40 -47 5 -130 14 -185 20 -55 6 -143 15 -195 20 -52 6 -135 15 -185 20 -100 11 -245 26 -375 40 -47 5 -129 14 -182 19 -54 6 -140 15 -190 21 -173 17 -203 20 -283 30 -44 5 -127 14 -185 20 -58 6 -142 16 -188 22 l-82 11 2 386 3 386 4213 5 4214 5 22 40 c117 209 220 415 292 583 8 17 20 47 28 65 8 17 22 52 32 77 9 25 20 50 24 55 3 6 13 30 20 55 7 25 16 50 20 55 4 6 13 30 20 55 7 25 16 50 20 55 3 6 17 44 29 85 13 41 27 84 31 95 29 74 96 326 141 533 5 23 13 61 18 85 9 39 20 101 41 242 27 176 45 321 57 455 10 110 10 937 0 973 l-7 27 -5056 0 -5055 0 -29 15 c-16 8 -40 30 -54 48 l-26 34 0 287 0 287 15 29 c8 16 35 41 58 55 l44 25 4991 0 4992 0 0 20 c0 11 -9 53 -19 93 -11 39 -29 108 -41 152 -29 113 -128 430 -150 480 -4 11 -22 58 -40 105 -43 114 -52 137 -99 243 -12 26 -30 68 -42 95 -31 70 -176 360 -206 412 -25 44 -39 68 -80 140 -178 312 -442 673 -704 965 -233 260 -601 600 -844 779 -44 33 -96 71 -115 86 -42 32 -368 250 -374 250 -2 0 -34 18 -71 41 -37 22 -84 50 -104 61 -20 12 -52 30 -71 41 -50 28 -356 181 -412 206 -27 12 -67 30 -90 40 -24 11 -97 40 -163 66 -66 26 -129 51 -140 55 -24 11 -362 122 -420 138 -113 32 -256 70 -305 81 -54 12 -92 20 -180 40 -25 5 -79 15 -120 21 -41 6 -95 15 -120 20 -63 12 -177 27 -300 40 -58 6 -118 13 -135 16 -58 8 -394 24 -1125 54 -140 5 -291 14 -335 19 -190 23 -265 32 -340 41 -44 6 -118 14 -165 20 -129 14 -245 28 -345 40 -49 6 -124 15 -165 20 -41 5 -113 13 -160 19 -107 13 -243 30 -342 42 -43 5 -113 13 -155 18 -43 5 -118 15 -168 21 -362 44 -367 44 -386 25z m-249 -810 c0 -3 -4 -13 -9 -23 -5 -9 -13 -28 -18 -42 -15 -36 -29 -70 -46 -110 -9 -19 -25 -60 -37 -90 -12 -30 -28 -70 -36 -87 -27 -62 -42 -98 -57 -135 -8 -20 -23 -39 -34 -42 -10 -3 -193 -55 -408 -115 -214 -61 -403 -115 -420 -120 -16 -5 -44 -12 -61 -16 l-32 -6 -20 29 c-22 30 -102 168 -137 235 l-20 38 20 12 c11 6 38 18 60 25 22 7 49 17 60 21 11 5 36 14 55 21 19 7 44 16 55 20 11 4 47 18 80 30 33 12 69 26 80 30 11 4 36 13 55 20 19 7 44 16 55 20 11 4 45 17 75 28 30 11 75 28 100 37 25 9 65 23 90 31 25 8 56 20 70 26 32 14 57 23 100 38 19 7 44 16 55 20 11 4 36 13 55 20 19 7 44 16 55 20 11 4 36 13 55 20 39 13 63 22 100 38 27 11 60 15 60 7z"/></svg></span>Gora</a>
-  <nav><a data-go="team" href="#team">Team</a><a data-go="answer" href="#answer">Decisions</a><a data-go="blueprint" href="#blueprint">Blueprint</a><a data-go="own" href="#own">Server</a><a data-go="start" href="#start">Get started</a></nav>
+  <nav id="nav"><a data-go="team" href="#team">Team</a><a data-go="answer" href="#answer">Decisions</a><a data-go="blueprint" href="#blueprint">Blueprint</a><a data-go="own" href="#own">Server</a><a data-go="start" href="#start">Get started</a></nav>
   <div class="langs"><span aria-current="true">EN</span><i>/</i><a href="/gora/ru/" hreflang="ru" lang="ru" aria-label="Русская версия">RU</a></div>
-  <a class="top-get" data-get data-out href="https://github.com/coytx/gora/releases">Download</a></div></header>
+  <a class="top-get" data-get data-out href="https://github.com/coytx/gora/releases">Download</a><button class="menu" id="menu" type="button" aria-expanded="false" aria-controls="nav" aria-label="Menu"><i></i><i></i></button></div></header>
 <div id="track"></div>
 </body>
 </html>
