@@ -3,10 +3,9 @@ import { trpc } from "../../lib/trpc"
 import { useT } from "../../lib/i18n"
 import { SettingsGroup, SettingsRow } from "./settings-layout"
 import { Select, SelectContent, SelectItem, SelectTrigger } from "../../components/ui/select"
-import { Switch } from "../../components/ui/switch"
 
 /**
- * Settings → Агенты: how long a quiet chat keeps the dev servers its agents started, and how many a project may keep.
+ * Settings → Уборка и место: how long a quiet chat keeps the dev servers its agents started, and how many a project may keep.
  * Gora stops them by itself afterwards (they would otherwise run forever and fill the server's process slots).
  */
 export function AgentProcessSettings() {
@@ -14,11 +13,6 @@ export function AgentProcessSettings() {
   const query = trpc.agentProcesses.settings.useQuery(undefined, { staleTime: 5_000, retry: false })
   const save = trpc.agentProcesses.setSettings.useMutation({
     onSuccess: () => { void query.refetch() },
-    onError: () => toast.error(t("settingsAgents.processes.saveFailed")),
-  })
-  const shots = trpc.results.captureMode.useQuery(undefined, { staleTime: 5_000, retry: false })
-  const setShots = trpc.results.setAutoShots.useMutation({
-    onSuccess: () => { void shots.refetch() },
     onError: () => toast.error(t("settingsAgents.processes.saveFailed")),
   })
   const data = query.data
@@ -39,11 +33,6 @@ export function AgentProcessSettings() {
           <SelectContent>{((data.capOptions as number[]).includes(data.capPerProject) ? (data.capOptions as number[]) : [...(data.capOptions as number[]), data.capPerProject].sort((a, b) => a - b)).map((count) => <SelectItem key={count} value={String(count)}>{count}</SelectItem>)}</SelectContent>
         </Select>
       </SettingsRow>
-      {shots.data && (
-        <SettingsRow label={t("settingsAgents.processes.autoShots")} description={t("settingsAgents.processes.autoShotsHint")}>
-          <Switch aria-label={t("settingsAgents.processes.autoShots")} checked={shots.data.autoShots} disabled={setShots.isPending} onCheckedChange={(on) => setShots.mutate({ on })} />
-        </SettingsRow>
-      )}
     </SettingsGroup>
   )
 }

@@ -10,6 +10,7 @@ import { screensViewOf } from "../../../../shared/design-screens-view"
 import { approveStage } from "../../design/approval"
 import { editBrandColor, type BrandColorEdit } from "../../design/brand-colors"
 import { historyNewestFirst } from "../../design/direction"
+import { designRoute, inDesignTurn, loadDesignModel } from "../../design/native"
 import { thumbnailsFor } from "../../design/shots"
 import { buildDesignSnapshot } from "../../design/snapshot"
 import { readDesignModel } from "../../design/store"
@@ -20,7 +21,14 @@ const colorName = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/i)
 const hex = z.string().regex(/^#[0-9a-f]{6}$/i)
 
 /** The owner's own edit of an approved brand does not ask for the approval again. */
-async function ownerColorEdit(id: string, root: string, edit: BrandColorEdit) {
+function ownerColorEdit(project: { id: string; path: string }, edit: BrandColorEdit) {
+  return inDesignTurn(project.path, () => designRoute(
+    { method: "brandColor", write: true, project, params: { ...edit } },
+    () => colorEditInNode(project.id, project.path, edit),
+  ))
+}
+
+async function colorEditInNode(id: string, root: string, edit: BrandColorEdit) {
   const approved = (await buildDesignSnapshot({ projectId: id, root })).snapshot.stages.brand.status === "approved"
   const result = await editBrandColor(root, edit)
   if (approved) approveStage(id, "brand", await readDesignModel(root), Date.now())
@@ -32,7 +40,7 @@ export const designDirectionRouter = router({
   brand: publicProcedure.input(z.object({ projectId }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     try {
-      const loaded = await readDesignModel(project.path)
+      const loaded = await loadDesignModel(project)
       return {
         brand: loaded.brand,
         history: historyNewestFirst(loaded.brandOptions),
@@ -47,12 +55,12 @@ export const designDirectionRouter = router({
   brandColor: ownerProcedure.input(z.object({ projectId, name: colorName, light: hex, dark: hex }).strict()).mutation(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
-    try { return await ownerColorEdit(input.projectId, project.path, { name: input.name, light: input.light, dark: input.dark }) } catch (error) { return storeError(error) }
+    try { return await ownerColorEdit(project, { name: input.name, light: input.light, dark: input.dark }) } catch (error) { return storeError(error) }
   }),
   brandColorRemove: ownerProcedure.input(z.object({ projectId, name: colorName }).strict()).mutation(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
-    try { return await ownerColorEdit(input.projectId, project.path, { name: input.name, remove: true }) } catch (error) { return storeError(error) }
+    try { return await ownerColorEdit(project, { name: input.name, remove: true }) } catch (error) { return storeError(error) }
   }),
 
   /** The screens as the map needs them: blocks, transitions, journeys, component names. */
@@ -60,7 +68,7 @@ export const designDirectionRouter = router({
     const project = projectOf(ctx, input.projectId)
     try {
       // a screen with pictures of the layout pipeline carries the address of its thumbnail (the map shows it in place of the sketch)
-      const view = screensViewOf(await readDesignModel(project.path))
+      const view = screensViewOf(await loadDesignModel(project))
       const thumbs = thumbnailsFor(input.projectId)
       return { ...view, screens: view.screens.map((s) => (thumbs.has(s.key) ? { ...s, thumbnail: thumbs.get(s.key) } : s)) }
     } catch (error) {
@@ -73,7 +81,7 @@ export const designDirectionRouter = router({
     const project = projectOf(ctx, input.projectId)
     let loaded
     try {
-      loaded = await readDesignModel(project.path)
+      loaded = await loadDesignModel(project)
     } catch (error) {
       return storeError(error)
     }

@@ -41,6 +41,7 @@ import { isModuleOn } from "../../../shared/modules"
 import { modulesConfigAtom } from "../modules/modules-state"
 import { useModulesConfigSync } from "../modules/use-modules-config"
 import { useReminderNotifier } from "../reminders/use-reminder-notifier"
+import { useQuestionNotifier } from "../agents/hooks/use-question-notifier"
 import { useAutomationNotifier } from "../automations/use-automation-notifier"
 import { useHaptic } from "../agents/hooks/use-haptic"
 import { translate } from "../../lib/i18n"
@@ -112,6 +113,7 @@ export function AgentsLayout() {
   useHabitReminders(isModuleOn(modulesConfig, "growth"))
   useReminderNotifier()
   useAutomationNotifier()
+  useQuestionNotifier()
   const setFileSearchDialogOpen = useSetAtom(fileSearchDialogOpenAtom)
   const [selectedChatId, setSelectedChatId] = useAtom(selectedAgentChatIdAtom)
   const [selectedProject, setSelectedProject] = useAtom(selectedProjectAtom)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { createParentWake, parentWakePrompt, type ParentWakeDeps, type WakeTurn } from "../parent-wake"
+import { createParentWake, hubHelperNotice, parentWakePrompt, type ParentWakeDeps, type WakeTurn } from "../parent-wake"
 
 type Run = { id: string; status: string; errorText?: string | null; done: Promise<Run>; end(status: string, errorText?: string): void }
 
@@ -195,4 +195,35 @@ describe("after a restart of the server", () => {
 
 it("the message says it is not the owner's", () => {
   expect(parentWakePrompt([], 0)).toMatch(/^\[Subagent update from Gora\. This is not a message from the owner\.\]/)
+})
+
+describe("the main chat's helpers", () => {
+  it("are handed to its notices once, after the running turn, and keep their words over a restart", async () => {
+    const w = world()
+    const told: string[] = []
+    w.deps.tell = (_subChatId, ended) => { told.push(...ended.map((item) => hubHelperNotice(item).text)); return true }
+    const parent = w.run("parent")
+    w.state.active = "parent"
+    const a = w.run("a")
+    w.wake.follow({ ...child("a"), note: "ran on another engine" })
+    a.end("completed")
+    await pass(5_000)
+    expect(told).toHaveLength(0)
+    expect([...w.stored.values()][0]).toContain('"said":"answer of a"')
+    parent.end("completed")
+    await pass(0)
+    expect(told).toEqual([expect.stringContaining('ran on another engine Subagent "part a" (a) finished. Its closing words: answer of a')])
+    expect(w.turns).toHaveLength(0)
+    expect(w.stored.size).toBe(0)
+
+    // After a restart the live record of the words is gone: the note has them.
+    const next = world()
+    next.run("b", "completed")
+    next.stored.set("subagent_open:sub:b", JSON.stringify({ ...child("b"), said: "kept words", at: Date.now() }))
+    next.deps.lastText = () => ""
+    next.deps.tell = (_subChatId, ended) => { told.push(...ended.map((item) => hubHelperNotice(item).text)); return true }
+    next.wake.resume()
+    await pass(0)
+    expect(told.at(-1)).toContain("Its closing words: kept words")
+  })
 })

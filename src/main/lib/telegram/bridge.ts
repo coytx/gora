@@ -11,6 +11,8 @@ import { eq } from "drizzle-orm"
 import { chats, getDatabase, projects, subChats } from "../db"
 import { getRunRegistry, type RunViewerEvent } from "../runs/registry"
 import { OwnerMessageQueue, type OwnerQueueBody } from "../runs/owner-queue"
+import { hubChatOfSubChat } from "../project-orchestrator/hub-link"
+import { ownerStopsRun, ownerWaitsForHub, stopHubHelpers } from "../subagents/hub-helpers"
 import { isStorableSubChatProvider } from "../runs/sub-chat-engine"
 import { projectIdForChat } from "../servers/scope"
 import { getRedactorForProject } from "../secrets/redactor"
@@ -24,6 +26,7 @@ import {
   PortError, type AnswerOutcome, type GoraPort, type OwnerQuestion, type PortProjectOverview, type ResolvedTarget, type RunEvent,
   type RunHandlers, type StartInput, type StartResult, type TargetRef,
 } from "./port"
+import { subChatColumns } from "../transcripts/store"
 
 const SOURCE = "telegram"
 
@@ -144,13 +147,13 @@ export function createGoraBridge(): GoraPort {
       try { agent = resolveAgent(ref.targetId) } catch { throw new PortError("not_found", `Agent ${ref.targetId} not found`) }
       let conversation: { chatId: string; subChatId: string; cwd: string } | null = null
       if (ref.subChatId && !options.fresh) {
-        const sub = db.select().from(subChats).where(eq(subChats.id, ref.subChatId)).get()
+        const sub = db.select(subChatColumns.withoutTranscript).from(subChats).where(eq(subChats.id, ref.subChatId)).get()
         const chat = sub ? db.select().from(chats).where(eq(chats.id, sub.chatId)).get() : null
         if (sub && chat && chat.agentId === agent.id && !chat.archivedAt) conversation = { chatId: chat.id, subChatId: sub.id, cwd: chat.worktreePath ?? agentCwd(agent.id) }
       }
       if (!conversation && options.peek) throw new PortError("not_found", "No conversation yet")
       conversation ??= createAgentConversation(agent.id, { name: options.name ?? null })
-      const sub = db.select().from(subChats).where(eq(subChats.id, conversation.subChatId)).get()
+      const sub = db.select(subChatColumns.withoutTranscript).from(subChats).where(eq(subChats.id, conversation.subChatId)).get()
       const chat = db.select().from(chats).where(eq(chats.id, conversation.chatId)).get()
       return {
         kind: "agent", targetId: agent.slug, label: agent.name, chatId: conversation.chatId, subChatId: conversation.subChatId, cwd: conversation.cwd, projectPath: conversation.cwd,
@@ -175,6 +178,8 @@ export function createGoraBridge(): GoraPort {
       // Not `as never`: the body is validated by runs.start's own schema.
       const send = (b: Record<string, unknown> & OwnerQueueBody) => runs.start(b as Parameters<typeof runs.start>[0])
       const hold = target.kind !== "project" && queue.shouldHold(target.subChatId)
+      // A turn of the main chat that waits for a helper lets go of it for the owner's message.
+      if (hold) ownerWaitsForHub(target.subChatId)
       const started = (hold ? await queue.submit(body, send) : await send(body)) as { runId?: string | null; deduplicated?: boolean }
       return { runId: started.runId ?? null, deduplicated: started.deduplicated === true }
     },
@@ -209,7 +214,9 @@ export function createGoraBridge(): GoraPort {
       }
     },
 
-    cancel: (runId) => getRunRegistry().cancel(runId, "Cancelled from Telegram"),
+    // A Hub turn takes its helpers with it, at once: Telegram has no «прервать и отправить».
+    cancel: (runId) => ownerStopsRun(runId, () => getRunRegistry().cancel(runId, "Cancelled from Telegram"), 0),
+    stopHelpers: (subChatId) => (hubChatOfSubChat(subChatId) ? stopHubHelpers(subChatId) : 0),
 
     async cancelTask(taskId) {
       const task = getTask(taskId)

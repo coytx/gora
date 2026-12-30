@@ -1,0 +1,24 @@
+[package]
+name = "gora-design"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# float_roundtrip: stored numbers must read as JSON.parse reads them
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde.workspace = true
+gora-jsval.workspace = true
+gora-canvas = { path = "../canvas" }
+gora-scan = { path = "../scan" }
+# 2.15.0 is younger than the two weeks a new version has to wait
+indexmap = ">=2.11, <=2.14"
+regex = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+# Math.cbrt/atan2/cos/sin/pow as fdlibm computes them (what V8 uses)
+libm = "0.2"
+# 1.1.7 is younger than the two weeks a new version has to wait
+rustix = { version = ">=1, <=1.1.6", features = ["fs"] }
+getrandom = "0.3"

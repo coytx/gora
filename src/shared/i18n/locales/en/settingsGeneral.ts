@@ -192,6 +192,7 @@ export const settingsGeneral: Messages<typeof source> = {
     notSet: "Not set",
     section: "Section: {name}",
     shortcut: "Shortcut",
+    fixed: "This shortcut cannot be changed",
     recordingHint: "Press the keys. Esc cancels recording.",
     clickToRecord: "Click the field to record a new shortcut",
     recordAria: "Record a keyboard shortcut",

@@ -16,7 +16,7 @@ import { Input } from "../../ui/input"
 import { Switch } from "../../ui/switch"
 import { IconAction } from "../../ui/icon-action"
 import { Plus, Trash2, FolderOpen, RotateCcw } from "../../../icons/gora"
-import { AIPenIcon, ExternalLinkIcon, ImageIcon } from "../../ui/icons"
+import { AIPenIcon, ImageIcon } from "../../ui/icons"
 import { invalidateProjectIcon, useProjectIcon } from "../../../lib/hooks/use-project-icon"
 import { ProjectIcon } from "../../ui/project-icon"
 import {
@@ -48,6 +48,7 @@ import { useT } from "../../../lib/i18n"
 import { useStructureMode, useSystemAgentsMode } from "../../../features/work-projects/project-settings-hooks"
 import { SegmentedControl } from "../../ui/segmented-control"
 import { AGENT_PROJECT_MODES } from "../../../../shared/gora-agents"
+import { ProjectGithubRow } from "../../../features/project-publish/project-github-row"
 import { PrivateLockSettings } from "../../../features/work-projects/private-lock-settings"
 
 /** «Системные агенты»: whether the project's main agent may give work to the owner's agents. Off by default. */
@@ -388,17 +389,7 @@ function ProjectDetail({ projectId, section }: { projectId: string; section?: st
 
       <SettingsSection id="git" title={t("settingsSystem.worktree.gitTitle")}>
         <SettingsGroup>
-          {hasGit ? (
-            <SettingsRow label={t("settingsSystem.worktree.repository")} description={<span className="settings-collection-mono">{project!.gitOwner}/{project!.gitRepo}</span>}>
-              {project!.gitProvider === "github" && (
-                <IconAction label={t("settingsSystem.worktree.openOnGithub")} onClick={() => { window.open(`https://github.com/${project!.gitOwner}/${project!.gitRepo}`, "_blank") }}>
-                  <ExternalLinkIcon aria-hidden="true" className="h-4 w-4" />
-                </IconAction>
-              )}
-            </SettingsRow>
-          ) : (
-            <SettingsStatus tone="neutral">{t("settingsSystem.worktree.noRepo")}</SettingsStatus>
-          )}
+          <ProjectGithubRow projectId={projectId} fullName={hasGit ? `${project!.gitOwner}/${project!.gitRepo}` : null} provider={project?.gitProvider ?? null} />
         </SettingsGroup>
       </SettingsSection>
 

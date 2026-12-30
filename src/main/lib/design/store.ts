@@ -14,6 +14,7 @@ import {
   type DesignBrand, type DesignBrandOption, type DesignComponent, type DesignFileKind, type DesignIssue, type DesignJourney, type DesignManifest, type DesignScreen,
 } from "../../../shared/design"
 import { forgetReadings, remember, sharedReading } from "./read-cache"
+import { folderGate } from "./canvas-turn"
 
 export interface DesignGap { path: string; message: string; line?: number }
 export interface DesignFileText { path: string; content: string }
@@ -62,7 +63,12 @@ function held(root: string): boolean {
   for (let h = holding.getStore() as Hold | undefined; h; h = h.outer as Hold | undefined) if (h.open && h.root === root) return true
   return false
 }
+/** A read-change-write step at `.gora/design`: one at a time here, and in turn with `gora-core` when it writes too. */
 export function withDesignLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+  return withNodeLock(root, () => folderGate.step(root, fn))
+}
+/** The line of this process alone, for a step whose write `gora-core` does itself. */
+export function withNodeLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
   if (held(root)) return fn()
   const hold: Hold = { root, open: true, outer: holding.getStore() }
   const turn = (): Promise<T> => holding.run(hold, async () => { try { return await fn() } finally { hold.open = false } })

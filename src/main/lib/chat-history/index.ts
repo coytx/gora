@@ -35,11 +35,7 @@ import { clearAcpTurnState } from "../life/hub-acp-turn-state"
 import { clearAcpContextState } from "../engines/acp/turn-prompt"
 import { getRunRegistry } from "../runs/registry"
 import { clearHistoryNote, writeHistoryNote } from "./note"
-import {
-  readSubChatMessageState,
-  replaceSubChatMessagesCas,
-  SubChatMessageRevisionConflictError,
-} from "../workspace-intelligence/sub-chat-messages"
+import { SubChatMessageRevisionConflictError, transcriptsSync } from "../transcripts/store"
 
 /** How long «Отменить» works after a delete. */
 export const UNDO_MS = 10_000
@@ -138,7 +134,7 @@ function applyChange(subChatId: string, d: ReturnType<typeof resolve>, mutate: M
   for (let attempt = 0; ; attempt += 1) {
     let state
     try {
-      state = readSubChatMessageState(d.sqlite, subChatId)
+      state = transcriptsSync(d.sqlite).read(subChatId)
     } catch {
       throw new ChatHistoryError("NOT_FOUND", "Chat not found.")
     }
@@ -147,7 +143,7 @@ function applyChange(subChatId: string, d: ReturnType<typeof resolve>, mutate: M
     // Drop the resume anchors of EVERY message: a session that saw the removed text must not be resumed.
     const after = plan.messages.map((message) => withoutAnchors(message).message)
     try {
-      const written = replaceSubChatMessagesCas(d.sqlite, { subChatId, expectedRevision: state.revision, messages: after })
+      const written = transcriptsSync(d.sqlite).replaceCas({ subChatId, expectedRevision: state.revision, messages: after })
       return { plan, revision: written.revision, before, after: written.messages as Message[] }
     } catch (error) {
       if (error instanceof SubChatMessageRevisionConflictError && attempt < MAX_CONFLICT_RETRIES) continue

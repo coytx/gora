@@ -11,7 +11,7 @@
  */
 import type Database from "better-sqlite3"
 import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
-import { insertInterruptedAnswer, markInterrupted, rebuildAnswerFromRunEvents } from "../runs/interrupted-turn"
+import { insertInterruptedAnswer, markInterrupted, rebuildAnswerFromRunEvents, type InterruptedAnswer } from "../runs/interrupted-turn"
 import { reapOrphanShells } from "./background-bash"
 import { agentKitEnabled } from "./flag"
 
@@ -29,7 +29,12 @@ export function isResumableRun(run: Pick<RecoveredApiRun, "target" | "provider">
 }
 
 /** Puts the interrupted answers into their chats; returns how many were stored. Never throws. */
-export function resumeInterruptedApiTurns(db: Database.Database, runs: readonly RecoveredApiRun[], options: { kit?: boolean } = {}): number {
+export function resumeInterruptedApiTurns(
+  db: Database.Database,
+  runs: readonly RecoveredApiRun[],
+  options: { kit?: boolean; rebuild?: (runId: string) => InterruptedAnswer | null } = {},
+): number {
+  const rebuild = options.rebuild ?? ((runId: string) => rebuildAnswerFromRunEvents(db, runId))
   // Background shells a killed server left behind are ended first: the history may name shells that no longer have an owner.
   try { reapOrphanShells() } catch { /* nothing to reap */ }
   if (!(options.kit ?? agentKitEnabled(db))) return 0
@@ -37,7 +42,7 @@ export function resumeInterruptedApiTurns(db: Database.Database, runs: readonly 
   for (const run of runs) {
     if (!isResumableRun(run)) continue
     try {
-      const answer = rebuildAnswerFromRunEvents(db, run.runId)
+      const answer = rebuild(run.runId)
       if (!answer) continue
       const row = db.prepare("SELECT client_message_id AS userMessageId FROM runs WHERE id = ?").get(run.runId) as { userMessageId: string } | undefined
       const marked = markInterrupted(answer)

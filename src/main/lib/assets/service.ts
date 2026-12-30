@@ -538,6 +538,8 @@ export class AssetStore {
     if (!record) return false
     if (record.relativePath !== null) this.discardFiles(record.kind, record.id)
     if (record.deletedAt === null) this.repo.markDeleted(id, this.now())
+    // The upload that made it (same id) is over: its manifest would only answer retries with a deleted asset.
+    if (ASSET_ID_PATTERN.test(record.id)) rmSync(this.manifestPath(record.id), { force: true })
     return true
   }
 
@@ -626,7 +628,10 @@ export class AssetStore {
     for (const entry of readdirSync(staging)) {
       if (!entry.endsWith(STAGING_MANIFEST_SUFFIX)) continue
       const manifest = this.readManifest(entry.slice(0, -STAGING_MANIFEST_SUFFIX.length))
-      if (manifest && this.fingerprint(manifest) === wanted) return this.statusOf(manifest)
+      if (!manifest || this.fingerprint(manifest) !== wanted) continue
+      // A published upload answers only while its asset is still there: one removed since is sent again.
+      if (!manifest.committedAssetId || this.get(manifest.committedAssetId)?.deletedAt === null) return this.statusOf(manifest)
+      rmSync(this.manifestPath(manifest.uploadId), { force: true })
     }
     // An identical asset already published for this owner: nothing to upload.
     const existing = this.repo

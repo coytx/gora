@@ -7,6 +7,7 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { approveStage, revokeStage } from "../../design/approval"
+import { designRoute } from "../../design/native"
 import { revAnswer } from "../../design/read-cache"
 import { snapshotOf } from "../../design/snapshot"
 import { readDesignModel, readDesignModelShared } from "../../design/store"
@@ -25,7 +26,10 @@ const designCoreRouter = router({
   get: publicProcedure.input(z.object({ projectId, revOnly: z.boolean().optional() }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     try {
-      return revAnswer(snapshotOf(await readDesignModelShared(project.path), input.projectId, Date.now()), input.revOnly)
+      return await designRoute(
+        { method: "get", write: false, project, params: { revOnly: input.revOnly } },
+        async () => revAnswer(snapshotOf(await readDesignModelShared(project.path), input.projectId, Date.now()), input.revOnly),
+      )
     } catch (error) {
       return storeError(error)
     }
@@ -35,13 +39,15 @@ const designCoreRouter = router({
   approve: ownerProcedure.input(z.object({ projectId, stage }).strict()).mutation(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
-    let loaded
+    let result: ReturnType<typeof approveStage>
     try {
-      loaded = await readDesignModel(project.path)
+      result = await designRoute<ReturnType<typeof approveStage>>(
+        { method: "approve", write: true, project, params: { stage: input.stage } },
+        async () => approveStage(input.projectId, input.stage, await readDesignModel(project.path), Date.now()),
+      )
     } catch (error) {
       return storeError(error)
     }
-    const result = approveStage(input.projectId, input.stage, loaded, Date.now())
     if (!result.ok) throw new TRPCError({ code: "PRECONDITION_FAILED", message: result.error })
     return { stage: input.stage, hash: result.hash, approvals: result.approvals }
   }),

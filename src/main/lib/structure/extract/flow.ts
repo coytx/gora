@@ -657,6 +657,8 @@ export async function extractFlows(
         const hadContent = (t.then ?? []).length > 0 || (t.else ?? []).length > 0
         if (then.length === 0 && !(els && els.length) && !t.exit && hadContent) { ic.count--; continue }
         const step: Record<string, unknown> = { ...(t2 as object), id, then, ...(els && els.length ? { else: els } : {}) }
+        // the template's `else` holds unexpanded calls (syntax nodes): when nothing of it is left it must not stay
+        if (!els?.length) delete step.else
         out.push(step as unknown as FlowStep)
       } else if (t.kind === "tx") {
         const steps = instList(t.steps ?? [], ic, lc)

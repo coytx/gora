@@ -4,18 +4,19 @@ import { LEGACY_SETTINGS_ALIASES, SETTINGS_GROUPS, SETTINGS_SECTIONS, SETTINGS_T
 const first = (query: string) => searchSettings(query)[0]?.id
 
 describe("settings destinations", () => {
-  it("one level: five group captions over 19 pages (two more for diagnostics) in the approved order", () => {
-    expect(SETTINGS_GROUPS.map(x => x.label)).toEqual(["Приложение", "ИИ", "Расширения и проекты", "Сервер и устройства", "Система"])
+  it("one level: six captions over the pages, in the approved order", () => {
+    expect(SETTINGS_GROUPS.map(x => x.label)).toEqual(["Приложение", "ИИ", "Проекты и инструменты", "Сервер", "Люди и устройства", "Система"])
     expect(SETTINGS_SECTIONS.map(x => x.label)).toEqual([
-      "Основные", "Разделы и модули", "Внешний вид", "Сочетания клавиш",
-      "Провайдеры и лимиты", "Модели", "Локальные модели", "Эмулятор телефона", "Поведение агентов", "Доступ ИИ к Mac", "Голос",
-      "Расширения", "Секреты", "Интеграции", "Проекты",
-      "Сервер и файлы", "Команда", "Устройства и доступ", "Прокси / VDS", "Телеграм-бот",
+      "Основные", "Внешний вид", "Разделы и модули", "Сочетания клавиш",
+      "Провайдеры и лимиты", "Модели", "Локальные модели", "Поведение агентов", "Голос", "Доступ ИИ к Mac",
+      "Проекты", "Интеграции", "Расширения", "Секреты", "Эмулятор телефона",
+      "Сервер и файлы", "Уборка и место", "Прокси / VDS",
+      "Команда", "Устройства и доступ", "API для своих сервисов", "Телеграм и WhatsApp",
       "О программе", "Диагностика",
     ])
-    expect(SETTINGS_SECTIONS.filter(x => !x.debug)).toHaveLength(21)
+    expect(SETTINGS_SECTIONS.filter(x => !x.debug)).toHaveLength(23)
     // Pages are grouped contiguously, so the sidebar reads top to bottom.
-    const order = SETTINGS_SECTIONS.map(x => SETTINGS_GROUPS.findIndex(g => g.id === x.group))
+    const order = SETTINGS_SECTIONS.map(x => SETTINGS_GROUPS.findIndex(g => g.id === x.caption))
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
   it("resolves every old destination to a concrete page and section", () => {
@@ -31,7 +32,7 @@ describe("settings destinations", () => {
     expect(resolveSettingsRoute("profile")).toEqual({ group: "general", section: "general", anchor: "profile" })
     expect(resolveSettingsRoute("worktrees")).toEqual({ group: "tools", section: "projects", anchor: "worktree" })
     expect(resolveSettingsRoute("projects")).toEqual({ group: "tools", section: "projects" })
-    expect(resolveSettingsRoute("github")).toEqual({ group: "tools", section: "projects", anchor: "git" })
+    expect(resolveSettingsRoute("github")).toEqual({ group: "tools", section: "integrations", anchor: "github" })
     expect(resolveSettingsRoute("server-runtime")).toEqual({ group: "server", section: "connection" })
     expect(resolveSettingsRoute("remote-control")).toEqual({ group: "server", section: "devices", anchor: "trusted-devices" })
     expect(resolveSettingsRoute("preferences")).toEqual({ group: "general", section: "general" })
@@ -47,6 +48,8 @@ describe("settings destinations", () => {
       "server:runtime": "server:connection", "server:devices": "server:devices#trusted-devices", "server:files": "server:connection#files", "server:servers": "server:connection#servers",
       "server:vault": "server:connection#vault", "server:mac-access": "server:devices#mac-access", "server:companion": "server:devices#trusted-devices",
       "about:version": "about:version",
+      // Pages kept their ids, sections that changed the page are still found by the old link.
+      "tools:extensions#agent-spend": "ai:providers#agent-spend", "server:model-api": "server:api", "server:cleanup": "server:storage#cleanup", "ai:helpers": "ai:models#helpers", "ai:phone-emulator": "ai:phone-emulator",
     }
     for (const [old, next] of Object.entries(moved)) expect(settingsRouteId(resolveSettingsRoute(old)), old).toBe(next)
     // A new id with an anchor round-trips; an old page id with an inner anchor keeps the inner anchor.
@@ -87,12 +90,17 @@ describe("settings destinations", () => {
     expect(first("сопряжение")).toBe("server:devices#phone-pairing")
     expect(first("модель по умолчанию")).toBe("ai:models#defaults")
     expect(first("ключ")).toBe("ai:providers#connections")
-    expect(first("голос клонирование")).toBe("ai:voice#voice-synthesis")
+    expect(first("синтез голос")).toBe("ai:voice#voice-synthesis")
     expect(first("постоянный доступ")).toBe("ai:mac#mode")
     expect(first("worktree")).toBe("tools:projects#worktree")
     expect(first("структура бэкенда")).toBe("tools:projects#structure")
     expect(first("backend structure")).toBe("tools:projects#structure")
-    expect(first("личное облако")).toBe("server:connection#vault")
+    expect(first("личное облако")).toBeUndefined() // not shown since 0.0.113: search does not promise it
+    // The words of the owner, not the names of the pages.
+    for (const [query, target] of Object.entries({
+      "расходы": "ai:providers#agent-spend", "ограничить расходы": "ai:providers#agent-spend", "автозапуск": "general:general#startup", "уборка": "server:storage#cleanup",
+      "whatsapp": "server:telegram#whatsapp", "github": "tools:integrations#github", "помощники": "ai:models#helpers", "браузер": "server:devices#web-access",
+    })) expect(first(query), query).toBe(target)
   })
   it("searches Russian and old English labels, hides gated diagnostics and does not index field values", () => {
     expect(searchSettings("whisper").map(x=>x.id)).toContain("ai:voice#voice-recognition")
@@ -122,7 +130,7 @@ describe("Провайдеры page", () => {
   })
   it("keeps the old anchors working as aliases (connections, accounts, acp, advanced)", () => {
     const page = SETTINGS_SECTIONS.find(x => x.id === "ai:providers")!
-    expect(page.anchors.map(a => a.id)).toEqual(["connections", "accounts", "limits", "advanced"])
+    expect(page.anchors.map(a => a.id)).toEqual(["connections", "accounts", "limits", "agent-spend", "advanced"])
     expect(resolveSettingsRoute("ai:connections")).toEqual({ group: "ai", section: "providers", anchor: "connections" })
     expect(resolveSettingsRoute("ai:accounts")).toEqual({ group: "ai", section: "providers", anchor: "accounts" })
     expect(resolveSettingsRoute("ai:acp")).toEqual({ group: "ai", section: "providers", anchor: "advanced" })

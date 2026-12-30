@@ -1,7 +1,6 @@
 import { ModelsSettingsPane } from "../../../features/settings/models/models-settings-pane"
 import { QuestionRoutingSettings } from "../../../features/settings/question-routing-settings"
-import { AgentProcessSettings } from "../../../features/settings/agent-process-settings"
-import { JanitorSettings } from "../../../features/settings/janitor-settings"
+import { ResultShotsSetting } from "../../../features/settings/result-shots-setting"
 import { useAtom, useSetAtom } from "jotai"
 import { isProfileFenced, useRuntimeTarget } from "../../../lib/runtime-target"
 import { isWebBuild } from "../../../lib/utils/platform"
@@ -17,8 +16,6 @@ import {
   soundNotificationsEnabledAtom,
   preferredEditorAtom,
   terminalPredictiveEchoAtom,
-  showWorkspaceIconAtom,
-  alwaysExpandTodoListAtom,
   type AgentMode,
   type AutoAdvanceTarget,
   type CtrlTabTarget,
@@ -171,8 +168,6 @@ function GeneralPreferences() {
   const [autoAdvanceTarget, setAutoAdvanceTarget] = useAtom(autoAdvanceTargetAtom)
   const [preferredEditor, setPreferredEditor] = useAtom(preferredEditorAtom)
   const [terminalEcho, setTerminalEcho] = useAtom(terminalPredictiveEchoAtom)
-  const [showWorkspaceIcon, setShowWorkspaceIcon] = useAtom(showWorkspaceIconAtom)
-  const [alwaysExpandTodoList, setAlwaysExpandTodoList] = useAtom(alwaysExpandTodoListAtom)
   return (
     <div className="space-y-6">
       {/* Notifications */}
@@ -391,20 +386,6 @@ function GeneralPreferences() {
             ]}
           />
         </div>
-        <div className="settings-row flex flex-col items-start justify-between gap-3 py-4 sm:flex-row sm:items-center">
-          <div className="flex flex-col space-y-1">
-            <span className="text-caption font-medium text-foreground">{t("settingsGeneral.appearanceTab.projectIcon")}</span>
-            <span className="text-meta text-muted-foreground">{t("settingsGeneral.appearanceTab.projectIconHint")}</span>
-          </div>
-          <Switch aria-label={t("settingsGeneral.appearanceTab.projectIcon")} checked={showWorkspaceIcon} onCheckedChange={setShowWorkspaceIcon} />
-        </div>
-        <div className="settings-row flex flex-col items-start justify-between gap-3 py-4 sm:flex-row sm:items-center">
-          <div className="flex flex-col space-y-1">
-            <span className="text-caption font-medium text-foreground">{t("settingsGeneral.appearanceTab.expandTodos")}</span>
-            <span className="text-meta text-muted-foreground">{t("settingsGeneral.appearanceTab.expandTodosHint")}</span>
-          </div>
-          <Switch aria-label={t("settingsGeneral.appearanceTab.expandTodos")} checked={alwaysExpandTodoList} onCheckedChange={setAlwaysExpandTodoList} />
-        </div>
       </div>
       </section>
     </div>
@@ -582,10 +563,9 @@ function BehaviorPreferences() {
         </div>
         <QuestionWaitPreference />
         <ParallelTasksPreference />
+        <ResultShotsSetting />
         </div>
         <div className="!mt-3"><QuestionRoutingSettings /></div>
-        <div className="!mt-3"><AgentProcessSettings /></div>
-        <div className="!mt-3"><JanitorSettings /></div>
     </section>
   )
 }

@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+let active: string | null = null
 // No speech engine configured: the voice service reports it, so the router may fall back to a bare OpenAI key.
 vi.mock("../../../voice/service", async (orig) => {
   const actual = await orig<typeof import("../../../voice/service")>()
-  return { ...actual, getVoiceService: () => ({ transcribe: async () => { throw new actual.VoiceUnavailableError("Распознавание речи не настроено") } }) }
+  return { ...actual, getVoiceService: () => ({ status: async () => ({ activeAsr: active }), transcribe: async () => { throw new actual.VoiceUnavailableError("Распознавание речи не настроено") } }) }
 })
 // A shell lookup of OPENAI_API_KEY must never run here.
 vi.mock("node:child_process", async (orig) => ({ ...(await orig<object>()), execSync: () => "" }))
@@ -52,5 +53,18 @@ describe("voice.transcribe without a configured engine", () => {
     vi.stubGlobal("fetch", fetchSpy)
     await expect(voiceRouter.createCaller(ctx).transcribe({ audio, format: "webm" })).rejects.toThrow("Распознавание речи не настроено")
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe("voice.isAvailable", () => {
+  afterEach(() => { active = null; delete process.env.GORA_VOICE_TINYASR_URL })
+  it("offers live dictation only when TinyASR is deployed and the server's own recognition is in use", async () => {
+    const streaming = async () => (await voiceRouter.createCaller(ctx).isAvailable()).streamingAsr
+    active = "local"
+    expect(await streaming()).toBe(false)
+    process.env.GORA_VOICE_TINYASR_URL = "http://tiny:8000"
+    expect(await streaming()).toBe(true)
+    active = "groq"
+    expect(await streaming()).toBe(false)
   })
 })

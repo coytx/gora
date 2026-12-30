@@ -13,7 +13,7 @@ export const webShell: Messages<typeof source> = {
     connect: "Sign in",
     checking: "Checking…",
     waitTitle: "Confirm sign-in",
-    waitHint: "Open Gora on your computer: Settings → Devices and access → Browsers. The code on screen must match this one.",
+    waitHint: "Open Gora on your computer: Settings → Devices & access → Browsers. The code on screen must match this one.",
     waitInvite: "Invitation for {name}. The owner will confirm this browser on the computer.",
     cancel: "Cancel",
   },

@@ -90,6 +90,8 @@ export interface GoraPort {
   /** Follow a run from its beginning; returns the detach function. */
   attach(runId: string, handlers: RunHandlers): () => void
   cancel(runId: string): boolean
+  /** Stop the helpers of a Hub sub-chat, those of earlier turns too. Returns how many ran; 0 for any other chat. */
+  stopHelpers?(subChatId: string): number
   /** Cancel a project task (the orchestrator's own cancel). False when it was not running any more. */
   cancelTask(taskId: string): Promise<boolean>
 

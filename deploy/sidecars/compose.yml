@@ -38,7 +38,25 @@ services:
       - "127.0.0.1:8123:8000"
     networks: [gora]
 
-  # Russian recognition (GigaAM v3, CPU): ~0.3 s a phrase; whisper in gora-speech stays for other languages and as the fallback.
+  # Speech recognition (TinyASR, CPU): recordings and live dictation, tens of milliseconds a phrase. The image has Russian,
+  # English and Ukrainian; the other languages come from the volume (deploy/tinyasr/fetch-models.sh).
+  gora-tinyasr:
+    profiles: ["voice", "asr"]
+    image: gora-tinyasr:local
+    build:
+      context: ../tinyasr
+    container_name: gora-tinyasr
+    restart: unless-stopped
+    environment:
+      TINYASR_THREADS: "4"
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m
+    volumes:
+      - /srv/gora/speech/tinyasr:/models
+    networks: [gora]
+
+  # The second try for Russian when TinyASR heard nothing (GigaAM v3, CPU); whisper in gora-speech is the last one.
   gora-gigaam:
     profiles: ["voice", "asr"]
     image: gora-gigaam:local

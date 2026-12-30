@@ -1,0 +1,27 @@
+[package]
+name = "gora-scan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# float_roundtrip: stored numbers must read as JSON.parse reads them
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+gora-jsval.workspace = true
+oxc_allocator = "=0.162.0"
+oxc_ast = "=0.162.0"
+oxc_ast_visit = "=0.162.0"
+oxc_parser = "=0.162.0"
+oxc_span = "=0.162.0"
+oxc_str = "=0.162.0"
+oxc_syntax = "=0.162.0"
+rayon = "1"
+regex = "1"
+# the design scan
+serde.workspace = true
+sha1 = "0.10"
+libm = "0.2"
+icu_collator = "2"
+icu_locale_core = "2"
+# the ids of the scanner gap patterns
+sha2 = "0.10"

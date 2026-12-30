@@ -28,6 +28,7 @@ export const SDCPP_RELEASE = {
 export const SDCPP_IMAGE_REF = `gora-studio-sdcpp:${SDCPP_RELEASE.tag}`
 
 export const ENGINE_VOICE_SERVER = "voice-server"
+export const ENGINE_TINYASR = "tinyasr"
 export const ENGINE_SPEACHES = "speaches"
 export const ENGINE_SDCPP = "sdcpp"
 
@@ -130,6 +131,19 @@ export const SDCPP_MODELS: StudioEngineModelSpec[] = [
     speed: { realTimeFactor: null, secondsPerItem: 99, measured: true },
   },
 ]
+
+/** What the TinyASR sidecar calls its one model; the languages come from the sidecar. */
+export const TINYASR_MODEL: StudioEngineModelSpec = {
+  id: "tinyasr", kind: "transcript", audioKind: null, label: "TinyASR", descriptionKey: "studio.engines.model.tinyasr", languages: [], voices: [],
+  source: { type: "attached" }, diskBytes: 0, ramBytes: 0, license: "Apache-2.0", commercialOk: true, tier: "default",
+  speed: { realTimeFactor: 0.03, secondsPerItem: null, measured: true },
+}
+
+/** The attached gora-tinyasr sidecar (deploy/tinyasr): recognition only. Before the voice server, so transcription starts with it. */
+export const TINYASR_SPEC: StudioEngineSpec = {
+  id: ENGINE_TINYASR, target: "server", runtime: "attach", api: "openai-audio", kinds: ["transcript"],
+  image: null, innerPort: 8000, defaults: { memoryBytes: 0, threads: 0, idleStopSec: 0 }, lane: "attach", models: [],
+}
 
 /** The attached gora-speech sidecar: its models are whatever it lists (see drivers/attach-openai-audio.ts). */
 export const VOICE_SERVER_SPEC: StudioEngineSpec = {

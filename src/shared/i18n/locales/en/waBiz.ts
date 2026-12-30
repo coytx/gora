@@ -45,6 +45,10 @@ export const waBiz = {
     allow: "Answer only these customers", allowHint: "Empty: everyone. Numbers or IDs, comma separated.",
     saveFailed: "Could not save",
     purged: "Stored customer messages deleted",
+    purgeAsk: "Delete the saved customer messages?",
+    purgeAskText: "The agent will forget what was discussed. The chats in WhatsApp itself stay.",
+    removeAsk: "Delete “{name}”?",
+    removeAskText: "Without it, replies in WhatsApp stop until you enter it again.",
     purge: "Delete customer messages",
   },
 }

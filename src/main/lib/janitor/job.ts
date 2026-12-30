@@ -4,7 +4,8 @@
  *  - every 5 minutes the cheap task-resource sweep (containers of ended or idle tasks, the idle local model);
  *  - nightly and on demand the whole pass, started by the self-cleaning agent's automation (system-agent.ts) or by its
  *    tool; the settings page's «Убрать сейчас» runs it too.
- * One pass at a time. Every real pass is logged (what it freed) and writes one short line to the hub.
+ * One pass at a time. Every real pass is logged (what it freed): that is read in Settings and Automations. The hub chat
+ * hears of a pass only when it found something new that the owner has to decide.
  */
 import { randomUUID } from "node:crypto"
 import { getSqlite } from "../db"
@@ -62,14 +63,16 @@ let tail: Promise<unknown> = Promise.resolve()
 export function runJanitorNow(options: { dryRun: boolean; trigger: JanitorReport["trigger"]; areas?: readonly JanitorArea[]; deps?: JanitorDeps }): Promise<JanitorReport> {
   const job = tail.catch(() => undefined).then(async () => {
     const report = await runJanitor(options.deps ?? serverDeps(), { dryRun: options.dryRun, trigger: options.trigger, areas: options.areas })
+    const before = readLastJanitorReport()
     try {
-      setJson(LAST_KEY, compact(report))
+      // The 5-minute sweep is not a «last pass»: it would replace the plan whose `ask` items the owner still has to approve.
+      if (options.trigger !== "sweep") setJson(LAST_KEY, compact(report))
       const meaningful = !options.dryRun && options.trigger !== "sweep"
       if (!options.dryRun && (options.trigger !== "sweep" || report.actions.some((a) => a.done))) {
         const { actions: _actions, askFirst: _ask, ...entry } = report
         setJson(LOG_KEY, [...readJanitorLog(), { ...entry, id: randomUUID() }].slice(-LOG_KEEP))
       }
-      if (meaningful) await postHubLine(report)
+      if (meaningful && hasNewQuestion(report, before)) await postHubLine(report)
     } catch (error) {
       console.warn("[janitor] report not stored:", error instanceof Error ? error.message : error)
     }
@@ -105,6 +108,12 @@ export async function applyApprovedAsks(indexes: readonly number[], deps: Janito
   return results
 }
 
+/** Something the owner has to decide that the pass before did not name yet: a nightly «0 GB freed» is no news for a chat. */
+export function hasNewQuestion(report: Pick<JanitorReport, "askFirst">, before: Pick<JanitorReport, "askFirst"> | null): boolean {
+  const known = new Set((before?.askFirst ?? []).map((ask) => ask.target))
+  return report.askFirst.some((ask) => !known.has(ask.target))
+}
+
 /** The one short line for the hub: written straight into the hub chat (no model turn). */
 export function hubLineText(report: Pick<JanitorReport, "freedBytes" | "containersStopped" | "worktreesRemoved" | "askFirst">): string {
   const gb = (report.freedBytes / 1024 ** 3).toFixed(report.freedBytes >= 10 * 1024 ** 3 ? 0 : 1)
@@ -114,12 +123,12 @@ export function hubLineText(report: Pick<JanitorReport, "freedBytes" | "containe
 
 async function postHubLine(report: JanitorReport): Promise<void> {
   try {
-    const [{ chatsRouter }, { createHeadlessContext }, { appendSubChatMessages }] = await Promise.all([
-      import("../trpc/routers/chats"), import("../trpc"), import("../workspace-intelligence/sub-chat-messages"),
+    const [{ chatsRouter }, { createHeadlessContext }, { transcripts }] = await Promise.all([
+      import("../trpc/routers/chats"), import("../trpc"), import("../transcripts/store"),
     ])
     const hub = await chatsRouter.createCaller(createHeadlessContext("janitor")).ensureMain()
     if (!hub.canonicalSubChatId) return
-    appendSubChatMessages(getSqlite(), {
+    await transcripts(getSqlite()).append({
       subChatId: hub.canonicalSubChatId,
       messages: [{ id: randomUUID(), role: "assistant", parts: [{ type: "text", text: hubLineText(report) }], metadata: { gora: "status", origin: { kind: "agent", from: tm("srvMisc.janitor.name"), status: "info" } } }],
     })

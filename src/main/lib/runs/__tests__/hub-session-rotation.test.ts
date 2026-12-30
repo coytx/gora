@@ -1,9 +1,10 @@
 /**
  * The Home chat on an ACP engine: a turn whose agent session has grown past
  * the threshold reaches the engine with `forceNewSession` and the last
- * exchanges in the hub system prompt (a fresh ACP session reads it); smaller
- * sessions, other chats and Claude are left alone. Fake engines through the
- * shared pipeline's test seam. Run with Electron's Node (better-sqlite3 ABI).
+ * exchanges in the hub system prompt (a fresh ACP session reads it), for Claude
+ * in `hub.carryOver` (its turn message); smaller sessions and other chats are
+ * left alone. Fake engines through the shared pipeline's test seam. Run with
+ * Electron's Node (better-sqlite3 ABI).
  */
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -42,11 +43,11 @@ describe.skipIf(!process.versions.electron)("Home chat agent session rotation", 
   let trpc: TrpcModule
   let registryModule: RegistryModule
   const cwd = "/tmp/gora-hub-rotation"
-  const seen: Array<{ forceNewSession: boolean | undefined; systemPrompt: string | null; prompt: string }> = []
+  const seen: Array<{ forceNewSession: boolean | undefined; systemPrompt: string | null; prompt: string; carryOver: string | null }> = []
 
   const sqlite = () => db.getSqlite()
   const capture = async (turn: EngineTurn): Promise<RunOutcome> => {
-    seen.push({ forceNewSession: turn.input.forceNewSession, systemPrompt: turn.hub?.systemPrompt ?? null, prompt: turn.input.prompt })
+    seen.push({ forceNewSession: turn.input.forceNewSession, systemPrompt: turn.hub?.systemPrompt ?? null, prompt: turn.input.prompt, carryOver: turn.hub?.carryOver ?? null })
     turn.run.sink.emit({ type: "start" })
     return { status: "completed" }
   }
@@ -59,11 +60,11 @@ describe.skipIf(!process.versions.electron)("Home chat agent session rotation", 
       parts: [{ type: "tool-Bash", state: "output-available", input: { command: "ls" }, output: "x".repeat(chars) }, { type: "text", text: "It is app-release-36.apk" }],
     },
   ]
-  const start = async (provider: (typeof PROVIDERS)[number], subChatId: string, chatId: string, id: string) => {
+  const start = async (provider: (typeof PROVIDERS)[number], subChatId: string, chatId: string, id: string, extra: Record<string, unknown> = {}) => {
     const caller = runsRouter.runsRouter.createCaller(trpc.createLocalRendererContext({ getWindow: () => null, windowId: 1 }))
     const started = await caller.start({
       provider, clientMessageId: `m-${id}`,
-      input: { subChatId, chatId, prompt: "hi", cwd, mode: "agent", ...(provider === "kimi" ? { runId: `run-${id}` } : {}) },
+      input: { subChatId, chatId, prompt: "hi", cwd, mode: "agent", ...(provider === "kimi" ? { runId: `run-${id}` } : {}), ...extra },
     } as Parameters<typeof caller.start>[0])
     await registryModule.getRunRegistry().whenFinished(started.runId)
     return seen[seen.length - 1]!
@@ -131,10 +132,58 @@ describe.skipIf(!process.versions.electron)("Home chat agent session rotation", 
     expect(turn.systemPrompt).toBeNull()
   })
 
-  it("leaves Claude in the Home chat alone (it compacts its own session)", async () => {
-    setMessages("hub-sub", session("claude-code", "session-claude", HUB_SESSION_ROTATE_CHARS * 2))
+  const CLAUDE_SESSION = "22222222-2222-4222-8222-222222222222"
+  const claudeSession = (contextTokens: number) => [
+    { id: "u0", role: "user", parts: [{ type: "text", text: "hello" }] },
+    { id: "a0", role: "assistant", metadata: { provider: "claude-code", sessionId: CLAUDE_SESSION, contextTokens: 20_000 }, parts: [{ type: "text", text: "hi" }] },
+    { id: "u1", role: "user", parts: [{ type: "text", text: "find the latest mobile build" }] },
+    { id: "a1", role: "assistant", metadata: { provider: "claude-code", sessionId: CLAUDE_SESSION, contextTokens }, parts: [{ type: "text", text: "It is app-release-36.apk" }] },
+  ]
+
+  it("starts Claude's grown session over, the last exchanges for the message", async () => {
+    setMessages("hub-sub", claudeSession(120_000))
     const turn = await start("claude-code", "hub-sub", "hub-chat", "claude")
-    expect(turn.forceNewSession).toBeFalsy()
+    expect(turn.forceNewSession).toBe(true)
+    expect(turn.carryOver).toContain("Assistant: It is app-release-36.apk")
     expect(turn.systemPrompt).not.toContain("## Conversation so far")
+  })
+
+  it("resumes Claude's small session", async () => {
+    setMessages("hub-sub", claudeSession(50_000))
+    const turn = await start("claude-code", "hub-sub", "hub-chat", "claude-small")
+    expect(turn.forceNewSession).toBeFalsy()
+    expect(turn.carryOver).toBeNull()
+  })
+
+  it("starts it over on a spoken turn too: the Home chat may be used by voice alone", async () => {
+    setMessages("hub-sub", claudeSession(120_000))
+    const turn = await start("claude-code", "hub-sub", "hub-chat", "spoken", { deviceContext: { platform: "android", voiceMode: true } })
+    expect(turn.forceNewSession).toBe(true)
+  })
+
+  it("does not start Claude over while a background job of an earlier turn is still running", async () => {
+    const { watchClaudeTail, stopClaudeTails } = await import("../../engines/claude/background-tail")
+    const silent = new Promise<never>(() => {})
+    void watchClaudeTail({
+      subChatId: "hub-sub", sessionId: CLAUDE_SESSION, iterator: { next: () => silent }, pending: silent,
+      liveTasks: new Map([["job", {}]]), nestedTaskIds: new Set(), stop: () => {}, onWake: () => {},
+      log: { info() {}, warn() {}, error() {}, debug() {} } as never,
+    })
+    try {
+      setMessages("hub-sub", claudeSession(120_000))
+      const turn = await start("claude-code", "hub-sub", "hub-chat", "job")
+      expect(turn.forceNewSession).toBeFalsy()
+    } finally {
+      stopClaudeTails()
+    }
+  })
+
+  it.each([
+    ["a background job's report", { backgroundWake: true }],
+    ["a lock-screen turn", { deviceContext: { platform: "android", locked: true } }],
+  ])("does not start Claude over on %s", async (_name, extra) => {
+    setMessages("hub-sub", claudeSession(120_000))
+    const turn = await start("claude-code", "hub-sub", "hub-chat", `keep-${Object.keys(extra)[0]}-${JSON.stringify(extra).length}`, extra)
+    expect(turn.forceNewSession).toBeFalsy()
   })
 })

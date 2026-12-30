@@ -5,7 +5,7 @@ import type { settingsAgents as source } from "../ru/settingsAgents"
 export const settingsAgents: Messages<typeof source> = {
   janitor: {
     nightly: "Nightly cleanup",
-    nightlyHint: "Once a day the self-cleaning agent tidies up after agents and writes one line to the Hub: how much it freed. It is listed in Automations.",
+    nightlyHint: "Once a day the self-cleaning agent tidies up after agents. How much it freed is shown here and in Automations. It writes to the chat only when it needs your decision.",
     nightlyHour: "Hour of the nightly cleanup",
     taskResources: "Task resources",
     taskResourcesHint: "Containers, dev servers, browsers and emulators a task started are stopped when it ends or sits idle. Gora's own services and your sites are never touched, nor is anything labelled keep.",

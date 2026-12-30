@@ -93,7 +93,7 @@ export type ClaudeStreamResult =
       /** The turn ended with background tasks still running: the still-open stream of its live CLI process. */
       tail: ClaudeStreamTail | null
     }
-  /** The SDK reported an error message (nothing to persist; the UI got an error/auth-error chunk). */
+  /** The SDK reported an error message (the UI got an error/auth-error chunk); what was accumulated before it should be saved. */
   | { kind: "sdk-error"; errorText: string }
   /** The stream threw (process crash, expired session, network): the accumulated parts should be saved. */
   | { kind: "stream-error"; errorText: string; category: string }
@@ -451,7 +451,11 @@ async function streamClaudeQuery(ctx: ClaudeStreamInput): Promise<ClaudeStreamRe
             try { recordClaudeRateLimitEvent(msgAny.rate_limit_info) } catch { /* limits are informational */ }
             continue
           }
-          if (msgAny.session_id) state.metadata.sessionId = msgAny.session_id
+          if (msgAny.session_id) {
+            state.metadata.sessionId = msgAny.session_id
+            // On the run at once: a turn cut by a restart still names its session (engines/interrupted.ts).
+            run.recordProviderSessionId?.(msgAny.session_id)
+          }
           if (msgAny.type === "assistant" && msgAny.uuid) lastAssistantUuid = msgAny.uuid
           if (msgAny.type === "result" && ctx.historyEnabled && lastAssistantUuid && !abortSignal.aborted) state.metadata.sdkMessageUuid = lastAssistantUuid
 

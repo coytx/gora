@@ -501,6 +501,18 @@ describe.skipIf(!process.versions.electron)("durable run recovery, retention and
     expect((sqlite().prepare("SELECT messages FROM sub_chats WHERE id = ?").get(subChatId) as { messages: string }).messages).toBe(messagesBefore)
   })
 
+  it("a sweep batch is bounded in events: a long run goes over several batches", () => {
+    const now = T0 + 30 * DAY
+    const chunk: UIMessageChunk = { type: "start" }
+    const long = insertRun({ status: "completed", finishedAt: now - 8 * DAY, updatedAt: now - 8 * DAY, events: [chunk, chunk, chunk] })
+
+    const sweep = () => recovery.sweepRunEvents({ db: sqlite(), now: () => now, batchRows: 2 })
+    expect(sweep()).toEqual({ runsSwept: 0, eventsDeleted: 2, more: true })
+    expect(readEvents(long)).toHaveLength(1)
+    expect(sweep()).toEqual({ runsSwept: 1, eventsDeleted: 1, more: false })
+    expect(readEvents(long)).toEqual([])
+  })
+
   it("the sweeper runs a pass at startup and stops cleanly", () => {
     const now = T0 + 30 * DAY
     const old = insertRun({ status: "completed", finishedAt: now - 20 * DAY, updatedAt: now - 20 * DAY, events: [{ type: "start" }, { type: "finish" }] })

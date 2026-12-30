@@ -13,7 +13,7 @@ type Settings = {
 }
 
 /**
- * Settings → Агенты → «Уборка»: what Gora cleans up after agents by itself (containers and dev servers of ended or idle tasks,
+ * Settings → «Уборка и место»: what Gora cleans up after agents by itself (containers and dev servers of ended or idle tasks,
  * the idle local model, old worktrees, task artifacts, build caches, agent caches, zombie processes), when, and a button
  * to run it now. The self-cleaning agent (Автоматизации) runs the same pass nightly.
  */

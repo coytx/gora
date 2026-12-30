@@ -17,7 +17,7 @@ export const GITHUB_DEVICE_CODE_TTL_MS = 15 * 60_000
 export type GithubAuthPhase = "signedOut" | "waiting" | "signedIn"
 
 /** A failure the card words itself (the raw gh text never reaches the screen). */
-export type GithubAuthErrorCode = "notInstalled" | "noCode" | "expired" | "denied" | "failed"
+export type GithubAuthErrorCode = "notInstalled" | "noCode" | "expired" | "denied" | "failed" | "revoked" | "offline"
 
 export interface GithubAuthView {
   phase: GithubAuthPhase
@@ -29,8 +29,10 @@ export interface GithubAuthView {
   code: string | null
   url: string | null
   expiresAt: number | null
-  /** The last attempt ended badly (cleared by the next start). */
+  /** The last attempt ended badly (cleared by the next start), or GitHub no longer accepts the login / does not answer. */
   error: GithubAuthErrorCode | null
+  /** What is shown is the last known answer and GitHub is being asked again. */
+  checking?: boolean
 }
 
 export interface GithubRepo {

@@ -50,6 +50,9 @@ it("the default comes first; the models of particular jobs are a collapsed list 
   expect(closed).toContain('aria-expanded="false"')
   expect(closed).not.toContain("Ассистент")
   expect(closed).not.toContain("Для одного чата")
+  // The rules for helpers are not hidden behind the exceptions.
+  expect(closed).toContain('data-settings-section="helpers"')
+  expect(closed).toContain("ROUTING")
   const open = renderToStaticMarkup(<ModelsSettingsPane open />)
   expect(open).toContain("Ассистент")
   expect(open).toContain("Голосовой режим")

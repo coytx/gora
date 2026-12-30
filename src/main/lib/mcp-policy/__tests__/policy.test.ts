@@ -98,6 +98,11 @@ describe("auth", () => {
     expect(decideMcpServer({ ref, config: shared, projectPath: null, policies: perProject, credentials })).toEqual({ include: false, reason: "no-credential" })
   })
 
+  it("a server switched off in settings does not run anywhere", () => {
+    expect(decideMcpServer({ ref, config: { ...shared, disabled: true }, projectPath: rt, policies: null, credentials })).toEqual({ include: false, reason: "off" })
+    expect(decideMcpServer({ ref, config: { ...shared, disabled: false }, projectPath: rt, policies: null, credentials })).toMatchObject({ include: true })
+  })
+
   it("env keys of a stdio server are replaced per project", () => {
     const config = { command: "node", args: ["s.mjs"], env: { API_KEY: "shared", LOG: "1" } }
     expect(applyProjectCredential(config, { env: { API_KEY: "orders-key" }, updatedAt: 1 })).toEqual({ command: "node", args: ["s.mjs"], env: { API_KEY: "orders-key", LOG: "1" } })

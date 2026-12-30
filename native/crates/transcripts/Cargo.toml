@@ -1,0 +1,17 @@
+[package]
+name = "gora-transcripts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gora-jsval.workspace = true
+# Bundled SQLite, the same build the other crates link.
+rusqlite = { version = "0.37", features = ["bundled"] }
+sha2 = "0.10"
+# Telling unchanged messages apart during a replace: SHA-256 alone took half of it.
+blake3 = "=1.8.2"
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

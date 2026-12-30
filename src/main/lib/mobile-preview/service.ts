@@ -85,6 +85,8 @@ const GiB = 1024 ** 3
 export const BOOT_DEADLINE_MS = 330_000
 const SLOT_WAIT_MS = 20_000
 const SLOT_RENEW_MS = 10 * 60_000
+/** How long a place in the heavy-job queue waits for the next start call: after that it is given up, granted or not. */
+export const QUEUED_KEEP_MS = 5 * 60_000
 /** Models take ports from the top of the range, agents from the bottom: devices live in a band of their own. */
 const BAND_BELOW_TOP = 199
 /** Lock name for the start path that decides caps, ports and containers (project keys never contain a NUL). */
@@ -167,6 +169,8 @@ export function createMobileService(deps: MobileServiceDeps) {
   const devices = new Map<string, Device>()
   const locks = new Map<string, Promise<unknown>>()
   const stoppedAuto = new Map<string, "idle" | "lifetime">()
+  /** Starts that answered QUEUED: their ticket can be granted to nobody and hold memory for its whole lease. */
+  const queued = new Map<string, { slotId: string; at: number }>()
   const pollMs = deps.pollMs ?? 3000
 
   function serial<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -341,13 +345,17 @@ export function createMobileService(deps: MobileServiceDeps) {
 
         // The heavy-job queue: one slot for the device's whole life; a waiting place is kept for the next start call.
         const owner = `mobile:${key}`
+        queued.delete(key)
         let slot = deps.slots.acquire(owner, "mobile-preview", Math.round(MOBILE_MEMORY_BYTES / 1024 ** 2))
         const until = deps.now() + SLOT_WAIT_MS
         while (!slot.granted && deps.now() < until) {
           await deps.sleep(Math.min(2000, pollMs || 1))
           slot = deps.slots.poll(slot.id) ?? deps.slots.acquire(owner, "mobile-preview", Math.round(MOBILE_MEMORY_BYTES / 1024 ** 2))
         }
-        if (!slot.granted) throw new MobileError("QUEUED", `${MOBILE_ERROR_HINTS.QUEUED} Position ${slot.position ?? "?"}.`, { position: slot.position })
+        if (!slot.granted) {
+          queued.set(key, { slotId: slot.id, at: deps.now() })
+          throw new MobileError("QUEUED", `${MOBILE_ERROR_HINTS.QUEUED} Position ${slot.position ?? "?"}.`, { position: slot.position })
+        }
 
         const rootDir = join(deps.profileDir, "mobile-preview", folderFor(key))
         const stateDir = join(rootDir, "state")
@@ -437,6 +445,11 @@ export function createMobileService(deps: MobileServiceDeps) {
   /** Stops devices nobody used for the idle time, ones past their lifetime and ones whose container died; retries removing failed ones. */
   async function tick(): Promise<string[]> {
     const stopped: string[] = []
+    for (const [key, place] of [...queued]) {
+      if (deps.now() - place.at <= QUEUED_KEEP_MS) continue
+      queued.delete(key)
+      try { deps.slots.release(place.slotId) } catch { /* best effort */ }
+    }
     for (const device of [...devices.values()]) {
       if (device.phase === "failed") { if (!device.containerGone) await reapContainer(device); continue }
       const now = deps.now()

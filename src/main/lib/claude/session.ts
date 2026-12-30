@@ -19,6 +19,8 @@ export function prepareClaudeSessionTurn(input: {
   spill?: (text: string) => string | null
   /** Why the history is shorter than the owner remembers (chat-history/note.ts); told to a new session only. */
   note?: string | null
+  /** How much of the history goes inline (the Home chat takes less, see hub-session-rotation.ts). */
+  inlineChars?: number
 }) {
   const candidate = input.forceNewSession ? undefined : claudeResumeSessionId(input.messages, input.requestedSessionId, input.storedSessionId ?? undefined)
   const resume = candidate && input.isSessionAvailable && !input.isSessionAvailable(candidate) ? undefined : candidate
@@ -45,6 +47,7 @@ export function prepareClaudeSessionTurn(input: {
       head: "[This chat already has a conversation your session did not see: the owner switched the agent, or your earlier session ended. Continue from it as if you had been there; do not redo finished work.]",
       spill: input.spill,
       note: input.note,
+      inlineChars: input.inlineChars,
     }) ?? ""
     : ""
   return { sessionOptions, history }

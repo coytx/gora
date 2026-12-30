@@ -45,7 +45,7 @@ import {
   clearQuestionRouting, getOwnQuestionPolicy, type QuestionRouting, getQuestionDeadlineMinutes, getQuestionRouting, isQuestionRouting,
   MAX_QUESTION_DEADLINE_MINUTES, MIN_QUESTION_DEADLINE_MINUTES, setQuestionDeadlineMinutes, setQuestionRouting,
 } from "../../project-orchestrator/question-risk"
-import { readTaskLiveSteps } from "../../project-orchestrator/live-steps"
+import { loadTaskLiveSteps } from "../../project-orchestrator/live-steps"
 import { TRPCError } from "@trpc/server"
 
 const providerSchema = z.enum(AGENT_PROVIDER_IDS)
@@ -68,7 +68,9 @@ export const projectOrchestratorRouter = router({
       .from(chats)
       .where(and(eq(chats.kind, CHAT_KIND_PROJECT), isNull(chats.archivedAt)))
       .all()
-    const tasks = getTaskExecutionViews(db.select().from(projectTasks).all().map(row => toTaskView(row)))
+    // Views cost a lineage query: only the tasks of the projects listed below get one.
+    const listed = new Set(allProjects.map(project => project.id))
+    const tasks = getTaskExecutionViews(db.select().from(projectTasks).all().filter(row => listed.has(row.projectId)).map(row => toTaskView(row)))
       .map((task) => (input?.slim ? toSlimOverviewTask(task) : toOverviewTask(task)))
     return allProjects.map((project) => ({
       id: project.id,
@@ -286,7 +288,7 @@ export const projectOrchestratorRouter = router({
    */
   taskLiveSteps: publicProcedure
     .input(z.object({ taskId: z.string() }))
-    .query(({ input }) => readTaskLiveSteps(input.taskId)),
+    .query(({ input }) => loadTaskLiveSteps(input.taskId)),
 
   /** Why a queued task has not started and its place in line (the task strip). */
   queueInfo: publicProcedure

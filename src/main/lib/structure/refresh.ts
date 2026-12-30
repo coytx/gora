@@ -4,7 +4,8 @@ import { resolve } from "node:path"
 import type { KvSqlite } from "../db/kv"
 import type { CodeItem, CodeSnapshot, ReportedState } from "../../../shared/structure"
 import { StructureExtractorUnavailable } from "./extract"
-import { extractProject, type ProjectExtractOptions } from "./extract/project"
+import type { extractProject, ProjectExtractOptions } from "./extract/project"
+import { scanProject } from "../native/project-scan"
 import { basename } from "node:path"
 import { syncProjectScannerGaps } from "./scanner-gaps"
 import { loadReported, pruneOverlays, saveLogic, saveReported, saveSnapshot } from "./kv-store"
@@ -54,7 +55,7 @@ export async function refreshStructure(input: RefreshInput, deps: RefreshDeps = 
     const main = !asBranch && resolve(input.root) === resolve(input.projectPath)
     if (!main && !asBranch && !input.chatId) return { ok: false, code: "FAILED", error: "a chat id is required to refresh a worktree" }
     const source = asBranch ? branchSource(input.branch) : main ? "main" : `wt:${input.chatId}`
-    const extract = deps.extract ?? extractProject
+    const extract = deps.extract ?? scanProject
     const result = await extract({ root: input.root, now, ...deps.extractorOptions })
     const extractedAt = now()
     const snapshot: CodeSnapshot = {

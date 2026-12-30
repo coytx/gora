@@ -354,7 +354,7 @@ export const files = {
     copyReadOnly: "Этот файл только для чтения: изменения в копии не попадут на сервер",
     copyNoSync: "Изменения в этой копии не попадут на сервер",
     driveOff: "Диск «Gora» не подключён",
-    driveOffHint: "Подключите его в Настройках → Диски, и файлы появятся в Finder",
+    driveOffHint: "Подключите его: Настройки → Сервер и файлы, и файлы появятся в Finder",
     attachDraft: "Файл на сервере: {path}\n\n",
     archiveName: "Архив",
     downloading: "Скачиваю «{name}»",

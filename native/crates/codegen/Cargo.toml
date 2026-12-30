@@ -1,0 +1,17 @@
+[package]
+name = "gora-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gora-canvas = { path = "../canvas" }
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
+# 2.15.0 is younger than the two weeks a new version has to wait
+indexmap = ">=2.11, <=2.14"
+base64 = "0.22"
+sha2 = "0.10"
+regex = "1"
+
+[dev-dependencies]
+gora-jsval.workspace = true

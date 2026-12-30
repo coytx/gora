@@ -356,7 +356,7 @@ export const files: Messages<typeof source> = {
     copyReadOnly: "This file is read-only: changes to the copy won't reach the server",
     copyNoSync: "Changes to this copy won't reach the server",
     driveOff: "The Gora disk isn't connected",
-    driveOffHint: "Connect it in Settings → Disks and files, and the files will appear in Finder",
+    driveOffHint: "Connect it in Settings → Server and files, and the files will appear in Finder",
     attachDraft: "File on the server: {path}\n\n",
     archiveName: "Archive",
     downloading: "Downloading “{name}”",

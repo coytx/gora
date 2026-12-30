@@ -19,6 +19,7 @@ import {
   withTimeout,
   type AudioFormat, type FetchLike, type SynthesizeRequest, type SynthesizeStream, type TranscribeRequest, type TranscribeResult, type VoiceKeys,
 } from "./speech-shared"
+import { transcribeTiny } from "./tinyasr"
 
 export type OpenAiCompatibleProvider = Extract<AsrEngine, "openai" | "groq" | "local">
 const OPENAI_COMPATIBLE_PROVIDERS: readonly OpenAiCompatibleProvider[] = ["openai", "groq", "local"]
@@ -122,8 +123,9 @@ const russianAsrUrl = (env: NodeJS.ProcessEnv = process.env) => (env.GORA_VOICE_
 const RUSSIAN_ASR_TIMEOUT_MS = 20_000
 
 /**
- * Russian speech on GigaAM: ~0.3 s a phrase where whisper-large takes ~6 s on the same CPU. Null when it is not deployed,
- * is down or heard nothing: whisper then takes the recording, so a sidecar can never lose an utterance.
+ * The second try for Russian, when TinyASR heard nothing (a lone «Да» is its weak place): GigaAM hears those, ~0.3 s a
+ * phrase. Null when it is not deployed, is down or heard nothing: whisper then takes the recording, so a sidecar can
+ * never lose an utterance.
  */
 async function transcribeRussian(blob: Blob, name: string, fetchImpl: FetchLike, signal?: AbortSignal): Promise<TranscribeResult | null> {
   const base = russianAsrUrl()
@@ -149,8 +151,9 @@ async function transcribe(provider: OpenAiCompatibleProvider, keys: VoiceKeys, s
   const model = spec.asr.model(settings)
   const { blob, name } = audioBlob(request)
   const mode = languageMode(request.language)
-  if (provider === "local" && mode.kind === "fixed" && mode.code === "ru") {
-    const fast = await transcribeRussian(blob, name, fetchImpl, signal)
+  if (provider === "local") {
+    const fast = await transcribeTiny({ blob, name, language: request.language, vocabulary: request.vocabulary }, fetchImpl, signal)
+      ?? (mode.kind === "fixed" && mode.code === "ru" ? await transcribeRussian(blob, name, fetchImpl, signal) : null)
     if (fast) return fast
   }
   const post = async (promptText: string): Promise<{ text?: string; language?: string }> => {

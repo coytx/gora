@@ -92,6 +92,9 @@ export interface PrivateInvocation {
   beforeDelivery?(): Promise<void>
   /** Canary checks the generated isolated profile before it is removed. */
   inspectBeforeCleanup?(roots: string[]): Promise<void>
+  /** The turn's token counts, and the provider's own failure text. Private tasks pass neither. */
+  onUsage?(usage: { promptTokens: number; completionTokens: number }): void
+  onNativeError?(message: string): void
 }
 export interface PrivateProviderAdapter {
   providerId: PrivateProviderId

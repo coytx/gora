@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, readd
 import { isAbsolute, join, relative } from "node:path"
 import { z } from "zod"
 import { isExternalCommand, parseCommand, sha } from "./command"
-import { realFingerprintDeps, snapshotTree, type FingerprintDeps } from "./fingerprint"
+import { realFingerprintDeps, snapshotTree, type FingerprintDeps, type TreeSnapshot } from "./fingerprint"
 import { buildImportGraph } from "./import-graph"
 import { ledgerDirFor, openLedger, type Ledger, type RunRecord } from "./ledger"
 import { fingerprintCheck, runChecks, sweepInflight, type CheckResult, type ExecFn, type PlannedCheck, type VerifyEnv, realExec } from "./runner"
@@ -54,8 +54,8 @@ export interface VerifyScope {
   signal?: AbortSignal
 }
 
-function git(fp: FingerprintDeps, cwd: string, args: string[]): string | null {
-  try { return fp.git(cwd, args).trim() } catch { return null }
+async function git(fp: FingerprintDeps, cwd: string, args: string[]): Promise<string | null> {
+  try { return (await fp.git(cwd, args)).trim() } catch { return null }
 }
 
 const ENV_ALLOW = new Set(["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "CI", "COLORTERM", "NO_COLOR", "FORCE_COLOR",
@@ -84,20 +84,20 @@ export const shQuote = (text: string): string => `'${text.replace(/'/g, `'\\''`)
 export interface RepoInfo { root: string; key: string; branch: string; common: string }
 
 /** The worktree root and the repository key (shared by every worktree of the repository). */
-export function repoInfo(cwd: string, fp: FingerprintDeps = realFingerprintDeps()): RepoInfo | null {
-  const top = git(fp, cwd, ["rev-parse", "--show-toplevel"])
+export async function repoInfo(cwd: string, fp: FingerprintDeps = realFingerprintDeps()): Promise<RepoInfo | null> {
+  const top = await git(fp, cwd, ["rev-parse", "--show-toplevel"])
   if (!top) return null
-  const commonRaw = git(fp, cwd, ["rev-parse", "--git-common-dir"]) ?? ".git"
+  const commonRaw = (await git(fp, cwd, ["rev-parse", "--git-common-dir"])) ?? ".git"
   let common = isAbsolute(commonRaw) ? commonRaw : join(cwd, commonRaw)
   try { common = realpathSync(common) } catch { /* keep */ }
-  const branch = git(fp, cwd, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? ""
+  const branch = (await git(fp, cwd, ["rev-parse", "--abbrev-ref", "HEAD"])) ?? ""
   return { root: top, key: createHash("sha1").update(common).digest("hex").slice(0, 12), branch, common }
 }
 
-export function createEnv(scope: VerifyScope): { env: VerifyEnv; info: RepoInfo; checks: ReturnType<typeof loadChecks> } | { error: string } {
+export async function createEnv(scope: VerifyScope): Promise<{ env: VerifyEnv; info: RepoInfo; checks: ReturnType<typeof loadChecks> } | { error: string }> {
   const runEnv = scope.runEnv ?? sanitizedRunEnv()
   const fp = scope.fp ?? realFingerprintDeps(runEnv)
-  const info = repoInfo(scope.cwd, fp)
+  const info = await repoInfo(scope.cwd, fp)
   if (!info) return { error: "This folder is not inside a git repository; verify needs git to fingerprint the inputs. Run the command directly." }
   const dir = ledgerDirFor(scope.profileRoot, info.key)
   const ledger = openLedger(dir, scope.now)
@@ -175,7 +175,7 @@ function savedBlock(ledger: Ledger) {
 
 export async function executeVerify(raw: unknown, scope: VerifyScope): Promise<Record<string, unknown>> {
   const input = verifyInputSchema.parse(raw ?? {})
-  const made = createEnv(scope)
+  const made = await createEnv(scope)
   if ("error" in made) {
     // Outside git there is nothing to fingerprint, so nothing is cached, but a plain command still runs.
     if ((input.action ?? "run") !== "run" || !input.command) return { ok: false, error: made.error }
@@ -220,9 +220,9 @@ export async function executeVerify(raw: unknown, scope: VerifyScope): Promise<R
   if (input.command) planned.push(planAdhoc(env, input.command, defs, scope.cwd))
   if (!planned.length) return { ok: false, error: input.affected ? "affected: true needs .gora/checks.yaml (action suggest drafts one); or pass command." : "Say what to verify: checks (ids), affected: true, or command." }
 
-  const snapshot = snapshotTree(env.root, env.fp)
+  const snapshot = await snapshotTree(env.root, env.fp)
   const diffMode = input.affected || !!input.base
-  const changed = diffMode ? changedFiles(env.root, snapshot, env.fp, input.base) : null
+  const changed = diffMode ? await changedFiles(env.root, snapshot, env.fp, input.base) : null
   const skipped: CompactResult[] = []
   let graphPromise: Promise<import("./import-graph").ImportGraph> | null = null
   const graph = () => (graphPromise ??= buildImportGraph(env.root, snapshot.blobs, { now: env.now }))
@@ -275,7 +275,7 @@ export async function executeVerify(raw: unknown, scope: VerifyScope): Promise<R
  */
 export async function summarizeVerification(profileRoot: string, repoDir: string, now = Date.now(), fp?: FingerprintDeps): Promise<string> {
   const deps = fp ?? realFingerprintDeps(sanitizedRunEnv())
-  const info = repoInfo(repoDir, deps)
+  const info = await repoInfo(repoDir, deps)
   if (!info) return ""
   const dir = ledgerDirFor(profileRoot, info.key)
   if (!existsSync(join(dir, "ledger.jsonl"))) return ""
@@ -288,8 +288,8 @@ export async function summarizeVerification(profileRoot: string, repoDir: string
   const hitsBy = new Map<string, number>()
   for (const h of ledger.hits()) hitsBy.set(h.checkId, (hitsBy.get(h.checkId) ?? 0) + 1)
   const rows = [...latest.values()].sort((a, b) => b.startedAt - a.startedAt)
-  let snapshot: ReturnType<typeof snapshotTree> | null = null
-  try { snapshot = snapshotTree(info.root, deps) } catch { /* no tree: nothing can be called verified */ }
+  let snapshot: TreeSnapshot | null = null
+  try { snapshot = await snapshotTree(info.root, deps) } catch { /* no tree: nothing can be called verified */ }
   const view = { root: info.root, fp: deps, now: () => now, toolchain: loaded?.file.toolchain ?? [], ledger } as unknown as VerifyEnv
   const state = new Map<string, string>()
   for (const r of rows) {

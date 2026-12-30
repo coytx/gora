@@ -64,7 +64,7 @@ checks:
 describe("import graph and affected selection", () => {
   it("reads static, aliased and python imports", async () => {
     const root = makeRepo(REPO)
-    const snap = snapshotTree(root)
+    const snap = await snapshotTree(root)
     const g = await buildImportGraph(root, snap.blobs)
     expect(g.edges.get("src/app.ts")).toEqual(new Set(["src/lib.ts"]))
     expect(g.edges.get("tests/app.spec.ts")).toEqual(new Set(["src/app.ts"]))
@@ -79,7 +79,7 @@ describe("import graph and affected selection", () => {
   })
   it("picks the test files a diff can affect", async () => {
     const root = makeRepo(REPO)
-    const snap = snapshotTree(root)
+    const snap = await snapshotTree(root)
     const g = await buildImportGraph(root, snap.blobs)
     const check = { covers: ["tests/**/*.spec.ts"], inputs: ["src/**", "tests/**"] }
     expect(scopeTests(check, snap, g, ["src/util.ts"])).toMatchObject({ files: ["tests/app.spec.ts"] })
@@ -92,7 +92,7 @@ describe("import graph and affected selection", () => {
     expect(scopeTests(check, snap, g, ["src/util.ts", "tests/fixtures.json"]).files).toBeNull() // a non-source input change: everything
     expect(scopeTests(check, snap, g, null).files).toBeNull()
   })
-  it("sees committed, dirty and untracked changes since a base", () => {
+  it("sees committed, dirty and untracked changes since a base", async () => {
     const root = makeRepo(REPO)
     const base = sh(root, "rev-parse", "HEAD").trim()
     put(root, "src/util.ts", "export const u = 2\n")
@@ -100,7 +100,7 @@ describe("import graph and affected selection", () => {
     put(root, "src/other.ts", "export const o = 2\n")
     put(root, "src/fresh.ts", "1\n")
     const d = realFingerprintDeps()
-    expect(changedFiles(root, snapshotTree(root), d, base)).toEqual(["src/fresh.ts", "src/other.ts", "src/util.ts"])
+    expect(await changedFiles(root, await snapshotTree(root), d, base)).toEqual(["src/fresh.ts", "src/other.ts", "src/util.ts"])
   })
   it("maps tests to sources", () => {
     expect(sourceOfTest("src/__tests__/foo.test.ts")).toContain("src/foo.ts")
@@ -125,7 +125,7 @@ describe("import graph: what must not be skipped", () => {
   }
   it("resolves aliases in a tsconfig that has both an alias key and an include glob", async () => {
     const root = makeRepo(REAL)
-    const snap = snapshotTree(root)
+    const snap = await snapshotTree(root)
     const g = await buildImportGraph(root, snap.blobs)
     expect(g.edges.get("src/app.ts")).toEqual(new Set(["src/lib/x.ts"]))
     expect(g.unresolved.size).toBe(0)
@@ -133,7 +133,7 @@ describe("import graph: what must not be skipped", () => {
   })
   it("an import it cannot place widens the answer instead of dropping the target", async () => {
     const root = makeRepo({ ...REAL, "src/app.ts": 'import { x } from "@/missing/lib/x"\nexport const a = 1\n' })
-    const snap = snapshotTree(root)
+    const snap = await snapshotTree(root)
     const g = await buildImportGraph(root, snap.blobs)
     expect(g.unresolved.has("src/app.ts")).toBe(true)
     expect(closure(g, ["src/app.ts"]).has("src/lib/x.ts")).toBe(true) // widened to the whole source root
@@ -141,7 +141,7 @@ describe("import graph: what must not be skipped", () => {
   })
   it("a change to runner config or setup code that no test imports runs everything", async () => {
     const root = makeRepo(REAL)
-    const snap = snapshotTree(root)
+    const snap = await snapshotTree(root)
     const g = await buildImportGraph(root, snap.blobs)
     for (const file of ["vitest.config.ts", "setup.ts"]) expect(scopeTests(check, snap, g, [file]).files, file).toBeNull()
   })

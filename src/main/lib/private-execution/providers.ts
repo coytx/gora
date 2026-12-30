@@ -52,7 +52,7 @@ export const CODEX_PRIVATE_CONFIG = Object.freeze([
     "skill_search",
   ].map((name) => `features.${name}=false`),
 ])
-export function codexPrivateArguments(modelId: string, cwd: string): string[] {
+export function codexPrivateArguments(modelId: string, cwd: string, extraConfig: readonly string[] = []): string[] {
   // ACP's installed ModelId serializer uses exact `model[effort]` IDs. This
   // transport mapping preserves the selection; it never chooses another model.
   const match = modelId.match(/^([^\[]+?)(?:\[([^\]]+)\])?$/)
@@ -75,7 +75,7 @@ export function codexPrivateArguments(modelId: string, cwd: string): string[] {
     nativeModel,
     "--cd",
     cwd,
-    ...CODEX_PRIVATE_CONFIG.flatMap((value) => ["--config", value]),
+    ...[...CODEX_PRIVATE_CONFIG, ...extraConfig].flatMap((value) => ["--config", value]),
     ...(effort
       ? ["--config", `model_reasoning_effort=${JSON.stringify(effort)}`]
       : []),
@@ -129,6 +129,8 @@ interface AdapterOptions {
   env(): Environment | Promise<Environment>
   scope(): string | Promise<string>
   nativeLogRoots: readonly string[]
+  /** Codex only: further `--config` values, on top of the private ones. */
+  extraConfig?: readonly string[]
 }
 async function fingerprint(options: AdapterOptions, policy: unknown) {
   if (!isAbsolute(options.binary))
@@ -163,6 +165,9 @@ async function isolated<T>(
     await rm(directory, { recursive: true, force: true })
   }
 }
+/** Codex reports the switched-off code mode of newer models as an item of type "error": that is this policy at work, not a tool call. */
+const isCodeModeNotice = (item: { type?: unknown; message?: unknown }) =>
+  item.type === "error" && typeof item.message === "string" && item.message.startsWith("Code Mode is unavailable because code-mode host is disabled")
 /** No ACP session, resume ID, normal transcript writer, tool callback or MCP server. */
 export function createCodexPrivateAdapter(
   options: AdapterOptions,
@@ -185,7 +190,7 @@ export function createCodexPrivateAdapter(
           try {
             child = spawn(
               options.binary,
-              codexPrivateArguments(input.modelId, directory),
+              codexPrivateArguments(input.modelId, directory, options.extraConfig),
               {
                 cwd: directory,
                 env,
@@ -216,12 +221,18 @@ export function createCodexPrivateAdapter(
             if (!text.trim()) return
             try {
               const event = JSON.parse(text)
-              if (event.type === "turn.completed") completed = true
+              if (event.type === "turn.completed") {
+                completed = true
+                const { input_tokens: promptTokens, output_tokens: completionTokens } = event.usage ?? {}
+                if (Number.isInteger(promptTokens) && Number.isInteger(completionTokens)) input.onUsage?.({ promptTokens, completionTokens })
+              }
               if (event.type === "turn.failed" || event.type === "error") {
                 diagnostics.flag(event.type === "turn.failed" ? "turnFailed" : "nativeError")
                 // Exact codex-cli0.160.1 exec schema, not arbitrary event fields.
                 if (event.type === "error" && typeof event.message === "string") diagnostics.nativeErrorMessage(event.message)
                 if (event.type === "turn.failed" && typeof event.error?.message === "string") diagnostics.nativeErrorMessage(event.error.message)
+                const native = event.type === "error" ? event.message : event.error?.message
+                if (typeof native === "string") input.onNativeError?.(native)
                 failure = true
               }
               if (
@@ -231,7 +242,8 @@ export function createCodexPrivateAdapter(
                 final = String(event.item.text ?? "")
               if (
                 event.item &&
-                !["agent_message", "reasoning"].includes(event.item.type)
+                !["agent_message", "reasoning"].includes(event.item.type) &&
+                !isCodeModeNotice(event.item)
               ) {
                 diagnostics.flag("toolRejected")
                 diagnostics.rejectedItem(event.item.type, event.item.type === "error" ? event.item.message : undefined)
@@ -293,6 +305,8 @@ export function createCodexPrivateAdapter(
 }
 type ClaudeSession = AsyncIterable<unknown> & { close(): void | Promise<void> }
 export interface ClaudePrivateOptions extends AdapterOptions {
+  /** Further SDK options (instructions, effort, thinking); the policy always wins over them. */
+  extraOptions?: Record<string, unknown>
   query?(input: {
     prompt: string
     options: Record<string, unknown>
@@ -365,6 +379,7 @@ export function createClaudePrivateAdapter(
           session = query({
             prompt: input.prompt,
             options: {
+              ...options.extraOptions,
               ...policy,
               cwd: directory,
               env,
@@ -406,6 +421,8 @@ export function createClaudePrivateAdapter(
               subtype?: string
               is_error?: boolean
               result?: string
+              errors?: string[]
+              usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number }
               message?: { content?: Array<{ type?: string }> }
             }
             size += Buffer.byteLength(JSON.stringify(raw))
@@ -421,6 +438,9 @@ export function createClaudePrivateAdapter(
                 !event.is_error &&
                 typeof event.result === "string"
               if (success) final = event.result!
+              else input.onNativeError?.(event.result || event.errors?.join("; ") || event.subtype || "no result")
+              const { input_tokens: fresh, output_tokens: completionTokens, cache_read_input_tokens: read = 0, cache_creation_input_tokens: written = 0 } = event.usage ?? {}
+              if (Number.isInteger(fresh) && Number.isInteger(completionTokens)) input.onUsage?.({ promptTokens: fresh! + read + written, completionTokens: completionTokens! })
             }
           }
           if (!success || !final) throw new Error("PRIVATE_PROVIDER_FAILED")

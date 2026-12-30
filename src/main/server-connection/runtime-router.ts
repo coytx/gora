@@ -368,6 +368,17 @@ export function createRuntimeTargetRouter(connection: ServerConnection) {
         .mutation(({ input }) => forwardToServer(connection, "mutation", "runtime.agentTokens.revoke", input)),
     }),
 
+    /** Keys of the server's model API (`runtime.modelApi.*`, owner only on the server). */
+    modelApi: router({
+      overview: desktopLocalProcedure.query(() => forwardToServer(connection, "query", "runtime.modelApi.overview")),
+      create: desktopLocalProcedure
+        .input(z.object({ name: z.string().trim().min(1).max(120), models: z.array(z.string().max(300)).min(1).max(50), dailyLimit: z.number().int().min(1) }).strict())
+        .mutation(({ input }) => forwardToServer(connection, "mutation", "runtime.modelApi.create", input)),
+      update: desktopLocalProcedure
+        .input(z.object({ tokenId: z.string().min(1).max(200), models: z.array(z.string().max(300)).min(1).max(50), dailyLimit: z.number().int().min(1) }).strict())
+        .mutation(({ input }) => forwardToServer(connection, "mutation", "runtime.modelApi.update", input)),
+    }),
+
     /** The server's `runtime.events` stream (replay, then live), for diagnostics. */
     serverEvents: desktopLocalProcedure
       .input(

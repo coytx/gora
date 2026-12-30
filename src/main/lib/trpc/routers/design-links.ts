@@ -4,6 +4,7 @@
  */
 import { z } from "zod"
 import { buildLinks } from "../../design/links"
+import { designRoute } from "../../design/native"
 import { designKeys, loadScan } from "../../design/profile-store"
 import { remember, revAnswer, revOf } from "../../design/read-cache"
 import { readDesignModelShared, type LoadedDesign } from "../../design/store"
@@ -19,7 +20,7 @@ export const designLinksRouter = router({
   /** The links of the project's main copy: screens, requests, tables, the edges between them and the holes. No file text. */
   links: publicProcedure.input(z.object({ projectId, revOnly: z.boolean().optional() }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
-    try {
+    const typescript = async () => {
       const loaded = await readDesignModelShared(project.path)
       const view = buildStructureView(input.projectId)
       const map = view.enabled ? buildMapFor(input.projectId) : null
@@ -27,6 +28,9 @@ export const designLinksRouter = router({
       let hit = built.get(input.projectId)
       if (hit?.loaded !== loaded || hit.inputs !== inputs) hit = { loaded, inputs, links: buildLinks(loaded, { view, map, scan: loadScan(input.projectId) }) }
       return revAnswer(remember(built, input.projectId, hit, 8).links, input.revOnly)
+    }
+    try {
+      return await designRoute({ method: "links", write: false, project, params: { revOnly: input.revOnly } }, typescript)
     } catch (error) {
       return storeError(error)
     }

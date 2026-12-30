@@ -1,6 +1,6 @@
 /** English texts of Telegram Business chat automation (see the Russian pack for the source). */
 export const tgBiz = {
-  connected: "Business connection accepted: {name}. The agent is off for now: turn it on and write its instruction in Settings → Telegram bot → Chatbots, or with /business.",
+  connected: "Business connection accepted: {name}. The agent is off for now: turn it on and write its instruction in Settings → Telegram and WhatsApp → Chatbots, or with /business.",
   disconnected: "The business connection was removed. Stored customer messages are deleted and the agent no longer answers.",
   reconnected: "The business connection is active again. Your settings were kept.",
   noReplyRight: "The bot has no right to reply to customers. In Telegram: Settings → Telegram Business → Chatbots → allow the bot to reply to messages.",
@@ -90,6 +90,10 @@ export const tgBiz = {
     days: "d",
     saveFailed: "Could not save the settings",
     purged: "Stored customer messages deleted",
+    purgeAsk: "Delete the saved customer messages?",
+    purgeAskText: "The agent will forget what was discussed. The chats in Telegram itself stay.",
+    forgetAsk: "Forget the connection “{name}”?",
+    forgetAskText: "Its settings, instruction and saved messages are deleted. The agent stops replying to these customers.",
     purge: "Delete customer messages",
     forget: "Forget the connection",
     chat: {

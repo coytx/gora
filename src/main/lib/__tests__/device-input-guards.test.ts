@@ -18,7 +18,7 @@ import { assetsRouter } from "../trpc/routers/assets"
 import { getAssetStore } from "../assets/service"
 import { installRuntime } from "../../runtime"
 import { createTestRuntime } from "../../runtime/testing"
-import { closeDatabase, initDatabase } from "../db"
+import { chats, closeDatabase, getDatabase, initDatabase, projects } from "../db"
 
 let profileRoot: string
 beforeAll(() => {
@@ -174,6 +174,22 @@ describe.skipIf(!process.versions.electron)("assets for a restricted device", ()
     expect(await listed(device({ preset: "owner" }))).toEqual(all)
     expect(await listed(local)).toEqual(all)
     expect(await listed(device(custom({ chats: "full", projects: "full", hub: "full", personal: "full", files: "full" })))).not.toContain("mystery")
+  })
+
+  it("applies project visibility: a member reaches only the files of projects shared with everyone", async () => {
+    const db = getDatabase()
+    db.insert(projects).values([{ id: "p-open", name: "open", path: "/tmp/p-open", access: "all" }, { id: "p-own", name: "own", path: "/tmp/p-own" }]).run()
+    db.insert(chats).values([{ id: "c-open", projectId: "p-open" }, { id: "c-own", projectId: "p-own" }]).run()
+    const make = (ownerType: string, ownerId: string) =>
+      getAssetStore().createFromBufferSync({ kind: "chat-file", ownerType, ownerId, name: `${ownerId}.txt`, mime: "text/plain", data: Buffer.from(ownerId) }).id
+    const [open, own, pool] = [make("chat", "c-open"), make("chat", "c-own"), make("chat-upload", "composer")]
+    const role: DeviceRole = { ...custom({ chats: "full", files: "full" }), bound: "member", memberId: "m1" }
+    const member = app.createCaller({ identity: { kind: "device", deviceId: "device-2" }, getWindow: () => null, deviceRole: () => role, deviceMember: () => ({ id: "m1", role: "member" }) })
+    expect((await member.assets.list({ kind: "chat-file" })).map((row) => row.id)).toEqual([open])
+    await expect(member.assets.get({ id: own })).resolves.toBeNull()
+    await expect(member.assets.get({ id: pool })).resolves.toMatchObject({ id: pool }) // a picture in a chat it reads
+    await expect(member.assets.remove({ id: own })).resolves.toEqual({ removed: false })
+    await expect(device({ preset: "owner" }).assets.get({ id: own })).resolves.toMatchObject({ id: own })
   })
 
   it("answers get by id with the same rule", async () => {

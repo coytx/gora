@@ -1105,8 +1105,13 @@ export function getCodexAuthMethodId(authConfig?: {
   // Official ACP uses one api-key method for CODEX_API_KEY/OPENAI_API_KEY.
   return "api-key"
 }
-let catalogCache: {key:string;expiresAt:number;value:{models:Array<{id:string;name:string}>;defaultModelId:string}} | null = null
-export async function getCodexModelCatalog() {
+type CodexModelCatalog = {models:Array<{id:string;name:string}>;defaultModelId:string}
+/** A discovery starts a codex-acp process, so an answer is kept this long, and served once more while the next one runs. */
+const CATALOG_TTL_MS = 10 * 60_000
+let catalogCache: {key:string;expiresAt:number;value:CodexModelCatalog} | null = null
+/** One discovery per key at a time: concurrent callers share it. */
+const catalogPending = new Map<string, Promise<CodexModelCatalog>>()
+export async function getCodexModelCatalog(): Promise<CodexModelCatalog> {
   // Demo mode: a canned catalog, no codex-acp spawn.
   if (isDemoMode()) return demoCodexModelCatalog()
   await assertProviderAvailable("codex")
@@ -1124,14 +1129,28 @@ export async function getCodexModelCatalog() {
     endpoint:env.OPENAI_BASE_URL ?? env.CODEX_BASE_URL ?? null,
     command:launch.command,args:launch.args,
   })).digest("hex")
-  if(catalogCache && catalogCache.key === key && catalogCache.expiresAt > Date.now()) return catalogCache.value
+  const known=catalogCache?.key === key ? catalogCache : null
+  if(known && known.expiresAt > Date.now()) return known.value
+  let pending=catalogPending.get(key)
+  if(!pending) {
+    pending=discoverCodexModels(launch,env,authConfig)
+      .then(value=>{catalogCache={key,expiresAt:Date.now()+CATALOG_TTL_MS,value};return value})
+      // A failed refresh drops the old answer: the next caller waits and sees the error.
+      .catch(error=>{if(catalogCache?.key === key) catalogCache=null;throw error})
+      .finally(()=>{catalogPending.delete(key)})
+    catalogPending.set(key,pending)
+  }
+  if(!known) return pending
+  pending.catch(error=>console.warn("[codex] model refresh failed:",error instanceof Error ? error.message : error))
+  return known.value
+}
+
+async function discoverCodexModels(launch: ReturnType<typeof codexAdapterLaunch>, env: Record<string, string>, authConfig?: { apiKey: string }): Promise<CodexModelCatalog> {
   const provider=createACPProvider({...launch,env,authMethodId:getCodexAuthMethodId(authConfig),session:{cwd:homedir(),mcpServers:[]},persistSession:false})
   let timer:ReturnType<typeof setTimeout> | undefined
   try {
     const session=await Promise.race([provider.initSession(),new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Codex model discovery timed out")),15000)})])
     const models=(session.models?.availableModels ?? []).map(model=>({id:model.modelId,name:model.name}))
-    const value={models,defaultModelId:session.models?.currentModelId ?? ""}
-    catalogCache={key,expiresAt:Date.now()+30000,value}
-    return value
+    return {models,defaultModelId:session.models?.currentModelId ?? ""}
   } finally {if(timer)clearTimeout(timer);provider.cleanup()}
 }

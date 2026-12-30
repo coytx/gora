@@ -7,6 +7,7 @@
 import { TRPCError } from "@trpc/server"
 import { z } from "zod"
 import { modelOf } from "../../design/checks"
+import { designRoute } from "../../design/native"
 import { acceptScreenNow, commentScreenNow, unacceptScreenNow } from "../../design/pipeline/accept"
 import { impactTaskEntries, runPlanBuild } from "../../design/pipeline/build"
 import { computeImpact } from "../../design/pipeline/impact"
@@ -33,11 +34,13 @@ export const designPipelineRouter = router({
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
     try {
-      const loaded = await readDesignModel(project.path)
-      return await runPlanBuild({
-        projectId: input.projectId, root: project.path, projectPath: project.path, loaded, create: !input.dryRun,
-        withServer: input.withServer, ...(input.screens?.length ? { only: input.screens } : {}),
-      })
+      return await designRoute(
+        { method: "buildMissing", write: !input.dryRun, project, params: { create: !input.dryRun, withServer: input.withServer !== false, screens: input.screens ?? [] } },
+        async () => runPlanBuild({
+          projectId: input.projectId, root: project.path, projectPath: project.path, loaded: await readDesignModel(project.path), create: !input.dryRun,
+          withServer: input.withServer, ...(input.screens?.length ? { only: input.screens } : {}),
+        }),
+      )
     } catch (error) {
       return storeError(error)
     }
@@ -51,8 +54,10 @@ export const designPipelineRouter = router({
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
     try {
-      const loaded = await readDesignModel(project.path)
-      const out = acceptScreenNow({ ...input, loaded, now: Date.now() })
+      const out = await designRoute<ReturnType<typeof acceptScreenNow>>(
+        { method: "screen", write: true, project, params: { ...input, op: "accept" } },
+        async () => acceptScreenNow({ ...input, loaded: await readDesignModel(project.path), now: Date.now() }),
+      )
       if (!out.ok) return failed(out.code === "no-screen" ? "NOT_FOUND" : "PRECONDITION_FAILED", out.message)
       return { acceptance: out.acceptance, screen: out.view }
     } catch (error) {
@@ -65,8 +70,10 @@ export const designPipelineRouter = router({
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
     try {
-      const loaded = await readDesignModel(project.path)
-      const out = unacceptScreenNow({ ...input, loaded, now: Date.now() })
+      const out = await designRoute<ReturnType<typeof unacceptScreenNow>>(
+        { method: "screen", write: true, project, params: { ...input, op: "unaccept" } },
+        async () => unacceptScreenNow({ ...input, loaded: await readDesignModel(project.path), now: Date.now() }),
+      )
       if (!out.ok) return failed("NOT_FOUND", out.message)
       return { wasAccepted: out.wasAccepted, screen: out.view }
     } catch (error) {
@@ -79,8 +86,10 @@ export const designPipelineRouter = router({
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
     try {
-      const loaded = await readDesignModel(project.path)
-      const out = commentScreenNow({ ...input, loaded, now: Date.now() })
+      const out = await designRoute<ReturnType<typeof commentScreenNow>>(
+        { method: "screen", write: true, project, params: { screen: input.screen, comment: input.text, op: "note" } },
+        async () => commentScreenNow({ ...input, loaded: await readDesignModel(project.path), now: Date.now() }),
+      )
       if (!out.ok) return failed("NOT_FOUND", out.message)
       return { note: out.note }
     } catch (error) {
@@ -106,13 +115,15 @@ export const designPipelineRouter = router({
   impact: publicProcedure.input(z.object({ projectId, key: z.string().trim().min(1).max(400) }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.projectId)
     try {
-      const loaded = await readDesignModel(project.path)
-      let view: ReturnType<typeof buildStructureView> | null = null
-      try {
-        view = buildStructureView(input.projectId)
-      } catch { view = null }
-      const tasks = await impactTaskEntries(input.projectId, view).catch(() => [])
-      const out = computeImpact(input.key, { model: modelOf(loaded), view, tasks })
+      const out = await designRoute<ReturnType<typeof computeImpact>>({ method: "impact", write: false, project, params: { key: input.key } }, async () => {
+        const loaded = await readDesignModel(project.path)
+        let view: ReturnType<typeof buildStructureView> | null = null
+        try {
+          view = buildStructureView(input.projectId)
+        } catch { view = null }
+        const tasks = await impactTaskEntries(input.projectId, view).catch(() => [])
+        return computeImpact(input.key, { model: modelOf(loaded), view, tasks })
+      })
       if (!out.ok) throw new TRPCError({ code: "BAD_REQUEST", message: out.error })
       return out
     } catch (error) {

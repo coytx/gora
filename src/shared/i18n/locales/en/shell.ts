@@ -32,9 +32,6 @@ export const shell: Messages<typeof source> = {
       hoursAgo: "{n}h ago",
       daysAgo: "{n}d ago",
     },
-    push: {
-      failed: "Push failed: {message}",
-    },
     noWorktreePath: "The worktree path isn't set",
     commit: {
       failed: "Couldn't commit: {message}",
@@ -404,7 +401,7 @@ export const shell: Messages<typeof source> = {
     taskN: "Task {n}",
     errors: {
       profileUnavailable: "The selected profile's setting isn't available. Connect to the runtime and try again.",
-      connectProvider: "Connect a provider in Settings → Providers first.",
+      connectProvider: "Connect a provider in Settings → Providers and limits first.",
       branch: "Specify a branch",
       noTasks: "Add at least one task",
     },
@@ -600,7 +597,7 @@ export const shell: Messages<typeof source> = {
     autoArchive: {
       label: "Auto-archive: {value}",
       off: "off",
-      menuTitle: "Auto-archive finished chats",
+      menuTitle: "Auto-archive helpers' chats",
       option: {
         off: "Off",
         days: {
@@ -608,7 +605,7 @@ export const shell: Messages<typeof source> = {
           other: "after {count} days",
         },
       },
-      hint: "Finished chats with nothing pending and no unsaved changes go to the archive",
+      hint: "Only helpers' finished chats go to the archive. Your own chats stay",
     },
     note: {
       upcoming: {

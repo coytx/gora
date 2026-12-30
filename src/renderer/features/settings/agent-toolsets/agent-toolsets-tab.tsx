@@ -1,26 +1,27 @@
 "use client"
 
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react"
+import { useId, useMemo, useState, type ReactNode } from "react"
 import { useSetAtom } from "jotai"
-import { toast } from "sonner"
 import { Box, ChevronDown, Crop, FileVideo, Globe, Image, Key, Scale, X, type LucideIcon } from "../../../icons/gora"
 import { StudioAudioIcon, StudioTranscriptIcon } from "../../../icons/gora/studio-audio"
 import { Checkbox } from "../../../components/ui/checkbox"
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover"
 import { Switch } from "../../../components/ui/switch"
 import { useT } from "../../../lib/i18n"
+import { appStore } from "../../../lib/jotai-store"
 import { trpc } from "../../../lib/trpc"
-import type { AgentStudioDefaults, AgentToolsetId, AgentToolsetView, AgentToolsetsOverview, AgentToolsetsPatch } from "../../../../shared/agent-toolsets"
+import type { AgentStudioDefaults, AgentToolsetId, AgentToolsetView } from "../../../../shared/agent-toolsets"
 import type { StudioAudioKind, StudioKind } from "../../../../shared/studio"
 import { dashboardSectionAtom, desktopViewAtom, rootViewAtom } from "../../agents/atoms"
 import { ChipGroup } from "../../studio/studio-controls"
 import { StudioModelList } from "../../studio/studio-model-picker"
-import { failureText, formatUsd, modelKey } from "../../studio/studio-model"
+import { modelKey } from "../../studio/studio-model"
 import { studioConnectionsRequestAtom } from "../../studio/studio-state"
 import "../../studio/studio.css"
-import { SettingsCaption, SettingsGroup, SettingsRow, SettingsSection } from "../settings-layout"
+import { SettingsCaption, SettingsGroup, SettingsSection } from "../settings-layout"
 import { ProjectPicker, type PickerProject } from "../settings-project-picker"
-import { MONEY_MAX, TOOLSET_DEFAULTS, applyToolsetsPatch, capReached, defaultOf, orderedSets, parseUsd, pathName, policyPatch, unavailableKey, usdFieldText, whereSummary, worksNowhere, type MoneyField } from "./agent-toolsets-model"
+import { TOOLSET_DEFAULTS, defaultOf, orderedSets, pathName, policyPatch, unavailableKey, whereSummary, worksNowhere } from "./agent-toolsets-model"
+import { useAgentToolsets } from "./use-agent-toolsets"
 import "./agent-toolsets.css"
 
 /** Each set has its own drawing. */
@@ -50,28 +51,14 @@ const KEYS: Record<AgentToolsetId, string> = {
 
 /**
  * «Инструменты агентов»: what Gora's agents may use and where. One row per set with a switch; a row opens to «Где работает»
- * (the main chat, all or chosen projects) and, for the two Студия sets, the model agents take when they name none. Below,
- * the agents' spend guard. Every change is saved at once.
+ * (the main chat, all or chosen projects) and, for the two Студия sets, the model agents take when they name none. The
+ * agents' spend guard is `AgentSpendSection` on «Провайдеры и лимиты». Every change is saved at once.
  */
 export function AgentToolsetsTab() {
   const t = useT()
-  const utils = trpc.useUtils()
-  const overview = trpc.agentToolsets.overview.useQuery(undefined, { refetchInterval: 60_000 })
-  const update = trpc.agentToolsets.update.useMutation()
+  const { overview, save } = useAgentToolsets()
   const projects = trpc.projects.list.useQuery()
   const [open, setOpen] = useState<AgentToolsetId | null>(null)
-
-  /** Shown at once; the server's answer replaces it, a failure puts the old state back and says why. */
-  const save = async (patch: AgentToolsetsPatch) => {
-    const previous = utils.agentToolsets.overview.getData()
-    utils.agentToolsets.overview.setData(undefined, (current: AgentToolsetsOverview | undefined) => (current ? applyToolsetsPatch(current, patch) : current))
-    try {
-      utils.agentToolsets.overview.setData(undefined, await update.mutateAsync(patch))
-    } catch (error) {
-      utils.agentToolsets.overview.setData(undefined, previous)
-      toast.error(t("settings.agentTools.saveFailed"), { description: failureText(error, t) })
-    }
-  }
 
   const data = overview.data
   if (!data) {
@@ -90,8 +77,6 @@ export function AgentToolsetsTab() {
   }
 
   const sets = orderedSets(data)
-  const spentText = `${data.agentMonthIncludesEstimates && data.agentMonthUsd > 0 ? "≈ " : ""}${formatUsd(data.agentMonthUsd)}`
-  const reached = capReached(data.agentMonthUsd, data.guard.monthlyCapUsd)
   const pickerProjects: readonly PickerProject[] = projects.data ?? []
 
   return (
@@ -110,33 +95,6 @@ export function AgentToolsetsTab() {
               onDefaultModel={(field, value) => void save({ defaults: { ...data.defaults, [field]: value } })}
             />
           ))}
-        </SettingsGroup>
-      </SettingsSection>
-
-      <SettingsSection id="agent-spend" title={t("settings.agentTools.spend.title")} description={t("settings.agentTools.spend.description")}>
-        <SettingsGroup data-agent-spend>
-          <MoneyRow
-            field="approveAboveUsd"
-            label={t("settings.agentTools.spend.approveAbove")}
-            description={t("settings.agentTools.spend.approveAboveHint")}
-            value={data.guard.approveAboveUsd}
-            onSave={(value) => void save({ guard: { ...data.guard, approveAboveUsd: value } })}
-          />
-          <MoneyRow
-            field="monthlyCapUsd"
-            label={t("settings.agentTools.spend.monthlyCap")}
-            description={t("settings.agentTools.spend.monthlyCapHint")}
-            value={data.guard.monthlyCapUsd}
-            onSave={(value) => void save({ guard: { ...data.guard, monthlyCapUsd: value } })}
-          />
-          <SettingsRow
-            label={t("settings.agentTools.spend.spent")}
-            description={reached ? <span className="agent-tools-error" data-agent-spent-reached>{t("settings.agentTools.spend.capReached")}</span> : undefined}
-          >
-            <span className="agent-tools-spent" data-agent-spent data-reached={reached || undefined}>
-              {data.guard.monthlyCapUsd > 0 ? t("settings.agentTools.spend.spentOf", { spent: spentText, cap: formatUsd(data.guard.monthlyCapUsd) }) : spentText}
-            </span>
-          </SettingsRow>
         </SettingsGroup>
       </SettingsSection>
     </>
@@ -309,56 +267,9 @@ function DefaultModel({ field, named, kind, audioKind, value, available, onChang
   )
 }
 
-/** A sum in dollars: saved when the field is left or Enter is pressed; a wrong value stays in the field with the reason. */
-function MoneyRow({ field, label, description, value, onSave }: { field: MoneyField; label: string; description: string; value: number; onSave: (value: number) => void }) {
-  const t = useT()
-  const id = useId()
-  const errorId = useId()
-  const [text, setText] = useState(() => usdFieldText(value))
-  const [invalid, setInvalid] = useState(false)
-  // The saved value changed (the server's answer, a rollback): the field follows unless the owner is fixing a wrong one.
-  useEffect(() => { setText(usdFieldText(value)); setInvalid(false) }, [value])
-
-  const commit = () => {
-    const parsed = parseUsd(text, MONEY_MAX[field])
-    if (parsed === null) { setInvalid(true); return }
-    setInvalid(false)
-    setText(usdFieldText(parsed))
-    if (parsed !== value) onSave(parsed)
-  }
-
-  return (
-    <SettingsRow
-      label={label}
-      htmlFor={id}
-      description={invalid
-        ? <span id={errorId} className="agent-tools-error" role="alert" data-agent-tools-money-error={field}>{t("settings.agentTools.spend.invalid", { max: formatUsd(MONEY_MAX[field]) })}</span>
-        : description}
-    >
-      <span className="agent-tools-money" data-invalid={invalid || undefined}>
-        <span aria-hidden="true">$</span>
-        <input
-          id={id}
-          inputMode="decimal"
-          autoComplete="off"
-          value={text}
-          aria-invalid={invalid || undefined}
-          aria-describedby={invalid ? errorId : undefined}
-          onChange={(event) => { setText(event.target.value); if (invalid) setInvalid(false) }}
-          onBlur={commit}
-          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commit() } }}
-          data-agent-tools-money={field}
-        />
-      </span>
-    </SettingsRow>
-  )
-}
-
-/** «Платно: лимиты ниже»: the spend guard sits under the six rows; the link brings it into view. */
+/** «Платно: предел расходов»: the spend guard is on «Провайдеры и лимиты». */
 const showSpend = () => {
-  const section = document.querySelector<HTMLElement>('[data-settings-section="agent-spend"]')
-  section?.scrollIntoView?.({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" })
-  section?.focus({ preventScroll: true })
+  void import("../settings-state").then(({ openSettingsRouteAtom }) => appStore.set(openSettingsRouteAtom, { group: "ai", section: "providers", anchor: "agent-spend" }))
 }
 
 /** Leaves settings for Me → Студия with its connections on show. */

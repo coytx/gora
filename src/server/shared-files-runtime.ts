@@ -8,6 +8,7 @@ import { getHeapStatistics } from "node:v8"
 import type { NameCatalog, NameCatalogHit } from "./file-manager/core"
 import { createPosixCommitter } from "./finder/posix-commit"
 import { startCheckpointer } from "../main/lib/db/checkpointer"
+import { applySharedFileUpdates, type MetadataUpdate } from "./finder/shared-files-metadata"
 
 const recordSchema = z.object({
   id: z.string().uuid(), rootId: z.enum(["workspaces", "library"]), relativePath: z.string().min(1),
@@ -32,6 +33,9 @@ export const SHARED_FILES_INDEX_IGNORED_PATHS = ["**/chromium-src", "**/.claude/
 
 /** Records of vanished files kept so that a file moved between two passes is recognised; the older ones are only weight. */
 export const MISSING_RECORDS_KEPT = 20_000
+
+/** Changes one transaction persists; a checkout or a rebuild changes tens of thousands of files in one pass. */
+const PERSIST_BATCH = 1_000
 
 export function sharedFilesIgnoredPaths(env: NodeJS.ProcessEnv = process.env): string[] {
   const extra = (env.GORA_SHARED_FILES_IGNORE_PATHS ?? "").split(",").map((part) => part.trim()).filter(Boolean)
@@ -114,7 +118,7 @@ async function openIndexStore(directory: string, ignore: { names: readonly strin
     records, ignoredRows, forgottenRows, catalog: names.catalog,
     write: (changed: SharedFileRecord[]) => { write(changed); names.noteDirectories(changed) },
     noteDirectory: names.noteDirectory,
-    close: () => { purge.stop(); names.stop(); void checkpointer.stop(); db.close() },
+    close: () => { purge.stop(); names.stop(); const stopped = checkpointer.stop(); db.close(); return stopped },
   }
 }
 
@@ -344,23 +348,25 @@ export async function startServerSharedFiles(options: {
   const store = await openIndexStore(directory, { names: ignoredNames, paths: ignoredPaths }, options.purgeDelayMs ?? (process.env.GORA_SHARED_FILES_PURGE === "1" ? 30_000 : null))
   if (store.ignoredRows > 0) log(`[shared-files] ${store.ignoredRows} stored rows lie below ignored directories; not loaded, being dropped from the index file`)
   if (store.forgottenRows > 0) log(`[shared-files] ${store.forgottenRows} records of long-gone files are not loaded and are being dropped from the index file`)
-  async function persist(changes: SharedFileChange[]) {
-    options.sqlite.transaction(() => {
-      for (const change of changes) {
-        if (!change.before) continue
-        const root = roots.find(root => root.id === change.before!.rootId)!
-        const previous = join(root.path, change.before.relativePath)
-        const next = join(root.path, change.after.relativePath)
-        if (change.kind === "renamed") {
-          options.sqlite.prepare("UPDATE assets SET external_path=? WHERE external_path=?").run(next, previous)
-          options.sqlite.prepare("UPDATE space_sources SET local_path=? WHERE local_path=?").run(next, previous)
-        }
-        if (change.kind === "changed" || change.kind === "missing") {
-          options.sqlite.prepare("UPDATE space_sources SET extraction_status=? WHERE local_path=?").run(change.kind === "missing" ? "missing" : "pending", next)
-        }
-      }
-    })()
+  function persistBatch(changes: SharedFileChange[]) {
+    const updates: MetadataUpdate[] = []
+    for (const change of changes) {
+      if (!change.before) continue
+      const root = roots.find(root => root.id === change.before!.rootId)!
+      const previous = join(root.path, change.before.relativePath)
+      const next = join(root.path, change.after.relativePath)
+      if (change.kind === "renamed") updates.push({ update: "rename", from: previous, to: next })
+      if (change.kind === "changed" || change.kind === "missing") updates.push({ update: "status", path: next, status: change.kind === "missing" ? "missing" : "pending" })
+    }
+    applySharedFileUpdates(options.sqlite, updates)
     store.write(changes.map(change => change.after))
+  }
+  // In batches with the event loop in between. What a restart cuts off, the next pass finds again.
+  async function persist(changes: SharedFileChange[]) {
+    for (let start = 0; start < changes.length; start += PERSIST_BATCH) {
+      if (start) await new Promise<void>(done => setImmediate(done))
+      persistBatch(changes.slice(start, start + PERSIST_BATCH))
+    }
   }
   // One warning per unreadable path per process; agents may leave root-owned
   // files (e.g. 0700 audit scripts) that the server account cannot open.
@@ -369,6 +375,7 @@ export async function startServerSharedFiles(options: {
   const index = createSharedFileIndex({
     roots, initialRecords: store.records, ownInitialRecords: true,
     ignoredPaths,
+    maxMissingRecords: MISSING_RECORDS_KEPT,
     maxScannedFiles: Number(process.env.GORA_SHARED_FILES_MAX_FILES) > 0 ? Number(process.env.GORA_SHARED_FILES_MAX_FILES) : undefined,
     maxDirectoryEntries: Number(process.env.GORA_SHARED_FILES_MAX_DIR_ENTRIES) > 0 ? Number(process.env.GORA_SHARED_FILES_MAX_DIR_ENTRIES) : undefined,
     onLimit: ({ kind, path }) => {
@@ -399,5 +406,10 @@ export async function startServerSharedFiles(options: {
     stop = index.startWatching({ initialReconcile: true, onError, shouldDefer: () => { const heap = getHeapStatistics(); return heap.used_heap_size > heap.heap_size_limit * 0.55 } })
   }
   const dropProbe = registerMemoryProbe("shared-files index records", () => index.size())
-  return { index, catalog: store.catalog, stop: () => { dropProbe(); stop(); store.close() } }
+  return {
+    index, catalog: store.catalog,
+    stop: () => { dropProbe(); stop(); void store.close() },
+    /** No watcher and no periodic pass any more; `index.settled()` says when the running one is done. */
+    stopWatching: () => stop(),
+  }
 }

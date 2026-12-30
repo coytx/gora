@@ -43,6 +43,7 @@ import {
   type LockedAssistantTokenAuthenticator,
   type DeviceRegistry,
 } from "./auth"
+import { isModelApiPath } from "./model-api-http"
 import { isLockedAssistantToken } from "./locked-assistant-tokens"
 import { TICKETS_PATH, type WebTickets } from "./web-tickets"
 import { decideDeviceHttpPath, permissionsOf, type DevicePermissions, type DeviceRole } from "../shared/device-roles"
@@ -137,6 +138,8 @@ export interface ServerHttpOptions {
   pluginOauth?: ReservedPathHandler
   /** `/whatsapp/webhook`: Meta's WhatsApp Business webhook (`./whatsapp-http.ts`): the verify token and the app-secret signature decide. */
   whatsappHook?: ReservedPathHandler
+  /** `/v1/models` and `/v1/chat/completions` (`./model-api-http.ts`); it checks its own bearer keys. */
+  modelApi?: ReservedPathHandler
   /** `POST /v1/scanner-gaps[/example]`: public, only mounted on a vendor server (`./scanner-gaps-http.ts`). */
   scannerGaps?: ReservedPathHandler
   /** Raw vault ciphertext segments (`./vault-objects-http.ts`). */
@@ -524,6 +527,11 @@ export function createServerHttp(options: ServerHttpOptions): ServerHttp {
 
     if (options.whatsappHook && pathname.startsWith(`${WHATSAPP_HOOK_PREFIX}/`)) {
       options.whatsappHook(req, res, pathname).catch(() => { if (!res.headersSent) sendJson(res, 500, { error: "internal_error" }); else res.end() })
+      return
+    }
+
+    if (options.modelApi && isModelApiPath(pathname)) {
+      options.modelApi(req, res, pathname).catch(() => { if (!res.headersSent) sendJson(res, 500, { error: "internal_error" }); else res.end() })
       return
     }
 

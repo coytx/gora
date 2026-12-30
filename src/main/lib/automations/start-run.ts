@@ -22,21 +22,19 @@ import type { AutomationRun } from "../db/schema"
 import type { RunOutcome, StartRequest, StartedRun } from "./runner"
 import { chooseAutomationEngine, type EngineWish } from "./engine-choice"
 import { isDraining } from "../project-orchestrator/drain"
+import { subChatColumns, transcripts } from "../transcripts/store"
 
 /** The text of the last assistant message of a sub-chat: what the history shows as the result. */
-export function lastAnswer(subChatId: string): string | null {
-  const row = getDatabase().select({ messages: subChats.messages }).from(subChats).where(eq(subChats.id, subChatId)).get()
-  if (!row?.messages) return null
+export async function lastAnswer(subChatId: string): Promise<string | null> {
   try {
-    const messages = JSON.parse(row.messages) as Array<{ role?: string; parts?: Array<{ type?: string; text?: string }> }>
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i]!
-      if (!isEngineAnswer(message)) continue
+    const found = await transcripts().findLast(subChatId, (message: { role?: string; parts?: Array<{ type?: string; text?: string }> }) => {
+      if (!isEngineAnswer(message)) return undefined
       const texts = (message.parts ?? []).filter((part) => part?.type === "text" && typeof part.text === "string" && part.text.trim()).map((part) => part.text!)
       // The closing words of the turn, without markdown marks.
       const last = texts.at(-1)
       return last ? last.replace(/^[#>*\-\s]+/gm, "").trim() : null
-    }
+    })
+    return found ?? null
   } catch { /* unreadable transcript: no result line */ }
   return null
 }
@@ -44,7 +42,7 @@ export function lastAnswer(subChatId: string): string | null {
 async function outcomeOf(runId: string, subChatId: string): Promise<RunOutcome> {
   const { getRunRegistry } = await import("../runs/registry")
   const record = await getRunRegistry().whenFinished(runId)
-  if (record.status === "completed") return { status: "done", result: lastAnswer(subChatId) }
+  if (record.status === "completed") return { status: "done", result: await lastAnswer(subChatId) }
   if (record.status === "cancelled") return { status: "cancelled", result: tm("automations.run.cancelled") }
   return { status: "failed", result: record.errorText ?? tm("automations.run.failed") }
 }
@@ -110,7 +108,7 @@ async function startInProject({ automation, prompt }: StartRequest): Promise<{ k
   let subChatId: string | null = null
   if (automation.chatMode === "single" && automation.chatId) {
     const chat = db.select().from(chats).where(eq(chats.id, automation.chatId)).get()
-    const sub = chat && !chat.archivedAt && !chat.deletedAt ? db.select().from(subChats).where(eq(subChats.chatId, chat.id)).orderBy(subChats.createdAt).get() : null
+    const sub = chat && !chat.archivedAt && !chat.deletedAt ? db.select(subChatColumns.withoutTranscript).from(subChats).where(eq(subChats.chatId, chat.id)).orderBy(subChats.createdAt).get() : null
     if (chat && sub) {
       if (getRunRegistry().isActive(sub.id)) return { kind: "busy" }
       chatId = chat.id
@@ -135,9 +133,9 @@ async function startInProject({ automation, prompt }: StartRequest): Promise<{ k
     kind: "started",
     run: {
       chatId, subChatId, projectId: project.id, runId: handle.runId ?? null, provider: engine.provider, model: engine.model,
-      done: handle.done.then((result): RunOutcome => result.cancelled
+      done: handle.done.then(async (result): Promise<RunOutcome> => result.cancelled
         ? { status: "cancelled", result: tm("automations.run.cancelled") }
-        : result.failed ? { status: "failed", result: result.errorText ?? tm("automations.run.failed") } : { status: "done", result: lastAnswer(answerOf) }),
+        : result.failed ? { status: "failed", result: result.errorText ?? tm("automations.run.failed") } : { status: "done", result: await lastAnswer(answerOf) }),
       cancel: () => handle.cancel(),
     },
   }

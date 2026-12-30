@@ -11,6 +11,7 @@
  * Requires an installed runtime (`installRuntime(...)`) and never imports
  * `electron`.
  */
+import { stopNativeCore } from "../lib/native"
 import { markServerStopping } from "../lib/project-orchestrator/drain"
 import { join } from "node:path"
 import { installAcpProviderLogFilter } from "../lib/acp-provider-log"
@@ -247,6 +248,8 @@ export interface StopDomainServicesOptions {
    * sync starts stopping (the desktop passes git watchers, analytics).
    */
   alongside?: ShutdownStep[]
+  /** The server stops gora-core itself, once what the chats wrote has reached it. */
+  keepNativeCore?: boolean
 }
 
 /**
@@ -261,6 +264,7 @@ export async function stopDomainServices(options: StopDomainServicesOptions = {}
   await Promise.all([
     runShutdownStep("board-sync", () => stopBoardSyncRuntime()),
     runShutdownStep("servers", () => stopServersRuntime()),
+    ...(options.keepNativeCore ? [] : [runShutdownStep("native-core", () => stopNativeCore())]),
     ...(options.alongside ?? []).map((step) => runShutdownStep(step.name, step.run)),
   ])
   domainServicesStarted = false

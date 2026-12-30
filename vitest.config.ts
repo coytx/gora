@@ -22,6 +22,8 @@ export default defineConfig({
       "out/**",
       "release/**",
       "server-dist/**",
+      // the Rust workspace: its target/ holds gigabytes and no test of ours
+      "native/**",
     ],
   },
 })

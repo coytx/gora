@@ -9,7 +9,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { ProjectIcon } from "../../components/ui/project-icon"
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
 import { toast } from "sonner"
-import { Archive, Check, ChevronLeft, ChevronsUpDown, Clock, ChevronRight, Lock, MeIcon, Pencil, Pin, Plus, ProjectsIcon, RotateCcw, Search, Settings2, TaskBoard } from "../../icons/gora"
+import { Archive, Check, ChevronLeft, ChevronsUpDown, Clock, ChevronRight, Lock, MeIcon, Pencil, Pin, Plus, ProjectsIcon, RotateCcw, Search, Settings2, TaskBoard, Upload } from "../../icons/gora"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu"
 import { openNewProjectDialog } from "../../components/new-project-dialog"
 import { sidebarIconsAtom } from "../../lib/atoms"
@@ -30,6 +30,8 @@ import { globalSearchOpenAtom } from "../search/global-search-state"
 import { useSidebarFold } from "../mobile-shell/state"
 import { AgentsRenameSubChatDialog } from "../agents/components/agents-rename-subchat-dialog"
 import { EntityActionsButton, EntityContextMenu, type EntityAction } from "../dashboard/entity-actions"
+import { openProjectPublish } from "../project-publish/publish-state"
+import { useIsOwner } from "../structure/design/build/use-owner"
 import { projectQuickSettingsAtom } from "../work-projects/project-quick-settings-state"
 import { automationsProjectFilterAtom } from "../automations/automations-state"
 import { useSidebarProjects } from "./use-sidebar-projects"
@@ -115,6 +117,8 @@ interface ProjectBranchProps {
   /** The project is open: its chats show under it. */
   open: boolean
   folded: boolean
+  /** Only the owner publishes to GitHub: the sign-in on the server is theirs. */
+  isOwner: boolean
   stepIndex: number
   t: Translate
   chats: SidebarProjects["chats"]
@@ -131,7 +135,7 @@ const sameChats = (a: SidebarProjects["chats"], b: SidebarProjects["chats"]) =>
   a === b || (a.length === b.length && a.every((chat, index) => chat.id === b[index]!.id && chat.name === b[index]!.name && chat.waiting === b[index]!.waiting))
 
 /** One project of the rail: its row, the «…» menu and, when it is open, its chats. Re-renders only when its own props change. */
-const ProjectBranch = memo(function ProjectBranch({ project, archived, active, open, folded, stepIndex, t, chats, moreCount, selectedChatId, actionsRef }: ProjectBranchProps) {
+const ProjectBranch = memo(function ProjectBranch({ project, archived, active, open, folded, isOwner, stepIndex, t, chats, moreCount, selectedChatId, actionsRef }: ProjectBranchProps) {
   const act = () => actionsRef.current
   // Dragging a row: the line shows where it would land (before or after this row)
   const [drop, setDrop] = useState<"before" | "after" | null>(null)
@@ -150,6 +154,7 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
     { id: "restore", label: t("macDock.projects.menu.restore"), icon: <RotateCcw className="h-4 w-4" />, hidden: !archived, onSelect: () => act().restoreProject(project.id) },
     { id: "pin", label: t(project.pinned ? "shell.mainSidebar.unpin" : "shell.mainSidebar.pin"), icon: <Pin className="h-4 w-4" />, hidden: archived, separatorBefore: true, onSelect: () => act().pinProject(project.id, !project.pinned) },
     { id: "quick", label: t("shell.mainSidebar.projectSettings"), icon: <Settings2 className="h-4 w-4" />, separatorBefore: !archived, onSelect: () => act().openQuickSettings(project.id) },
+    { id: "publish", label: t("publish.entry.menu"), icon: <Upload className="h-4 w-4" />, hidden: archived || !isOwner, onSelect: () => openProjectPublish(project.id) },
     { id: "rename", label: t("shell.mainSidebar.renameProject"), icon: <Pencil className="h-4 w-4" />, onSelect: () => act().rename({ id: project.id, name: project.name }) },
     { id: "archive", label: t("macDock.projects.menu.archive"), icon: <Archive className="h-4 w-4" />, hidden: archived || !!project.private, separatorBefore: true, onSelect: () => act().archiveProject(project) },
     { id: "all", label: t("shell.mainSidebar.allSettings"), icon: <ChevronRight className="h-4 w-4" />, separatorBefore: true, onSelect: act().go(() => act().openSettings({ group: "tools", section: "projects", projectId: project.id })) },
@@ -243,7 +248,7 @@ const ProjectBranch = memo(function ProjectBranch({ project, archived, active, o
     </div>
   )
 }, (a, b) => sameProject(a.project, b.project) && sameChats(a.chats, b.chats)
-  && a.archived === b.archived && a.active === b.active && a.open === b.open && a.folded === b.folded && a.stepIndex === b.stepIndex
+  && a.archived === b.archived && a.active === b.active && a.open === b.open && a.folded === b.folded && a.isOwner === b.isOwner && a.stepIndex === b.stepIndex
   && a.t === b.t && a.moreCount === b.moreCount && a.selectedChatId === b.selectedChatId)
 
 /**
@@ -268,6 +273,7 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
   const setSearchOpen = useSetAtom(globalSearchOpenAtom)
   const sidebar = useSidebarProjects()
   const openQuickSettings = useSetAtom(projectQuickSettingsAtom)
+  const isOwner = useIsOwner()
   const setAutomationsProject = useSetAtom(automationsProjectFilterAtom)
   const [query, setQuery] = useState("")
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
@@ -464,7 +470,7 @@ export function MainSidebar({ user = null }: { user?: RailBrandUser } = {}) {
     // The project row is the main chat: it reads active unless one of the listed chats is the open one (folded, the icon stands for them all)
     const onProject = archived ? inWorkspace && sidebar.openProjectId === project.id : open && (folded || !sidebar.chats.some((chat) => chat.id === selectedChatId))
     return (
-      <ProjectBranch key={project.id} project={project} archived={archived} active={onProject} open={open} folded={folded} stepIndex={order++} t={t}
+      <ProjectBranch key={project.id} project={project} archived={archived} active={onProject} open={open} folded={folded} isOwner={isOwner} stepIndex={order++} t={t}
         chats={open ? sidebar.chats : NO_CHATS} moreCount={open ? sidebar.moreCount : 0} selectedChatId={open ? selectedChatId : null} actionsRef={actionsRef} />
     )
   })

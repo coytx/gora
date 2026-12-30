@@ -73,4 +73,4 @@ export function transcriptFileStats(messagesJson: string): TranscriptFileStats |
   }
 }
 
-export const fileStatsCache = createTranscriptCache({ derive: transcriptFileStats, isStreaming: isSubChatStreaming })
+export const fileStatsCache = createTranscriptCache({ derive: transcriptFileStats, native: "fileStats", isStreaming: isSubChatStreaming })

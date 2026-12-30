@@ -90,6 +90,21 @@ describe("revertApplied", () => {
     expect(git(main, "status", "--porcelain")).toBe("")
   })
 
+  it("work that was taken back goes in again together with what came after it, not only the new part", async () => {
+    const store = memoryVersionStore()
+    const page = copy("again")
+    write(page.worktreePath!, "again.html", "work\n")
+    const added = await acceptVersion(page, store)
+    const commit = (added as { commit: string }).commit
+    expect(await revertApplied(main, commit, "undo")).toEqual({ ok: true })
+    write(page.worktreePath!, "fix.html", "fix\n")
+    expect(await acceptVersion(page, store, { takenBack: commit })).toMatchObject({ ok: true })
+    expect(read("again.html")).toBe("work\n")
+    expect(read("fix.html")).toBe("fix\n")
+    expect(git(main, "status", "--porcelain")).toBe("")
+    expect(git(page.worktreePath!, "rev-parse", "HEAD")).toBe(git(main, "rev-parse", "HEAD"))
+  })
+
   it("an unknown commit is a failure, not a crash", async () => {
     expect(await revertApplied(main, "f".repeat(40), "undo")).toMatchObject({ ok: false, code: "failed" })
   })

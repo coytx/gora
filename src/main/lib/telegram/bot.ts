@@ -619,16 +619,25 @@ export class TelegramBot {
     const turn = replied ?? mine ?? turns.at(-1)
     let runId = turn?.runId ?? null
     let tracked = turn !== undefined
+    let subChatId = turn?.subChatId ?? null
     if (!runId) {
       const binding = this.deps.store.getBinding(message.chatKey)
       const target = binding ? await this.peekTarget(binding, message.chatKey) : null
       runId = target ? this.deps.port.activeRunId(target.subChatId) : null
+      subChatId = target?.subChatId ?? null
       tracked = false
     }
-    if (!runId) return void (await this.reply(message, t("stop.none")))
+    // The Hub's helpers work on between its turns: the owner's /stop reaches them too.
+    const helpers = any && subChatId ? this.deps.port.stopHelpers?.bind(this.deps.port, subChatId) : undefined
+    if (!runId) {
+      if (!helpers?.()) return void (await this.reply(message, t("stop.none")))
+      this.audit(user.userId, message.chatKey, "stop", subChatId)
+      return void (await this.reply(message, t("stop.ok")))
+    }
     // A run this person did not start (another author, the desktop, another chat, a run from before a restart) is the owner's to stop.
     if (!any && !(tracked && turn!.userIds.has(user.userId))) return void (await this.reply(message, t("stop.notYours")))
     this.deps.port.cancel(runId)
+    helpers?.()
     this.audit(user.userId, message.chatKey, "stop", runId)
     await this.reply(message, t("stop.ok"))
   }

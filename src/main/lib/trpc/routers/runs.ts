@@ -15,7 +15,7 @@ import { TRPCError } from "@trpc/server"
 import { observable } from "@trpc/server/observable"
 import { z } from "zod"
 import { getRunRegistry, type RunAttachment, type RunViewerEvent } from "../../runs/registry"
-import { publicProcedure, router, type CallerIdentity } from "../index"
+import { createHeadlessContext, publicProcedure, router, type CallerIdentity } from "../index"
 import { assertLockedAssistantSubChat, lockedAssistantSubChat } from "../locked-assistant"
 import { getDatabase, subChats } from "../../db"
 import { eq } from "drizzle-orm"
@@ -39,6 +39,10 @@ import { leadRelayAdapter, planLeadRelay } from "../../project-orchestrator/lead
 import { isProjectChat } from "../../project-orchestrator/repository"
 import { releasePendingQuestions } from "../../engines/claude/approvals"
 import { OwnerMessageQueue, type OwnerQueueBody } from "../../runs/owner-queue"
+import { heldMessages, holdMessage, releaseMessage } from "../../runs/held-messages"
+import { isHubTurnRun, ownerStopsRun, ownerWaitsForHub, ownerWroteToHub, SUPERSEDED_REASON } from "../../subagents/hub-helpers"
+import { hubNotices } from "../../project-orchestrator/hub-link"
+import { isServerStopping } from "../../project-orchestrator/drain"
 
 /**
  * `providerSource: "user"`: the provider and model of this turn are the owner's own pick (desktop composer), so in the hub they win over the
@@ -145,6 +149,7 @@ type RunsStartBody = z.infer<typeof runsStartInputSchema>
 
 const ownerQueue = new OwnerMessageQueue<RunsStartBody & OwnerQueueBody>({
   isActive: (subChatId) => getRunRegistry().isActive(subChatId),
+  isAgent: (body) => body.clientMessageId.startsWith(AGENT_CLIENT_MESSAGE_PREFIX),
   waitIdle: async (subChatId, wake) => {
     const registry = getRunRegistry()
     const active = registry.activeForSubChat(subChatId)
@@ -155,11 +160,33 @@ const ownerQueue = new OwnerMessageQueue<RunsStartBody & OwnerQueueBody>({
   },
 })
 
-/** Only the owner's own typed message to a project main chat waits: automation and a lead's relay never do. */
-function holdsForOwner(body: RunsStartBody): boolean {
+/**
+ * A message the owner typed into the Hub (desktop, web, phone). Not: Telegram (it has its own queue), a voice or
+ * locked-phone turn, an automation or a notice.
+ */
+function isTypedHubMessage(body: RunsStartBody): boolean {
+  if (body.clientMessageId.startsWith(AGENT_CLIENT_MESSAGE_PREFIX) || body.clientMessageId.startsWith("tg:") || !isHubChat(body.input.chatId)) return false
+  const { origin, deviceContext, purpose } = body.input as { origin?: unknown; deviceContext?: DeviceContext | null; purpose?: string }
+  return !origin && purpose !== "voice" && !isVoiceTurn(deviceContext ?? null) && !deviceContext?.locked
+}
+
+/**
+ * The owner's own typed message to a busy project main chat or to the busy Hub waits for the turn in flight:
+ * automation and a lead's relay never do.
+ */
+function waitsForTurn(body: RunsStartBody): boolean {
   if (body.clientMessageId.startsWith(AGENT_CLIENT_MESSAGE_PREFIX)) return false
-  if (!isProjectChat(body.input.chatId)) return false
-  return planLeadRelay(body.input.chatId, body.input.prompt) === null
+  const { chatId, subChatId, prompt } = body.input
+  if (isProjectChat(chatId)) return planLeadRelay(chatId, prompt) === null && ownerQueue.shouldHold(subChatId)
+  // Telegram waits in its own queue; one that meets a message already waiting here joins it instead of cancelling it.
+  if (body.clientMessageId.startsWith("tg:")) return isHubChat(chatId) && ownerQueue.waiting(subChatId)
+  // A retry of a message that already runs gets that run, not a place behind it.
+  return isTypedHubMessage(body) && ownerQueue.shouldHold(subChatId) && !getRunRegistry().findByClientMessageId(subChatId, body.clientMessageId)
+}
+
+/** A message of the owner waits, or is on its way, behind a turn of the sub-chat. */
+export function ownerMessageWaiting(subChatId: string): boolean {
+  return ownerQueue.waiting(subChatId)
 }
 
 /**
@@ -214,6 +241,8 @@ async function startTurn<Q = never>(
   ctx: Parameters<typeof assertDevicePath>[0] & { identity: CallerIdentity },
   /** Given (runs.queue): a busy sub-chat queues the message and this builds the answer. */
   asQueued?: (info: QueuedTurn) => Q,
+  /** A written down message of the last process: it goes through the queue, so those of one chat stay one turn, in order. */
+  replay = false,
 ) {
     assertLockedAssistantStart(ctx.identity, ownerBody)
     assertTurnPaths(ctx, ownerBody.input)
@@ -294,15 +323,29 @@ async function startTurn<Q = never>(
         }
       }
     })()
+    // The model answered the owner: a report it refused earlier (a usage limit) follows.
+    if (isHubChat(input.input.chatId) && !(input.input as { origin?: unknown }).origin) {
+      void getRunRegistry().whenFinished(started.runId).then((run) => { if (run.status === "completed") hubNotices.nudge() }, () => {})
+    }
     const device = (input.input as { deviceContext?: DeviceContext | null }).deviceContext ?? null
     if (route?.purpose === "voice" || isVoiceTurn(device)) timeVoiceTurn(started.runId, `sub=${input.input.subChatId.slice(-8)} model=${resolved.provider}/${resolved.model ?? "default"}`)
     return { ...started, resolved }
     }
     const subChatId = ownerBody.input.subChatId
+    // Before anything is awaited: a Stop just before this message was «прервать и отправить» (subagents/hub-helpers.ts).
+    if (!ownerBody.clientMessageId.startsWith(AGENT_CLIENT_MESSAGE_PREFIX) && !(ownerBody.input as { origin?: unknown }).origin) ownerWroteToHub(subChatId)
+    // The id the message will run under: the queue tells an agent's from the owner's by it, so the two never share a turn.
+    const queued = { ...ownerBody, clientMessageId: stampAgentClientMessageId(ctx.identity, ownerBody.clientMessageId) }
+    // A retry of a message that went into a queued turn gets that turn: it is not in `runs` under its own id.
+    const sent = ownerQueue.sentWith<Awaited<ReturnType<typeof startNow>>>(subChatId, queued.clientMessageId)
+    if (sent) return sent
     // A message that has to wait for the turn in flight must not wait for an unanswered question of that turn for hours:
     // the question's wait ends (the turn stops, the question stays open and answerable) and the message starts the next turn.
+    // Likewise a turn of the main chat that waits for a helper (Task wait: true) lets go of it.
     const releaseQuestionWait = () => {
-      if (!ownerBody.clientMessageId.startsWith(AGENT_CLIENT_MESSAGE_PREFIX) && releasePendingQuestions(subChatId) > 0) console.log(`[runs] ${subChatId}: a new owner message ended the wait for a question`)
+      if (ownerBody.clientMessageId.startsWith(AGENT_CLIENT_MESSAGE_PREFIX)) return
+      ownerWaitsForHub(subChatId)
+      if (releasePendingQuestions(subChatId) > 0) console.log(`[runs] ${subChatId}: a new owner message ended the wait for a question`)
     }
     if (asQueued && ownerQueue.shouldHold(subChatId)) {
       releaseQuestionWait()
@@ -311,7 +354,7 @@ async function startTurn<Q = never>(
       const activeRunId = getRunRegistry().activeForSubChat(subChatId)?.id ?? null
       const outcomeKey = queuedOutcomeKey(subChatId, ownerBody.clientMessageId)
       rememberQueuedOutcome(outcomeKey, { state: "waiting" })
-      ownerQueue.submit(ownerBody, startNow).then(
+      ownerQueue.submit(queued, startNow).then(
         (started) => rememberQueuedOutcome(outcomeKey, { state: "started", runId: (started as { runId?: string }).runId ?? null }),
         (error) => {
           const message = error instanceof Error ? error.message : String(error)
@@ -321,11 +364,34 @@ async function startTurn<Q = never>(
       )
       return asQueued({ queued: true, status: "queued", subChatId, activeRunId, position: ownerQueue.list(subChatId).length })
     }
-    if (holdsForOwner(ownerBody) && ownerQueue.shouldHold(subChatId)) {
+    if (replay || waitsForTurn(ownerBody)) {
       releaseQuestionWait()
-      return ownerQueue.submit(ownerBody, startNow)
+      const waited = ownerQueue.submit(queued, startNow)
+      // The Hub's waiting messages are written down until their turn starts; a server that is going keeps them.
+      if (isHubChat(ownerBody.input.chatId)) {
+        holdMessage(queued)
+        const release = () => releaseMessage(subChatId, queued.clientMessageId)
+        waited.then(release, () => { if (!isServerStopping()) release() })
+      }
+      return waited
     }
     return startNow(ownerBody)
+}
+
+/** At the start of the server: the owner's messages that still waited when it went down. Returns how many. */
+export function resumeHeldHubMessages(): number {
+  let resumed = 0
+  for (const body of heldMessages<RunsStartBody & OwnerQueueBody>()) {
+    const { subChatId } = body.input
+    if (getRunRegistry().findByClientMessageId(subChatId, body.clientMessageId)) {
+      releaseMessage(subChatId, body.clientMessageId)
+      continue
+    }
+    resumed += 1
+    void startTurn(body, createHeadlessContext("held-message"), undefined, true)
+      .catch((error) => console.warn("[runs] a waiting message was not started after the restart:", error instanceof Error ? error.message : error))
+  }
+  return resumed
 }
 
 export const runsRouter = router({
@@ -337,7 +403,8 @@ export const runsRouter = router({
 
   /**
    * Like start, but a sub-chat with a turn in flight does not get that turn replaced: the message queues behind it (merged
-   * with others waiting, in order) and `{queued: true, position}` comes back at once. An idle sub-chat starts it as start does.
+   * with others waiting from the same kind of sender, owner or agent, in order) and `{queued: true, position}` comes back at
+   * once. An idle sub-chat starts it as start does.
    */
   queue: publicProcedure.input(runsStartInputSchema).mutation(({ input, ctx }) => startTurn(input, ctx, (info) => info)),
 
@@ -400,12 +467,21 @@ export const runsRouter = router({
       }),
     ),
 
-  /** Explicitly abort a run; its engine saves the partial response. */
+  /**
+   * Explicitly abort a run; its engine saves the partial response. In the main chat `keepHelpers` says what the owner
+   * did: true, a message takes the turn's place, its helpers go on however late that message arrives; false, Stop, the
+   * helpers stop with it at once. Absent (older clients): a moment's wait shows which it was.
+   */
   cancel: publicProcedure
-    .input(z.object({ runId: z.string() }))
+    .input(z.object({ runId: z.string(), keepHelpers: z.boolean().optional() }))
     .mutation(({ input, ctx }) => {
       assertRunVisible(ctx.identity, input.runId)
-      return { cancelled: getRunRegistry().cancel(input.runId, "Cancelled by user") }
+      // The owner's Stop of a Hub turn stops its helpers too; an automation's cancel is only the turn.
+      const owner = ctx.identity.kind !== "agent" || lockedAssistantSubChat(ctx.identity) !== null
+      // Replaced by a message that is still to come: the same as being superseded by it.
+      const replaced = input.keepHelpers === true && isHubTurnRun(input.runId)
+      const cancel = () => getRunRegistry().cancel(input.runId, replaced ? SUPERSEDED_REASON : "Cancelled by user")
+      return { cancelled: owner && !replaced ? ownerStopsRun(input.runId, cancel, input.keepHelpers === false ? 0 : undefined) : cancel() }
     }),
 
   /**

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -24,7 +24,7 @@ const run = (over: Partial<RunRecord> = {}): RunRecord => ({
 })
 
 describe("ledger as untrusted input", () => {
-  it("a forged record cannot make the UI read, or compaction delete, a file outside the run logs", () => {
+  it("a forged record cannot make the UI read, or compaction delete, a file outside the run logs", async () => {
     const { root, dir } = profile()
     const secret = join(root, "server.db")
     writeFileSync(secret, "do not read or delete")
@@ -41,7 +41,7 @@ describe("ledger as untrusted input", () => {
     expect(ledger.byRunId("forged1")!.evidence).toBe("")
     expect(ledger.byRunId("forged2")!.evidence).toBe("")
     expect(ledger.evidencePath(ledger.byRunId("abc123def")!)).toBe(real)
-    expect(readEvidenceTail(root, "p", null, "forged1")).toBeNull()
+    expect(await readEvidenceTail(root, "p", null, "forged1")).toBeNull()
     ledger.compact(Date.now() + 40 * 24 * 3600_000) // everything is old: all records are dropped
     expect(existsSync(secret)).toBe(true)
     expect(existsSync(real)).toBe(false) // the legitimate log of a dropped run goes with it
@@ -121,7 +121,7 @@ describe("ledger lock and storage", () => {
     await executeVerify({ command: "node -e 1" }, s)
     const key = readdirSync(join(profileRoot, "verify"))[0]!
     expect(readdirSync(join(profileRoot, "verify", key, "manifests")).length).toBe(1)
-    expect(buildOverview(profileRoot, "p", root).rows.length).toBe(2)
+    expect((await buildOverview(profileRoot, "p", root)).rows.length).toBe(2)
   })
 })
 
@@ -152,11 +152,11 @@ describe("dedupe markers", () => {
   it("an owner that was aborted is not the waiters' failure: a waiter runs it itself", async () => {
     const root = makeRepo(REPO)
     const abort = new AbortController()
-    const exec = fakeExec([{ delayMs: 40, exit: 143 }, { delayMs: 5 }])
+    const exec = fakeExec([{ delayMs: 400, exit: 143 }, { delayMs: 5 }]) // long enough for the waiter to fingerprint and join
     const { env } = makeEnv(root, { exec: exec.exec, signal: abort.signal })
     const waiterEnv = { ...env, signal: undefined }
     const owner = runCheck(env, check()).catch((e: Error) => e)
-    await new Promise((r) => setTimeout(r, 10))
+    await vi.waitFor(() => expect(exec.calls).toHaveLength(1)) // the owner holds the marker: its command has started
     const waiter = runCheck(waiterEnv, check())
     abort.abort()
     const ownerResult = await owner

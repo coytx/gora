@@ -4,7 +4,8 @@ import { z } from "zod";
 import { TRPCError } from "@trpc/server";
 import { publicProcedure, router } from "../trpc";
 import { assertRegisteredWorktree } from "./security";
-import { createGit, createGitForNetwork, withGitLock, withLockRetry } from "./git-factory";
+import { gitNetworkOrThrow } from "../project-publish/git";
+import { createGit, withGitLock, withLockRetry } from "./git-factory";
 import { isNotGitWorkspace } from "./git-utils";
 
 /** Regex for valid branch names */
@@ -138,8 +139,7 @@ export const createBranchesRouter = () => {
 			.mutation(async ({ input }): Promise<{ success: boolean }> => {
 				assertRegisteredWorktree(input.worktreePath);
 				return withGitLock(input.worktreePath, async () => {
-					const git = createGitForNetwork(input.worktreePath);
-					await git.fetch(["--prune", "--all"]);
+					await gitNetworkOrThrow(input.worktreePath, ["fetch", "--prune", "--all"]);
 					return { success: true };
 				});
 			}),

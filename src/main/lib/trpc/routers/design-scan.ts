@@ -1,5 +1,6 @@
 /** `design.scan`: the last code scan against the design (the contract is src/shared/design-scan.ts). `design.rescan` runs one. */
 import { z } from "zod"
+import { designRoute, withoutRunTimes } from "../../design/native"
 import { loadScan } from "../../design/profile-store"
 import { refreshScan } from "../../design/scan/service"
 import { readDesignModel } from "../../design/store"
@@ -24,8 +25,11 @@ export const designScanRouter = router({
     const project = projectOf(ctx, input.projectId)
     requireEnabled(input.projectId)
     try {
-      const loaded = await readDesignModel(project.path)
-      return (await refreshScan({ projectId: input.projectId, root: project.path, projectPath: project.path }, loaded)).scan
+      // the scan is derived data: a run that was interrupted may simply be made again
+      return await designRoute({ method: "rescan", write: false, project, comparable: withoutRunTimes }, async () => {
+        const loaded = await readDesignModel(project.path)
+        return (await refreshScan({ projectId: input.projectId, root: project.path, projectPath: project.path }, loaded)).scan
+      })
     } catch (error) {
       return storeError(error)
     }

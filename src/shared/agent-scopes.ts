@@ -32,6 +32,8 @@ export const AGENT_SCOPES = {
   "runtime:drain": ["projectOrchestrator.drainStart", "projectOrchestrator.drainEnd", "projectOrchestrator.drainStatus"],
   /** Model catalogues, to validate `--model` before starting a run. */
   "models:read": ["codex.models"],
+  /** A model API key (`src/server/model-api-http.ts`): `/v1/chat/completions` only, so no procedure at all. */
+  "models:use": [],
 } as const satisfies Record<string, readonly string[]>
 
 export type AgentScope = keyof typeof AGENT_SCOPES

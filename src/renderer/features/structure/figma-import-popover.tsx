@@ -318,7 +318,7 @@ function Receiver({ projectId, onReceived }: { projectId: string; onReceived: ()
   if (phase.name === "waiting") return (
     <>
       <div className="flex items-center justify-between gap-2 rounded-md bg-foreground/[0.06] px-3 py-2">
-        <span className="font-mono text-lg font-semibold tracking-[0.12em] text-foreground" data-testid="figma-import-code">{phase.started.code}</span>
+        <span className="font-mono text-lg font-semibold tracking-[0.12em] text-foreground" data-testid="figma-imposample-code">{phase.started.code}</span>
         <button type="button" className="flex h-6 items-center gap-1 rounded-md px-2 text-meta text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground" onClick={() => copy(phase.started.code)} data-testid="figma-import-copy">
           {copied ? <Check className="h-3 w-3" /> : null}{t(copied ? "structure.figmaImport.copied" : "structure.figmaImport.copy")}
         </button>

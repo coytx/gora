@@ -89,7 +89,7 @@ vi.mock("../../engines/claude/config", async (original) => ({
   ...await original<typeof import("../../engines/claude/config")>(),
   prepareIsolatedConfigDir: async () => "/tmp/gora-test-claude-config",
 }))
-vi.mock("../../engines/claude/mcp", () => ({ resolveClaudeTurnMcpServers: async () => ({ mcpServers: {}, lifeMcp: null }) }))
+vi.mock("../../engines/claude/mcp", () => ({ resolveClaudeTurnMcpServers: async () => ({ mcpServers: {}, lifeMcp: null, helperServers: [] }), hubHelperMcpServers: async () => ({}) }))
 vi.mock("../../engines/claude/prompt", async (original) => ({
   ...await original<typeof import("../../engines/claude/prompt")>(),
   buildClaudePrompt: async (input: { prompt: string }) => ({ prompt: input.prompt, systemPrompt: "", agents: {}, voiceHubTurn: false }),

@@ -29,7 +29,8 @@ export async function writeGenerated(root: string, result: GenerateResult, optio
     const present = await exists(target)
     if (f.owner === "agent" && present) { report.kept.push(f.path); continue }
     if (f.owner === "generated" && present && f.kind !== "manifest" && !options.force) {
-      const onDisk = hashOf(await readFile(target))
+      // read the way the new content is given: a text file hashed as bytes never matches once it holds a non-ASCII letter
+      const onDisk = hashOf(typeof f.content === "string" ? await readFile(target, "utf8") : await readFile(target))
       const known = before.get(f.path)
       // known: edited since the last run; unknown: a file the project already had that generation never wrote (do not take it over)
       if (onDisk !== hashOf(f.content) && (known === undefined || onDisk !== known)) { report.conflicts.push(f.path); continue }

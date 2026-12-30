@@ -11,6 +11,7 @@ function harness() {
   const queue = new OwnerMessageQueue<Body>({
     isActive: () => active,
     waitIdle: (_sub, wake) => Promise.race([new Promise<void>((resolve) => waiters.push(resolve)), wake]),
+    isAgent: (sent) => sent.clientMessageId.startsWith("agent:"),
   })
   const starts: Body[] = []
   const start = async (merged: Body) => {
@@ -111,6 +112,33 @@ describe("owner message queue", () => {
     await expect(two).rejects.toThrow("engine unavailable")
     h.idle()
     expect(h.queue.shouldHold("sub")).toBe(false)
+  })
+
+  it("an agent's message never shares the owner's turn, and each turn starts with its own sender's start", async () => {
+    const h = harness()
+    const byAgent: Body[] = []
+    const owner = h.queue.submit(body("a", "one"), h.start)
+    const agent = h.queue.submit(body("agent:x", "robot"), (merged) => { byAgent.push(merged); return h.start(merged) })
+    const later = h.queue.submit(body("b", "two"), h.start)
+    h.end()
+    await Promise.all([owner, later])
+    expect(h.starts.map((sent) => sent.input.prompt)).toEqual(["one\n\ntwo"])
+    expect(byAgent).toEqual([])
+    h.end()
+    await expect(agent).resolves.toMatchObject({ runId: "run-2" })
+    expect(byAgent.map((sent) => [sent.clientMessageId, sent.input.prompt])).toEqual([["agent:x", "robot"]])
+  })
+
+  it("a retry of a message that went into a queued turn gets that turn, not a second one", async () => {
+    const h = harness()
+    const first = h.queue.submit(body("a", "one"), h.start)
+    const second = h.queue.submit(body("b", "two"), h.start)
+    h.end()
+    await Promise.all([first, second])
+    await expect(h.queue.sentWith("sub", "b")).resolves.toMatchObject({ runId: "run-1", deduplicated: true })
+    await expect(h.queue.sentWith("sub", "a")).resolves.toMatchObject({ runId: "run-1", deduplicated: true })
+    expect(h.queue.sentWith("sub", "new")).toBeUndefined()
+    expect(h.starts).toHaveLength(1)
   })
 
   it("merging one message returns it unchanged", () => {

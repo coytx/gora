@@ -13,6 +13,7 @@ function setup() {
     cancel: vi.fn(async () => VIEW),
     logout: vi.fn(async () => VIEW),
     listRepos: vi.fn(async () => []),
+    listOwners: vi.fn(async () => ["octo"]),
   }
   const router = createGithubAuthRouter(() => manager as unknown as GithubAuthManager)
   const caller = (identity: unknown) => router.createCaller({ identity, getWindow: () => null } as never)
@@ -30,7 +31,7 @@ describe("githubAuth router", () => {
   it("refuses agent tokens on every procedure", async () => {
     const { caller, manager } = setup()
     const agent = caller({ kind: "agent", tokenId: "t", scopes: ["*"] })
-    for (const call of [() => agent.status(), () => agent.start(), () => agent.cancel(), () => agent.logout(), () => agent.repos()]) {
+    for (const call of [() => agent.status(), () => agent.start(), () => agent.cancel(), () => agent.logout(), () => agent.repos(), () => agent.owners()]) {
       await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" })
     }
     expect(manager.status).not.toHaveBeenCalled()
@@ -38,7 +39,7 @@ describe("githubAuth router", () => {
   })
 
   it("is classified owner-only in the device role map, in the closed settings area", () => {
-    for (const name of ["status", "start", "cancel", "logout", "repos"]) {
+    for (const name of ["status", "start", "cancel", "logout", "repos", "owners"]) {
       expect(DEVICE_PROCEDURE_AREAS[`githubAuth.${name}`], name).toMatchObject({ area: "settings", ownerOnly: true })
     }
   })

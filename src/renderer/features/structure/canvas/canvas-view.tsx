@@ -1,14 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { planeRank, shiftOf, type MapPlane } from "./depth"
 import { bundleEdges, focusClosure, focusStarts, gridSpecOf, isBusy, linesOf, type GraphEdgeLike, type GraphNodeLike } from "./graph"
-import { GRID_COL_GAP, GRID_ROW_GAP, layoutGrid } from "./grid"
+import { GRID_COL_GAP, GRID_ROW_GAP } from "./grid"
 import { aspectOf, CONTROLS_STRIP, FAR_ZOOM, framed, GraphCanvas, usePanelSize, type PlacedEdge, type PlacedNode } from "./graph-canvas"
 import { getCanvasKind, sizeOfKind, type GroupCardProps, type NodeCardProps } from "./kinds"
 import { PlainGroupCard, PlainNodeCard } from "./cards"
 import { sayOnce } from "./said"
-import { absoluteRects, labelBox, layoutStructure, type LayoutResult, type LayoutSpecEdge, type LayoutSpecNode, type Pt } from "./layout"
+import { absoluteRects, labelBox, type LayoutSpecEdge, type LayoutSpecNode, type Pt } from "./layout"
 import { edgeId, entriesOf, idOf, parentOf, type CanvasEntry, type CanvasGroup, type CanvasModel, type CanvasNode } from "./model"
-import { routeAround } from "./route"
+import { TS_LAYOUTS } from "./engines"
+import { useLayout } from "../../../lib/native-core/use-layout"
+import { routeLines } from "../native-layouts"
 
 /** What an edge says: its own label, else what `describeEdge` makes of the kinds of link it stands for and how many. */
 export interface EdgeSaid {
@@ -130,18 +132,6 @@ function specOf(graph: ViewGraph, textOf: (e: ViewEdge) => string): { nodes: Lay
   return { nodes, edges, edgeText }
 }
 
-/** The box of a laid-out drawing with its lines and their labels. */
-function extentOf(nodes: readonly LayoutSpecNode[], result: LayoutResult): { w: number; h: number } {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
-  const add = (x: number, y: number) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y }
-  for (const n of nodes) { const r = result.nodes.get(n.id); if (r) { add(r.x, r.y); add(r.x + r.w, r.y + r.h) } }
-  for (const e of result.edges.values()) {
-    for (const p of e.points) add(p.x, p.y)
-    if (e.label) { add(e.label.x, e.label.y); add(e.label.x + e.label.w, e.label.y + e.label.h) }
-  }
-  return x0 === Infinity ? { w: 0, h: 0 } : { w: x1 - x0, h: y1 - y0 }
-}
-
 /** The lines a busy drawing draws while nothing is looked at: what is built, one line between two neighbours; none when they are many. */
 const REST_LINES = 10
 /** With more cards than this the pointer must rest on one for a moment before its lines are drawn. */
@@ -172,7 +162,7 @@ const planeOfEntry = (n: ViewNode): MapPlane => (n.entry.type === "node" ? n.ent
  * with the pointer and cast softer shadows the nearer they are.
  */
 export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect, onToggleGroup, focus = null, describeEdge, relationOrder, bandOf, keepGroupOrder, viewKey = "", children, testId = "structure-map" }: CanvasViewProps) {
-  const graph = useMemo(() => viewGraphOf(model), [model])
+  const nextGraph = useMemo(() => viewGraphOf(model), [model])
   const [hovered, setHovered] = useState<string | null>(null)
   const [pinned, setPinned] = useState<string | null>(null)
   /** The card clicked last: it stays where it is on screen when the drawing moves around it. */
@@ -195,39 +185,36 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
   // Layout, once the panel is measured; again when the panel changes its size. A busy drawing is a grid without lines;
   // a small one has its lines routed with it, unless the panel is so small that they could not be read there: then
   // it is a grid too, and shows whole
-  const dense = isBusy(graph)
-  const lineSpec = useMemo(() => (dense ? null : specOf(graph, textOf)), [graph, dense, textOf])
-  const gridSpec = useMemo(
+  const dense = isBusy(nextGraph)
+  const nextLineSpec = useMemo(() => (dense ? null : specOf(nextGraph, textOf)), [nextGraph, dense, textOf])
+  const nextGridSpec = useMemo(
     () =>
-      gridSpecOf(graph, {
+      gridSpecOf(nextGraph, {
         band: (n) => bandOf?.(n.kind) ?? 1,
         rank: (n) => (n.type === "unit" ? 0 : n.type === "group" ? (n.entry.type === "group" && n.entry.group.minor ? 2 : 1) : 3),
         label: (n) => (!keepGroupOrder && n.type === "group" && n.entry.type === "group" && !n.entry.group.minor ? n.entry.group.title : null),
       }, 210, 46, (n) => sizeOfKind(n.kind)),
-    [graph, bandOf, keepGroupOrder],
+    [nextGraph, bandOf, keepGroupOrder],
   )
-  const signature = useMemo(() => `${graph.nodes.map((n) => `${n.id}${n.collapsed ? "!" : ""}`).join("|")}#${dense ? "" : graph.edges.map((e) => e.id).join("|")}`, [graph, dense])
+  const signature = useMemo(() => `${nextGraph.nodes.map((n) => `${n.id}${n.collapsed ? "!" : ""}`).join("|")}#${dense ? "" : nextGraph.edges.map((e) => e.id).join("|")}`, [nextGraph, dense])
   const frame = useRef<HTMLDivElement>(null)
   const size = usePanelSize(frame)
   const layoutKey = `${dense ? "grid" : "lines"}:${signature}@${size ? `${size.w}x${size.h}` : ""}`
-  const laid = useMemo(() => {
-    if (!size) return null
-    const started = performance.now()
-    const room = { width: size.w - 32, height: size.h - CONTROLS_STRIP - 32 }
-    let lines: LayoutResult | null = null
-    if (lineSpec) {
+  // While a new layout is on its way (see use-layout) the drawing on screen and everything it was made from stay together
+  const { laid, inputs: drawing } = useLayout(
+    size ? layoutKey : null,
+    { graph: nextGraph, lineSpec: nextLineSpec, gridSpec: nextGridSpec, dense, size, viewKey },
+    ({ lineSpec, gridSpec, size }) => ({
       // Every drawing is wrapped toward the panel's shape: a rank too tall for it stands in several columns
-      lines = layoutStructure(lineSpec.nodes, lineSpec.edges, { aspect: aspectOf(size) })
-      const box = extentOf(lineSpec.nodes, lines)
-      if (Math.min(room.width / Math.max(box.w, 1), room.height / Math.max(box.h, 1)) < FAR_ZOOM) lines = null
-    }
-    const result = lines ?? layoutGrid(gridSpec, room)
-    return { result, grid: !lines, ms: performance.now() - started }
-    // the specs follow the signature
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutKey])
+      lines: lineSpec ? { nodes: lineSpec.nodes, edges: lineSpec.edges, aspect: aspectOf(size!), minZoom: FAR_ZOOM } : undefined,
+      grid: gridSpec,
+      room: { width: size!.w - 32, height: size!.h - CONTROLS_STRIP - 32 },
+    }),
+    TS_LAYOUTS,
+  )
+  const { graph, lineSpec, gridSpec } = drawing
   const ready = laid?.result ?? null
-  const busy = laid ? laid.grid : dense
+  const busy = laid ? laid.grid : drawing.dense
   patient.current = busy && graph.nodes.length > PATIENT_FROM
   const spec = useMemo(() => (busy || !lineSpec ? { nodes: gridSpec as LayoutSpecNode[], edges: [] as LayoutSpecEdge[], edgeText: new Map<string, string>() } : lineSpec), [busy, lineSpec, gridSpec])
 
@@ -259,16 +246,17 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
   // A busy drawing: the links of the looked-at card only, each to the card (or the frame) at its other end
   const cardLines = useMemo(() => { const found = busy && starts.length ? linesOf(graph, starts, undefined, relationOrder) : []; return found.length ? found : null }, [busy, graph, starts, relationOrder])
   const restLines = useMemo(() => { if (!busy) return []; const built = bundleEdges(graph, relationOrder).filter((l) => !l.planned && !l.likely); return built.length <= REST_LINES ? built : [] }, [busy, graph, relationOrder])
+  // the boxes the lines go around: found once per layout, not per card the pointer rests on
+  const boxes = useMemo(() => (ready && busy ? absoluteRects(spec.nodes, ready) : null), [ready, busy, spec])
   const routed = useMemo(() => {
-    if (!ready || !busy) return null
+    if (!boxes) return null
     const drawn = cardLines ?? restLines
     if (!drawn.length) return { drawn, routes: new Map<string, Pt[]>(), ms: 0 }
     const started = performance.now()
-    const { rects, containers } = absoluteRects(spec.nodes, ready)
     // lines that are not of one card must not run together: one that finds no way of its own waits for the pointer
-    const routes = routeAround(rects, containers, drawn, { ...STREETS, apart: !cardLines })
+    const routes = routeLines(boxes.rects, boxes.containers, drawn, { ...STREETS, apart: !cardLines })
     return { drawn, routes, ms: performance.now() - started }
-  }, [ready, busy, cardLines, restLines, spec])
+  }, [boxes, cardLines, restLines])
   // (how long the main thread was held: read by the QA harness)
   useEffect(() => { if (laid && frame.current) frame.current.dataset.layoutMs = laid.ms.toFixed(1) }, [laid])
   useEffect(() => { if (routed && frame.current) frame.current.dataset.routeMs = routed.ms.toFixed(1) }, [routed])
@@ -348,7 +336,7 @@ export const CanvasView = memo(function CanvasView({ model, selectedId, onSelect
   }, [ready, busy, graph, path, routed, cardLines, spec, planes])
 
   // The view is fitted for a new drawing (another set of services, files shown, a filter, a panel of another size), not for a group that opens
-  const fitKey = `${viewKey}|${busy ? "g" : "l"}|${size ? `${size.w}x${size.h}` : ""}`
+  const fitKey = `${drawing.viewKey}|${busy ? "g" : "l"}|${drawing.size ? `${drawing.size.w}x${drawing.size.h}` : ""}`
   // In a narrow panel the buttons of the strip keep their icons only
   const narrow = !!size && size.w < 400
   return (

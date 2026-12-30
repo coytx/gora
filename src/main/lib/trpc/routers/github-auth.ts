@@ -11,7 +11,7 @@ const ownerProcedure = publicProcedure.use(({ ctx, next }) => {
 })
 
 /**
- * «Войти через GitHub» (Settings → Агенты → Провайдеры). `status` is the poll while the card waits for the owner to
+ * «Войти через GitHub» (Настройки → Интеграции, the publish window, «Из GitHub»). `status` is the poll while the card waits for the owner to
  * approve the code; `start` answers with the code and keeps `gh auth login --web` waiting on the server.
  */
 export function createGithubAuthRouter(manager: () => GithubAuthManager = getGithubAuthManager) {
@@ -20,6 +20,8 @@ export function createGithubAuthRouter(manager: () => GithubAuthManager = getGit
     start: ownerProcedure.mutation((): Promise<GithubAuthView> => manager().start()),
     cancel: ownerProcedure.mutation((): Promise<GithubAuthView> => manager().cancel()),
     logout: ownerProcedure.mutation((): Promise<GithubAuthView> => manager().logout()),
+    /** The account and its organisations: where a project can be published. */
+    owners: ownerProcedure.query((): Promise<string[]> => manager().listOwners()),
     /** The owner's repositories and those of their organisations, for «Из GitHub» in the new-project dialog. */
     repos: ownerProcedure
       .input(z.object({ refresh: z.boolean().optional() }).optional())

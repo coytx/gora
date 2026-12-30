@@ -9,68 +9,23 @@ import {
 import { buildOwnerQuestionBrief, type OwnerQuestionBrief } from "../../../shared/owner-question"
 import { isProjectTaskProvider, type ProjectTaskView } from "./types"
 import { firstLine, taskAttention, type TaskAttention } from "../../../shared/task-attention"
-import { isAcpDynamicToolName, parseAcpProxyInput, unwrapAcpCall } from "../../../shared/acp-tool-unwrap"
+import { runEventLog } from "../runs/event-log"
+import { stepLabel, type TaskStep } from "../runs/tool-step"
 import { INTERRUPTED_BY_RESTART } from "../runs/recovery"
 import { dismissedTaskIds, durableWaitings, getTaskWaiting, isOwnJobWait, taskCancelActors, type TaskCancelActor, type TaskWaiting } from "./attention-marks"
 
-/** The newest tool call of a task: its name and a short target (file, command, pattern, address). */
-export interface TaskStep {
-  tool: string
-  label: string | null
-  /** ms since the epoch: when the call was recorded. */
-  at: number
-}
-
-const STEP_LABEL_MAX_CHARS = 120
-
-/** One line from a tool input: the first of the usual target fields, cut short. */
-export function stepLabel(input: { file_path?: unknown; path?: unknown; command?: unknown; pattern?: unknown; url?: unknown; query?: unknown; description?: unknown }): string | null {
-  for (const value of [input.file_path, input.path, input.command, input.pattern, input.url, input.query, input.description]) {
-    if (typeof value !== "string") continue
-    const line = value.trim().split("\n")[0]?.trim()
-    if (line) return line.length > STEP_LABEL_MAX_CHARS ? `${line.slice(0, STEP_LABEL_MAX_CHARS - 1)}…` : line
-  }
-  return null
-}
+export { stepLabel, type TaskStep }
 
 /** The newest tool call recorded by any of `runIds` (null when none ran a tool). */
-export function newestToolStep(runIds: readonly string[], sqlite: BetterSqlite.Database, prepared?: { statement?: BetterSqlite.Statement | null }): TaskStep | null {
+export function newestToolStep(runIds: readonly string[], sqlite: BetterSqlite.Database, prepared?: { read?: ((runId: string) => TaskStep | null) | null }): TaskStep | null {
   let best: TaskStep | null = null
   if (runIds.length === 0) return null
-  let statement: BetterSqlite.Statement
-  try {
-    statement = prepared?.statement ?? sqlite.prepare(`
-    SELECT json_extract(payload, '$.toolName') AS tool, created_at AS at,
-      json_extract(payload, '$.input.file_path') AS file_path, json_extract(payload, '$.input.path') AS path,
-      json_extract(payload, '$.input.command') AS command, json_extract(payload, '$.input.pattern') AS pattern,
-      json_extract(payload, '$.input.url') AS url, json_extract(payload, '$.input.query') AS query,
-      json_extract(payload, '$.input.description') AS description,
-      CASE WHEN json_extract(payload, '$.toolName') LIKE 'acp%dynamic_tool' THEN payload END AS proxy
-    FROM run_events WHERE run_id = ? AND type = 'tool-input-available' AND json_valid(payload)
-    ORDER BY seq DESC LIMIT 1
-  `)
-    if (prepared) prepared.statement = statement
-  } catch {
-    return null // a profile without the runs tables has no steps
-  }
+  const read = prepared?.read ?? runEventLog(sqlite).toolStepReader()
+  if (!read) return null
+  if (prepared) prepared.read = read
   for (const runId of runIds) {
-    const row = statement.get(runId) as ({ tool: unknown; at: unknown; proxy?: unknown } & Parameters<typeof stepLabel>[0]) | undefined
-    if (!row || typeof row.tool !== "string" || !row.tool) continue
-    const at = typeof row.at === "number" ? row.at : 0
-    let tool = row.tool
-    let fields: Parameters<typeof stepLabel>[0] = row
-    // An ACP agent's call from before it was unwrapped: the tool is the library proxy, the facts are in its input.
-    if (isAcpDynamicToolName(tool) && typeof row.proxy === "string") {
-      try {
-        const proxy = parseAcpProxyInput((JSON.parse(row.proxy) as { input?: unknown }).input)
-        if (proxy) {
-          const call = unwrapAcpCall(proxy)
-          tool = call.tool ?? "Tool"
-          fields = call.input
-        }
-      } catch { /* an unreadable payload stays as the proxy */ }
-    }
-    if (!best || at >= best.at) best = { tool, label: stepLabel(fields), at }
+    const step = read(runId)
+    if (step && (!best || step.at >= best.at)) best = step
   }
   return best
 }
@@ -247,7 +202,7 @@ export function getTaskExecutionViews(
   const durable = durableWaitings(tasks.filter(task => task.status === "needs_input").map(task => task.id), handle)
   const cancelActors = markedIds.length ? taskCancelActors(markedIds, handle) : new Map<string, TaskCancelActor>()
   const now = Date.now()
-  const stepStatement: { statement?: BetterSqlite.Statement | null } = {}
+  const stepReader: { read?: ((runId: string) => TaskStep | null) | null } = {}
   const questions = pendingQuestionCounts(tasks.map(task => task.id), handle)
   const ownerQuestions = pendingOwnerQuestions(tasks.map(task => task.id), handle)
   return tasks.map(task => {
@@ -267,7 +222,7 @@ export function getTaskExecutionViews(
     const lastStep = newestToolStep(
       live ? resolved.execution.activeRunIds.slice(0, 4) : newestRun ? [newestRun.id] : [],
       handle,
-      stepStatement,
+      stepReader,
     )
     const error = resolved.status === "failed"
       ? (resolved.execution.errorText ?? task.lastError ?? null)

@@ -256,10 +256,10 @@ export class MemberStore {
   }
 
   /**
-   * Switch a person off (design §3, §5): every device is revoked and its connections closed, the SSH keys that the
-   * enrolment helper labelled for them are removed, their Telegram is unlinked, open invites are revoked, their
-   * running tasks stop, and their scheduled tasks go to the owner or are paused (the owner's choice). Chats and
-   * tasks stay with their name. Reversible only by a new invite.
+   * Switch a person off (design §3, §5): every device is revoked and its connections closed, their Telegram is
+   * unlinked and open invites are revoked. Chats and tasks stay with their name. Reversible only by a new invite.
+   * The effects `removeKeys`, `stopTasks` and `handoverScheduled` are not wired by the server yet: their SSH keys stay
+   * on the host, runs in progress go on and nothing is handed over.
    */
   disable(id: string, options: { handover: "owner" | "pause"; actorMemberId: string | null }): DisableSummary {
     const existing = this.get(id)

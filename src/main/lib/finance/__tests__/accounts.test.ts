@@ -99,5 +99,7 @@ describe("account balance follows operations", () => {
     expect(await bal(b.id)).toBe(0)
     await api.transactionsRestore({ id: tx.id })
     expect(await bal(b.id)).toBe(-1000)
+    await api.transactionsRestore({ id: tx.id })
+    expect(await bal(b.id)).toBe(-1000)
   })
 })

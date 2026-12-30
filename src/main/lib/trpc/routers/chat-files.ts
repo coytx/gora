@@ -15,6 +15,7 @@ import previewWorkerModule from "../../office/preview-worker?modulePath"
 import { getChatFiles, type ChatFileFailure } from "../../chat-files"
 import { storeComposerUpload } from "../../chat-files/composer-upload"
 import { router, publicProcedure } from "../index"
+import { assetProjectFilter } from "./assets"
 
 export type ResolvePathResult =
   | { assetId: string; name: string; mime: string; size: number }
@@ -51,7 +52,11 @@ export async function officePreviewOfAsset(assetId: string): Promise<OfficePrevi
 export const chatFilesRouter = router({
   officePreview: publicProcedure
     .input(z.object({ assetId: z.string().min(1).max(200) }))
-    .query(({ input }) => officePreviewOfAsset(input.assetId)),
+    .query(({ ctx, input }): Promise<OfficePreviewResult> => {
+      const record = getAssetStore().get(input.assetId)
+      if (record && !assetProjectFilter(ctx)(record, true)) return Promise.resolve({ error: "not_found", message: "The file was not found" })
+      return officePreviewOfAsset(input.assetId)
+    }),
 
   /** Does this absolute or project-relative path name a file the viewer may open? Same confinement as `resolvePath`. */
   check: publicProcedure

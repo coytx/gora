@@ -27,7 +27,7 @@ export function resolveLockedAssistantSubChat(subChatId: string | undefined): { 
   if (!hub) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "No hub chat on this server" })
   const created = db
     .insert(subChats)
-    .values({ chatId: hub.id, name: lockedAssistantSubChatName(), mode: "agent", messages: "[]" })
+    .values({ chatId: hub.id, name: lockedAssistantSubChatName(), mode: "agent" })
     .returning({ id: subChats.id })
     .get()
   return { chatId: hub.id, subChatId: created.id }

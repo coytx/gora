@@ -533,7 +533,8 @@ export function resolveCallerIdentity(
   }
   if (token && token.startsWith("gat_")) {
     const agent = agentTokens?.authenticate(token) ?? null
-    if (!agent) throw unauthorized("A valid agent token is required")
+    // A model API key is for `/v1/*` only (`./model-api-http.ts`): not even the procedures open to every agent token.
+    if (!agent || agent.scopes.every((scope) => scope === "models:use")) throw unauthorized("A valid agent token is required")
     return { kind: "agent", tokenId: agent.id, scopes: [...agent.scopes], ...(agent.projectId ? { projectId: agent.projectId } : {}) }
   }
   return resolveDeviceIdentity(registry, token)

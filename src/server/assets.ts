@@ -19,7 +19,7 @@ import { ASSET_ID_PATTERN } from "../main/lib/assets/confine"
 import { contentRangeHeader, parseRangeHeader, unsatisfiableRangeHeader } from "../main/lib/assets/range"
 import type { AssetFile, AssetStore } from "../main/lib/assets/service"
 import type { ReservedPathHandler } from "./http"
-import { assetOwnerArea } from "../main/lib/trpc/routers/assets"
+import { assetOwnerArea, assetProjectFilter } from "../main/lib/trpc/routers/assets"
 
 export const ASSETS_PREFIX = "/assets"
 export const ASSET_CACHE_CONTROL = "private, immutable, max-age=31536000"
@@ -114,6 +114,15 @@ export function createAssetsHandler(options: AssetsHandlerOptions): ReservedPath
     if (caller && caller.role.preset !== "owner") {
       const area = assetOwnerArea(store.get(assetId)?.ownerType)
       if (!area || caller.permissions.areas[area] === "none") {
+        sendJson(res, 404, { error: "not_found" })
+        return
+      }
+    }
+    // And, like tRPC, only of projects it may see (a member, a restricted or a code-locked device).
+    if (caller) {
+      const { memberId } = caller.permissions
+      const inProject = assetProjectFilter({ identity: { kind: "device", deviceId: caller.deviceId }, deviceRoleValue: caller.role, member: memberId ? { id: memberId, role: "member" } : null })
+      if (!inProject(file.record, true)) {
         sendJson(res, 404, { error: "not_found" })
         return
       }

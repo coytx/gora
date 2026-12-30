@@ -1,6 +1,6 @@
 {
   "name": "gora-desktop",
-  "version": "0.0.121",
+  "version": "0.0.122",
   "private": true,
   "productName": "Gora",
   "description": "Gora — рабочее место для ИИ-агентов",
@@ -21,6 +21,8 @@
     "size:web": "node scripts/web-size-report.mjs",
     "build:server": "node scripts/build-server.mjs && node scripts/check-server-bundle.mjs",
     "build:release-cli": "node scripts/release/build-cli.mjs",
+    "build:native": "node scripts/build-native.mjs",
+    "native:check": "cd native && cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --release --locked",
     "preview": "electron-vite preview",
     "test": "node scripts/test.mjs",
     "package": "electron-builder --dir",

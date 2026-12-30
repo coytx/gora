@@ -81,13 +81,14 @@ function CloudCard() {
   </SettingsGroup>
 }
 
-function LoginItemRow() {
+/** Основные → start Gora with the computer. */
+export function LoginItemRow() {
   const t = useT()
   const load = useCallback(() => trpcClient.finder.loginItem.query(), [])
   const { value, refresh } = usePoll<LoginItem>(load, 15_000)
   const { pending, run } = useAction(refresh)
   if (!value?.supported) return null
-  return <SettingsGroup>
+  return <SettingsGroup data-settings-section="startup" tabIndex={-1}>
     <SettingsRow label={t("core.diskCards.loginItem.label")} htmlFor="disk-login-item" description={t("core.diskCards.loginItem.description")}>
       <Switch id="disk-login-item" checked={value.enabled} disabled={pending} onCheckedChange={(enabled) => void run(() => trpcClient.finder.setLoginItem.mutate({ enabled }))} />
     </SettingsRow>
@@ -136,7 +137,6 @@ function DriveCard() {
 export function DiskCards(_props: { serverConnected?: boolean } = {}) {
   return <div className="settings-stack">
     <DriveCard />
-    <LoginItemRow />
   </div>
 }
 

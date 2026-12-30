@@ -64,7 +64,12 @@ export const LONG_MUTATION_PATHS: ReadonlySet<string> = new Set([
   "fileManager.restoreVersion",
   "fileManager.upload",
   "fileManager.download",
+  // A message that waits behind the main chat's turn: a timeout here would send it a second time.
+  "runs.start",
 ])
+
+/** Long only because the server holds the answer: nothing flows meanwhile, so it says nothing about a busy stream. */
+const HELD_MUTATION_PATHS: ReadonlySet<string> = new Set(["runs.start"])
 
 /**
  * How long one call may take before it fails with a ServerCallTimeoutError (never an endless spinner). Ordinary
@@ -345,7 +350,7 @@ export function createServerClient(options: ServerClientOptions): ServerClient {
     const signal = opts?.signal ? AbortSignal.any([opts.signal, timer.signal]) : timer.signal
     const light = limit === timeouts[kind] && options.onStall !== undefined
     const stallMs = options.stallMs ?? SERVER_CALL_STALL_MS
-    const long = HEAVY_SERVER_PATHS.has(path) || (kind === "mutation" && LONG_MUTATION_PATHS.has(path))
+    const long = HEAVY_SERVER_PATHS.has(path) || (kind === "mutation" && LONG_MUTATION_PATHS.has(path) && !HELD_MUTATION_PATHS.has(path))
     let finished = false
     const finish = () => {
       if (finished) return

@@ -14,7 +14,7 @@ import { getActiveClaudeAccount } from "../claude/accounts"
 import { getSqlite, isDatabaseOpen } from "../db"
 import { isDemoMode } from "../demo"
 import { isEngineAccessRefusal, limitedText } from "./errors"
-import { estimateUsageByProvider } from "./estimate"
+import { createUsageEstimator } from "./estimate"
 import { UsageLimitsService, type LimitsDescriptor, type LimitsUpdate } from "./service"
 import { describeConfiguredProviders, HttpStatusError } from "./sources"
 
@@ -36,7 +36,8 @@ export function getUsageLimits(): UsageLimitsService | null {
 
 function recentProviders(): Set<string> {
   if (!isDatabaseOpen()) return new Set()
-  const rows = getSqlite().prepare("SELECT DISTINCT provider FROM runs WHERE created_at >= ?").all(Date.now() - 7 * 86_400_000) as Array<{ provider: string }>
+  // Asked on every tick: the dates come from an index, so no run's stored input (before created_at in the row) is read.
+  const rows = getSqlite().prepare("SELECT DISTINCT provider FROM runs WHERE rowid IN (SELECT rowid FROM runs WHERE created_at >= ?)").all(Date.now() - 7 * 86_400_000) as Array<{ provider: string }>
   return new Set(rows.map((row) => row.provider))
 }
 
@@ -45,7 +46,7 @@ export function createRuntimeUsageLimits(): UsageLimitsService {
     now: Date.now,
     publish: (channel, payload) => getRuntime().events.publish(channel, payload),
     describe: () => describeConfiguredProviders({ recentProviders }),
-    estimate: (now) => (isDatabaseOpen() ? estimateUsageByProvider(getSqlite(), now) : new Map()),
+    estimate: createUsageEstimator(() => (isDatabaseOpen() ? getSqlite() : null)),
     statePath: join(getRuntime().host.paths.data, "usage-limits.json"),
     log: (line) => console.log(line),
   })
@@ -257,7 +258,7 @@ export function modelLimit(providerId: string, modelId: string | null | undefine
 export async function engineHeadroom(providers: readonly string[]): Promise<Map<string, EngineHeadroom>> {
   const result = new Map<string, EngineHeadroom>()
   if (!service) return result
-  const overview = await service.overview().catch(() => null)
+  const overview = await service.overview({ estimate: false }).catch(() => null)
   for (const provider of providers) {
     const limit = providerLimit(provider)
     const entry = limitsForProvider(overview, provider)

@@ -262,7 +262,9 @@ export function createFinanceService(database: () => Db = getDatabase, now: () =
     },
 
     restoreTransaction(id: string) {
-      transaction(id, { includeDeleted: true })
+      // A second «undo» (double press, another device) must not apply the amount to the balance again.
+      const current = transaction(id, { includeDeleted: true })
+      if (!current.deletedAt) return current
       const row = database().update(financeTransactions).set({ deletedAt: null, updatedAt: new Date(now()) })
         .where(eq(financeTransactions.id, id)).returning().get()
       shift(null, effect(row))

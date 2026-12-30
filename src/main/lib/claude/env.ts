@@ -251,6 +251,9 @@ export function buildClaudeEnv(options?: {
     env.PATH = shellPath
   }
 
+  // The server sends the SDK's own debug lines to memory (src/server/child-env.ts): an agent keeps its own file.
+  delete env.CLAUDE_CODE_DEBUG_LOGS_DIR
+
   // 2b. Strip sensitive keys again (process.env may have re-added them)
   // This ensures ANTHROPIC_API_KEY from dev's shell doesn't override OAuth in dev mode
   // Added by Sergey Bunas for dev purposes

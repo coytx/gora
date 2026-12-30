@@ -19,6 +19,7 @@ vi.mock("../../runs/registry", () => ({
     getInput: () => null,
     findByClientMessageId: (_sub: string, cid: string) => fake.byClient.get(cid) ?? null,
     listChildren: () => [],
+    activeForSubChat: () => null,
     cancelReasonOf: () => null,
     cancel: () => true,
     whenFinished: (id: string) => Promise.resolve(fake.runs.get(id)),
@@ -30,6 +31,35 @@ vi.mock("../../runs/registry", () => ({
     },
   }),
 }))
+// The real follow-up of background helpers, with its notes in memory; the Hub's notices are collected.
+vi.mock("../../subagents/parent-wake", async (original) => {
+  const real = await original<typeof import("../../subagents/parent-wake")>()
+  const { getRunRegistry } = await import("../../runs/registry")
+  const stored = new Map<string, string>()
+  const wake = real.createParentWake({
+    store: {
+      setJson: (key, value) => { stored.set(key, JSON.stringify(value)) },
+      remove: (key) => { stored.delete(key) },
+      listPrefix: (prefix) => [...stored].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value })),
+    },
+    registry: getRunRegistry,
+    handles: () => true,
+    mayWake: () => true,
+    lastText: () => "",
+    draining: () => false,
+    stopping: () => false,
+    tell: (_subChatId, ended) => {
+      if (!fake.hub) return false
+      for (const item of ended) fake.notices.push(real.hubHelperNotice(item))
+      return true
+    },
+    start: async () => "started",
+    gatherMs: 5,
+    retryMs: 5,
+    startedAt: 0,
+  })
+  return { ...real, parentWake: async () => wake, withParentWake: (use: (value: typeof wake) => void) => use(wake) }
+})
 vi.mock("../../trpc/routers/subagents", () => ({
   startSubagentRun: (input: any) => {
     const failed = input.provider === "kimi" || (input.provider === "claude-code" && fake.claudeFails)

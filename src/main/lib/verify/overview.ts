@@ -40,23 +40,24 @@ export interface Overview {
 }
 
 /** Ledger folders that belong to a project: by the project ids a task of it recorded, plus the repository of its path. */
-export function ledgerDirsForProject(profileRoot: string, projectId: string, projectPath: string | null): string[] {
+export async function ledgerDirsForProject(profileRoot: string, projectId: string, projectPath: string | null): Promise<string[]> {
   const out = new Set<string>()
   for (const dir of listLedgerDirs(profileRoot)) {
     try { if ((JSON.parse(readFileSync(join(dir, "meta.json"), "utf8")) as { projectIds?: string[] }).projectIds?.includes(projectId)) out.add(dir) } catch { /* no meta */ }
   }
   if (projectPath && existsSync(projectPath)) {
-    const info = repoInfo(projectPath)
+    const info = await repoInfo(projectPath)
     if (info) { const dir = join(profileRoot, "verify", info.key); if (existsSync(join(dir, "ledger.jsonl"))) out.add(dir) }
   }
   return [...out]
 }
 
-export function buildOverview(profileRoot: string, projectId: string, projectPath: string | null, now = Date.now()): Overview {
-  const dirs = ledgerDirsForProject(profileRoot, projectId, projectPath)
+export async function buildOverview(profileRoot: string, projectId: string, projectPath: string | null, now = Date.now()): Promise<Overview> {
+  const dirs = await ledgerDirsForProject(profileRoot, projectId, projectPath)
   const fp = realFingerprintDeps()
-  const head = projectPath && existsSync(projectPath) ? (() => { try { return fp.git(projectPath, ["rev-parse", "HEAD"]).trim() } catch { return "" } })() : ""
-  const loaded = projectPath && existsSync(projectPath) ? (() => { const info = repoInfo(projectPath); return info ? loadChecks(info.root) : null })() : null
+  const head = projectPath && existsSync(projectPath) ? await fp.git(projectPath, ["rev-parse", "HEAD"]).then((out) => out.trim(), () => "") : ""
+  const info = projectPath && existsSync(projectPath) ? await repoInfo(projectPath) : null
+  const loaded = info ? loadChecks(info.root) : null
   const defs = new Map((loaded?.file.checks ?? []).map((c) => [c.id, c]))
   const byId = new Map<string, OverviewRow>()
   const hitsAll = { hits: 0, savedMs: 0, tokensEst: 0, executed: 0 }
@@ -107,8 +108,8 @@ export function buildOverview(profileRoot: string, projectId: string, projectPat
 }
 
 /** The tail of an evidence log, by run id (never an arbitrary path). */
-export function readEvidenceTail(profileRoot: string, projectId: string, projectPath: string | null, runId: string, lines = 160): string | null {
-  for (const dir of ledgerDirsForProject(profileRoot, projectId, projectPath)) {
+export async function readEvidenceTail(profileRoot: string, projectId: string, projectPath: string | null, runId: string, lines = 160): Promise<string | null> {
+  for (const dir of await ledgerDirsForProject(profileRoot, projectId, projectPath)) {
     const ledger = openLedger(dir)
     const rec = ledger.byRunId(runId)
     if (!rec) continue

@@ -65,7 +65,7 @@ export const chat = {
     add: "Добавить",
     modelsNotFound: "Модели не найдены.",
     unavailable: "{name}: недоступно",
-    connectInSettings: "Подключите его в Настройки → Провайдеры.",
+    connectInSettings: "Подключите его: Настройки → Провайдеры и лимиты.",
     openSettings: "Открыть настройки",
     searchModel: "Поиск модели…",
     loadingModels: "Загружаю модели…",
@@ -192,9 +192,7 @@ export const chat = {
   },
   active: {
     prOpening: "Открываю GitHub, чтобы создать PR",
-    prCreateFailed: "Не удалось создать PR",
     syncedWithMain: "Ветка синхронизирована с main, PR можно влить",
-    syncFailed: "Не удалось синхронизировать с main",
     prMerged: "PR влит",
     prMergeFailed: "Не удалось влить PR",
     prConflicts: "В PR конфликты, синхронизируйте ветку с main",
@@ -976,7 +974,7 @@ export const chat = {
     changeModel: "Сменить модель",
   },
   openaiTransport: {
-    unavailable: "Подключение недоступно. Проверьте Настройки → Providers.",
+    unavailable: "Подключение недоступно. Проверьте Настройки → Провайдеры и лимиты.",
     pickModel: "Выберите модель подключения в меню моделей или настройках провайдера.",
     stopped: "Запрос остановлен",
     noRequest: "Не найден запрос для отправки.",

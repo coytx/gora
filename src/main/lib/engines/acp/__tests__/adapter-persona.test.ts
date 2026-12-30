@@ -71,7 +71,7 @@ vi.mock("../definitions", () => ({
   resumeSessionIdFor: (_e: unknown, _m: unknown, requested: string | undefined) => requested,
 }))
 vi.mock("../../../provider-availability", () => ({ getProviderRuntimeSecrets: vi.fn(async () => ({})) }))
-vi.mock("../../../subagents/managed-tools", () => ({ MANAGED_SUBAGENT_GUIDE: "MANAGED GUIDE", prepareManagedAcpTools: vi.fn(async () => ({})) }))
+vi.mock("../../../subagents/managed-tools", () => ({ MANAGED_SUBAGENT_GUIDE: "MANAGED GUIDE", HUB_SUBAGENT_GUIDE: "HUB GUIDE", prepareManagedAcpTools: vi.fn(async () => ({})) }))
 vi.mock("../../../life/mcp-server", () => ({ createLifeAcpTools: vi.fn(() => ({})), getAcpMcpToolTraceResolver: vi.fn(() => undefined) }))
 vi.mock("../../../project-orchestrator/tools", () => ({ createProjectAcpTools: vi.fn(() => ({})) }))
 vi.mock("../../../project-orchestrator/context", () => ({ buildProjectTurnContext: vi.fn(async () => "") }))

@@ -1,8 +1,8 @@
 import { useMemo, useState, type ComponentType } from "react"
 import { useAtomValue } from "jotai"
 import {
-  AppearanceIcon, Bug, ChevronLeft, ChevronRight, Cpu, DevicePhone, HardDrive, Info, Key, LayoutGrid, Laptop, Link2, Microphone, Plug, PreferencesIcon,
-  ProjectsIcon, Search, Server, Settings2, Smartphone, SkillsIcon, Telegram, Users, X,
+  AppearanceIcon, Bug, ChevronLeft, ChevronRight, Code, Cpu, DevicePhone, HardDrive, Info, Key, LayoutGrid, Laptop, Link2, Microphone, Plug, PreferencesIcon,
+  ProjectsIcon, Search, Server, Settings2, Smartphone, SkillsIcon, Telegram, Trash2, Users, X,
 } from "../../../../../icons/gora"
 import { useT } from "../../../../../lib/i18n"
 import { devToolsUnlockedAtom } from "../../../../../lib/atoms"
@@ -17,7 +17,7 @@ const ICONS: Record<string, Icon> = {
   "general:general": Settings2, "general:modules": LayoutGrid, "general:appearance": AppearanceIcon,
   "ai:providers": Plug, "ai:models": Cpu, "ai:local-models": HardDrive, "ai:phone-emulator": Smartphone, "ai:behavior": PreferencesIcon, "ai:mac": Laptop, "ai:voice": Microphone,
   "tools:extensions": SkillsIcon, "tools:secrets": Key, "tools:integrations": Link2, "tools:projects": ProjectsIcon,
-  "server:connection": Server, "server:team": Users, "server:devices": DevicePhone, "server:telegram": Telegram,
+  "server:connection": Server, "server:storage": Trash2, "server:api": Code, "server:team": Users, "server:devices": DevicePhone, "server:telegram": Telegram,
   "about:version": Info, "about:diagnostics": Bug,
 }
 
@@ -79,7 +79,7 @@ export function PhoneSettingsRoot() {
                 <span className="gora-st-copy">
                   <b>{s.label}</b>
                   <small className={devices && pending.requests > 0 ? "is-warn" : undefined}>
-                    {devices && pending.requests > 0 ? t("phoneServices.services.request", { count: pending.requests }) : s.description || groupLabel(s.group)}
+                    {devices && pending.requests > 0 ? t("phoneServices.services.request", { count: pending.requests }) : s.description || groupLabel(s.caption)}
                   </small>
                 </span>
                 <ChevronRight size={18} className="gora-sv-chev" />

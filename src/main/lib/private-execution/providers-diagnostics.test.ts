@@ -99,6 +99,16 @@ describe("private Codex failure metadata", () => {
     expect(diagnostic(error)).toMatchObject({ spawnErrno: "ENOENT", exitCode: -1, signal: "none" })
   })
 
+  it("takes Codex's notice about its switched-off code mode for no tool call, but no other notice", async () => {
+    const notice = "Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host`."
+    const answer = emit({ type: "item.completed", item: { type: "agent_message", text: "ok" } }) + emit({ type: "turn.completed", usage: { input_tokens: 7, output_tokens: 3 } })
+    const usage = vi.fn()
+    const instance = await adapter(emit({ type: "item.completed", item: { type: "error", message: notice } }) + answer)
+    expect(await instance.execute({ modelId: "exact-model", prompt: secret, signal: new AbortController().signal, onUsage: usage })).toBe("ok")
+    expect(usage).toHaveBeenCalledWith({ promptTokens: 7, completionTokens: 3 })
+    expect(diagnostic(await failure(emit({ type: "item.completed", item: { type: "error", message: "x" + notice } }) + answer))).toMatchObject({ toolRejected: true })
+  })
+
   it("preserves successful private output and ordinary error serialization", async () => {
     const instance = await adapter(emit({ type: "item.completed", item: { type: "agent_message", text: secret } }) + emit({ type: "turn.completed" }))
     expect(await instance.execute({ modelId: "exact", prompt: "fake input", signal: new AbortController().signal })).toBe(secret)

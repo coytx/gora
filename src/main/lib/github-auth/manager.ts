@@ -1,3 +1,6 @@
+import { readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { getRuntime } from "../../runtime"
 import {
   GITHUB_DEVICE_CODE_TTL_MS,
   GITHUB_HOST,
@@ -37,9 +40,16 @@ interface Identity {
   at: number
 }
 
+/** What the last check answered, kept across restarts so a screen never waits for GitHub. The login name only, never the token. */
+export interface GithubIdentityStore {
+  read(): { login: string; scopes: string[] } | null
+  write(identity: { login: string; scopes: string[] } | null): void
+}
+
 export interface GithubAuthDeps {
   runner?: GhRunner
   now?: () => number
+  store?: GithubIdentityStore
   /** Reports problems without secrets (the default logs to the console). */
   warn?: (message: string) => void
 }
@@ -56,6 +66,12 @@ export class GithubAuthManager {
   private readonly warn: (message: string) => void
   private attempt: Attempt | null = null
   private identity: Identity | null = null
+  /** When GitHub (or gh itself) last gave a definite answer; null before the first one. */
+  private checkedAt: number | null = null
+  /** Why the last check could not say who is signed in. */
+  private checkError: GithubAuthErrorCode | null = null
+  private restored = false
+  private readonly store: GithubIdentityStore | null
   private probing: Promise<Identity | null> | null = null
   private available = true
   private lastError: GithubAuthErrorCode | null = null
@@ -64,6 +80,7 @@ export class GithubAuthManager {
   constructor(deps: GithubAuthDeps = {}) {
     this.runner = deps.runner ?? createGhRunner()
     this.now = deps.now ?? Date.now
+    this.store = deps.store ?? null
     this.warn = deps.warn ?? ((message) => console.warn(`[github-auth] ${message}`))
   }
 
@@ -79,6 +96,7 @@ export class GithubAuthManager {
         url: attempt.url,
         expiresAt: attempt.expiresAt,
         error: null,
+        checking: false,
       }
     }
     return {
@@ -89,19 +107,38 @@ export class GithubAuthManager {
       code: null,
       url: null,
       expiresAt: null,
-      error: this.lastError ?? (this.available ? null : "notInstalled"),
+      error: this.lastError ?? (this.available ? this.checkError : "notInstalled"),
+      checking: this.probing !== null,
     }
+  }
+
+  private remember(identity: Identity | null): void {
+    const before = this.identity
+    this.identity = identity
+    if (before?.login !== identity?.login || before?.scopes.join() !== identity?.scopes.join()) {
+      try { this.store?.write(identity ? { login: identity.login, scopes: identity.scopes } : null) } catch { /* the next check fills it again */ }
+    }
+  }
+
+  private restore(): void {
+    if (this.restored) return
+    this.restored = true
+    try {
+      const saved = this.store?.read()
+      if (saved && !this.identity) this.identity = { ...saved, at: 0 }
+    } catch { /* unreadable: the check answers */ }
   }
 
   /** One `gh api -i user`: the login and the token's scopes, or null when nobody is signed in. */
   private probe(force: boolean): Promise<Identity | null> {
-    if (!force && this.identity && this.now() - this.identity.at < IDENTITY_TTL_MS) return Promise.resolve(this.identity)
+    if (!force && this.checkedAt !== null && this.now() - this.checkedAt < IDENTITY_TTL_MS) return Promise.resolve(this.identity)
     if (this.probing) return this.probing
     this.probing = (async () => {
       const result = await this.runner.run(["api", "-i", "--hostname", GITHUB_HOST, "user"], { timeoutMs: 20_000 })
       if (result.missing) {
         this.available = false
-        this.identity = null
+        this.checkedAt = this.now()
+        this.remember(null)
         return null
       }
       this.available = true
@@ -110,19 +147,26 @@ export class GithubAuthManager {
         try {
           const login = (JSON.parse(body) as { login?: unknown }).login
           if (typeof login === "string" && login) {
-            this.identity = { login, scopes: parseScopesHeader(headers), at: this.now() }
+            this.checkedAt = this.now()
+            this.checkError = null
+            this.remember({ login, scopes: parseScopesHeader(headers), at: this.now() })
             return this.identity
           }
         } catch {
           // Falls through: an answer without a login is no login.
         }
       }
-      // A network failure keeps what was known; "not logged in" / 401 clears it.
+      // A network failure keeps what was known; "not logged in" clears it, and a refused token says so.
       const text = result.stderr + result.stdout
-      if (result.timedOut || (result.code !== 0 && !/not logged in|gh auth login|HTTP 401|Bad credentials|GH_TOKEN/i.test(text) && this.identity)) {
+      const refused = /HTTP 401|Bad credentials/i.test(text)
+      if (result.timedOut || result.code === 0 || (!refused && !/not logged in|gh auth login|GH_TOKEN/i.test(text))) {
+        // Not a definite answer (no network, or a success nobody could read): the next look asks again.
+        this.checkError = this.identity ? null : "offline"
         return this.identity
       }
-      this.identity = null
+      this.checkedAt = this.now()
+      this.checkError = refused && (this.identity || this.checkError === "revoked") ? "revoked" : null
+      this.remember(null)
       return null
     })().finally(() => {
       this.probing = null
@@ -130,9 +174,38 @@ export class GithubAuthManager {
     return this.probing
   }
 
+  /** Answers at once with what is known and checks behind it (`checking`); only the very first look waits for GitHub. */
   async status(): Promise<GithubAuthView> {
-    if (!this.attempt) await this.probe(false)
+    if (this.attempt) return this.view()
+    this.restore()
+    const probe = this.probe(false)
+    if (!this.identity && this.checkedAt === null && !this.checkError) await probe
     return this.view()
+  }
+
+  /** The signed-in account for an action that needs it, or null. */
+  async login(): Promise<string | null> {
+    this.restore()
+    return (this.identity ?? await this.probe(false))?.login ?? null
+  }
+
+  /** GitHub refused the login in the middle of an action: the next look must not say «вошли». */
+  recheck(): void {
+    this.checkedAt = null
+    void this.probe(true)
+  }
+
+  /** The signed-in account's organisations (empty when GitHub does not answer). */
+  async listOwners(): Promise<string[]> {
+    const login = await this.login()
+    if (!login) return []
+    return [login, ...await this.listOrgs()]
+  }
+
+  private async listOrgs(): Promise<string[]> {
+    const result = await this.runner.run(["api", "--hostname", GITHUB_HOST, "--paginate", "user/orgs", "--jq", ".[].login"], { timeoutMs: 30_000 })
+    if (result.code !== 0) return []
+    return result.stdout.split("\n").map((line) => line.trim()).filter((line) => /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(line)).slice(0, MAX_ORGS)
   }
 
   async start(): Promise<GithubAuthView> {
@@ -248,7 +321,9 @@ export class GithubAuthManager {
     this.lastError = null
     const result = await this.runner.run(["auth", "logout", "--hostname", GITHUB_HOST], { timeoutMs: 20_000 })
     if (result.missing) this.available = false
-    this.identity = null
+    this.checkedAt = this.now()
+    this.checkError = null
+    this.remember(null)
     this.repos = null
     if (result.code !== 0 && !result.missing && !/not logged in|no accounts/i.test(result.stderr)) this.lastError = "failed"
     return this.view()
@@ -259,10 +334,7 @@ export class GithubAuthManager {
     if (!force && this.repos && this.now() - this.repos.at < REPOS_TTL_MS) return this.repos.list
     const fields = "nameWithOwner,isPrivate,updatedAt,description"
     const own = this.runner.run(["repo", "list", "--limit", "200", "--json", fields], { timeoutMs: 60_000 })
-    const orgsResult = await this.runner.run(["api", "--hostname", GITHUB_HOST, "--paginate", "user/orgs", "--jq", ".[].login"], { timeoutMs: 30_000 })
-    const orgs = orgsResult.code === 0
-      ? orgsResult.stdout.split("\n").map((line) => line.trim()).filter((line) => /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(line)).slice(0, MAX_ORGS)
-      : []
+    const orgs = await this.listOrgs()
     const results = await Promise.all([
       own,
       ...orgs.map((org) => this.runner.run(["repo", "list", org, "--limit", "200", "--json", fields], { timeoutMs: 60_000 })),
@@ -281,5 +353,21 @@ export class GithubAuthManager {
 
 let shared: GithubAuthManager | null = null
 export function getGithubAuthManager(): GithubAuthManager {
-  return (shared ??= new GithubAuthManager())
+  return (shared ??= new GithubAuthManager({ store: fileIdentityStore() }))
+}
+
+/** `<data>/github-identity.json`: the login name and its scopes. */
+function fileIdentityStore(): GithubIdentityStore {
+  const path = () => join(getRuntime().host.paths.data, "github-identity.json")
+  return {
+    read: () => {
+      const saved = JSON.parse(readFileSync(path(), "utf8")) as { login?: unknown; scopes?: unknown }
+      if (typeof saved.login !== "string" || !saved.login) return null
+      return { login: saved.login, scopes: Array.isArray(saved.scopes) ? saved.scopes.filter((scope): scope is string => typeof scope === "string") : [] }
+    },
+    write: (identity) => {
+      if (!identity) { rmSync(path(), { force: true }); return }
+      writeFileSync(path(), JSON.stringify(identity))
+    },
+  }
 }

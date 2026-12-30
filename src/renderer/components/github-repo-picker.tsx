@@ -1,25 +1,26 @@
 /**
  * «Из GitHub» in «Новый проект»: the owner's repositories (and their organisations') with search; one click clones
- * the repository through the same `projects.createNew {git}` path as «Из Git». Needs the GitHub sign-in of Settings.
+ * the repository through the same `projects.createNew {git}` path as «Из Git». Not signed in: the sign-in opens right here.
  */
 import { useMemo, useState } from "react"
 import { Loader2, Lock, RefreshCw } from "../icons/gora"
 import { IconAction } from "./ui/icon-action"
 import { Input } from "./ui/input"
-import { filterRepos, type GithubAuthView, type GithubRepo } from "../../shared/github-auth"
+import { filterRepos, type GithubRepo } from "../../shared/github-auth"
+import { GithubSignIn } from "../features/github/github-sign-in"
+import { useGithubSignIn } from "../features/github/use-github-sign-in"
 import { useT, formatDate } from "../lib/i18n"
 import { trpc } from "../lib/trpc"
 
 export function GithubRepoPicker({ active, disabled, onClone }: { active: boolean; disabled: boolean; onClone: (repo: GithubRepo) => void }) {
   const t = useT()
   const [query, setQuery] = useState("")
-  const status = trpc.githubAuth.status.useQuery(undefined, { enabled: active, retry: false })
-  const signedIn = (status.data as GithubAuthView | undefined)?.phase === "signedIn"
+  const signIn = useGithubSignIn(active)
+  const signedIn = signIn.view?.phase === "signedIn"
   const repos = trpc.githubAuth.repos.useQuery(undefined, { enabled: active && signedIn, retry: false })
   const list = useMemo(() => filterRepos((repos.data as GithubRepo[] | undefined) ?? [], query), [repos.data, query])
 
-  if (status.isLoading) return <p role="status" className="flex items-center gap-2 text-meta text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{t("githubAuth.repos.loading")}</p>
-  if (!signedIn) return <p role="status" className="text-body text-muted-foreground" data-github-need-login>{t("githubAuth.repos.needLogin")}</p>
+  if (!signedIn) return <GithubSignIn signIn={signIn} reason={t("githubAuth.repos.needLogin")} disabled={disabled} />
   return (
     <div className="space-y-2" data-github-repos>
       <div className="flex items-center gap-2">

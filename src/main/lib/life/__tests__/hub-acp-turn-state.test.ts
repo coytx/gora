@@ -14,11 +14,13 @@ import {
   modeFingerprint,
   planAcpHubTurn,
   readAcpTurnState,
+  unconfirmedTurnState,
   writeAcpTurnState,
   type AcpHubContext,
   type AcpHubTurnState,
 } from "../hub-acp-turn-state"
 import { DEFAULT_CHAT_MODE_ID } from "../chat-modes"
+import { buildHubSystemPrompt } from "../hub-prompt"
 
 let sqlite: Database.Database
 beforeEach(() => {
@@ -200,5 +202,99 @@ describe("stored record", () => {
     expect(reloaded.planAcpHubTurn({ hub: hubWith(arsen), sessionId: "sess-1", fresh: false, prior }).block).toBeNull()
     clearAcpTurnState("s1", sqlite)
     expect(readAcpTurnState("s1", sqlite)).toBeNull()
+  })
+})
+
+describe("a Claude session: the system prompt never carries these parts", () => {
+  const LOCK = "## Телефон заблокирован\nТолько простое."
+  const RECALL = "## Relevant memory\n\n### Past experiences\n- [success] старый вопрос — старый ответ\n\n### Memory graph\n- (fact) Любит чай"
+  type Turn = { sessionId?: string; fresh?: boolean; phone?: typeof phone; locked?: boolean }
+  const plan = (hub: AcpHubContext, o: Turn = {}) => planAcpHubTurn({
+    hub, sessionId: o.fresh ? undefined : o.sessionId ?? "c1", fresh: o.fresh ?? false, deviceContext: o.phone,
+    prior: readAcpTurnState("h", sqlite), inMessage: true, lockedRules: o.locked ? LOCK : null,
+  })
+  const say = (hub: AcpHubContext, o: Turn = {}) => {
+    const made = plan(hub, o)
+    writeAcpTurnState("h", { ...made.next, sessionId: o.sessionId ?? "c1" }, sqlite)
+    return made.block
+  }
+
+  it("the stable system prompt has no digest, recall, personality or phone rules", () => {
+    const prompt = buildHubSystemPrompt({ mode: arsen, digest, evoBlock: RECALL, graphHints: "- [fact] Любит чай", deviceContext: phone, partsInTurn: true })
+    expect(prompt).not.toContain("## Today digest")
+    expect(prompt).not.toContain("Зарядка")
+    expect(prompt).not.toContain("Любит чай")
+    expect(prompt).not.toContain("Арсен")
+    expect(prompt).not.toContain("## Телефон пользователя")
+    expect(prompt).toContain("## Current context")
+  })
+
+  it("a fresh session gets everything: the recall uncut, no word about an earlier personality", () => {
+    const long = `${RECALL}\n${Array.from({ length: 60 }, (_, i) => `- (fact) факт номер ${i} ${"x".repeat(40)}`).join("\n")}`
+    const block = say(hubWith(base, { evoBlock: long, graphHints: "- [fact] Любит чай" }), { fresh: true, phone })!
+    expect(block).toContain("## Today digest\n```json")
+    expect(block).not.toContain("обновлено")
+    expect(block).toContain("## Телефон пользователя")
+    expect(block).toContain("факт номер 59")
+    expect(block).toContain("## Graph hints")
+    expect(block).not.toContain("Active chat mode")
+  })
+
+  it("a fresh session in a personality gets its instructions", () => {
+    expect(say(hubWith(arsen), { fresh: true })).toContain(ARSEN_PROMPT)
+  })
+
+  it("later turns: nothing when nothing changed, else only what changed", () => {
+    say(hubWith(base, { evoBlock: RECALL }), { fresh: true })
+    expect(say(hubWith(base, { evoBlock: RECALL }))).toBeNull()
+    const block = say(hubWith(base, { evoBlock: `${RECALL}\n- (fact) Кота зовут Бублик` }))!
+    expect(block).toContain("Кота зовут Бублик")
+    expect(block).not.toContain("Любит чай")
+    expect(block).not.toContain("Today digest")
+  })
+
+  it("a new fact is not crowded out by the records of earlier turns", () => {
+    say(hubWith(base), { fresh: true })
+    const experiences = Array.from({ length: 8 }, (_, i) => `- [success] вопрос ${i} — ${"y".repeat(200)}`).join("\n")
+    const memories = Array.from({ length: 6 }, (_, i) => `- (memory) обмен ${i}: ${"z".repeat(200)}`).join("\n")
+    const block = say(hubWith(base, { evoBlock: `## Relevant memory\n\n### Past experiences\n${experiences}\n\n### Memory graph\n${memories}\n- (fact) Кота зовут Бублик` }))!
+    expect(block).toContain("Кота зовут Бублик")
+    expect(block.length).toBeLessThan(900)
+  })
+
+  it("a lock-screen turn carries its rules and no memory; the next unlocked turn says it is over", () => {
+    say(hubWith(base, { evoBlock: RECALL }), { fresh: true, phone })
+    const locked = deviceContextSchema.parse({ ...phone, locked: true })
+    const quiet: AcpHubContext = { mode: base, digest: { habitsDue: [], diaryStreak: 0, followUpsDue: [] }, evoBlock: "", graphHints: "" }
+    const first = say(quiet, { phone: locked, locked: true })!
+    expect(first).toContain(LOCK)
+    expect(first).not.toContain("Today digest")
+    expect(say(quiet, { phone: locked, locked: true })).toContain(LOCK)
+    const after = say(hubWith(base, { evoBlock: RECALL }), { phone })!
+    expect(after).toContain("Телефон разблокирован")
+    expect(after).toContain("device_action")
+    expect(after).not.toContain("Today digest")
+    expect(say(hubWith(base, { evoBlock: RECALL }), { phone })).toBeNull()
+  })
+
+  it("a session a lock-screen turn started gets digest and memory with the first unlocked turn", () => {
+    say(hubWith(base), { fresh: true, locked: true })
+    const block = say(hubWith(base, { evoBlock: RECALL }))!
+    expect(block).toContain("Today digest")
+    expect(block).toContain("Любит чай")
+    expect(block).toContain("старый вопрос")
+  })
+
+  it("a turn the model did not answer sends its changes again, also when the value went back", () => {
+    say(hubWith(base, { evoBlock: RECALL }), { fresh: true })
+    const prior = readAcpTurnState("h", sqlite)!
+    const failed = plan(hubWith(arsen, { evoBlock: `${RECALL}\n- (fact) Кота зовут Бублик` }))
+    writeAcpTurnState("h", unconfirmedTurnState(prior, failed.next), sqlite)
+    const again = plan(hubWith(arsen, { evoBlock: `${RECALL}\n- (fact) Кота зовут Бублик` })).block!
+    expect(again).toContain(ARSEN_PROMPT)
+    expect(again).toContain("Кота зовут Бублик")
+    expect(again).not.toContain("Today digest")
+    // Back to the old personality before the retry: the session may have read the other one.
+    expect(plan(hubWith(base, { evoBlock: RECALL })).block).toContain("default Gora")
   })
 })

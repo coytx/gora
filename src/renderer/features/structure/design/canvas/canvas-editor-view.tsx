@@ -23,6 +23,8 @@ import { BottomBar, type Tool } from "./bottom-bar"
 import { BoardChecks, BoardPanel, Inspector } from "./inspector"
 import { LayersPanel } from "./layers-panel"
 import { distanceMarks, type Mark } from "./measure"
+import { boardOps, NativeBoards, type NativeDrag } from "./native-boards"
+import { firstDifference, reportShadow, timed } from "../../../../lib/native-core/report"
 import { RNodeView } from "./rnode-react"
 import { SectionFrames, SectionPanel, SectionsGlyph } from "./sections-ui"
 import { TreeCache, type DrawInputs } from "./tree-cache"
@@ -30,7 +32,7 @@ import { applyBindOp, applyLinkOp, bindOf, labelOfNode, overviewArrows, readLink
 import { DataPanel, type EndpointOption } from "./data-panel"
 import { LinksOverlay } from "./links-overlay"
 import { LinksPanel } from "./links-panel"
-import { alignNodes, canHold, copyNodes, deleteNodes, duplicateNodes, groupNodes, insertNode, isFlowNode, isVirtualId, makeNode, moveNodes, newId, pasteNodes, renameNode, revokeApproval, shiftOrder, topLevelIds, ungroupNode, unionOf, type AlignHow, type Clip, type ShapeKind } from "./tree-ops"
+import { canHold, copyNodes, isFlowNode, isVirtualId, newId, pasteNodes, revokeApproval, topLevelIds, unionOf, type AlignHow, type Clip, type ShapeKind } from "./tree-ops"
 
 export interface CanvasEditorViewProps {
   doc: CanvasDocument
@@ -166,6 +168,8 @@ interface DragGesture {
   clickId: string | null
   /** Alt held: the nodes are copied first and the copies are dragged. */
   alt: boolean
+  /** The Rust module's side of the gesture, when the switch is not «off». */
+  native?: NativeDrag | null
 }
 /** A pan; a finger that only tapped (`tap` set, never moved) selects what it touched instead. */
 interface PanGesture { k: "pan"; startX: number; startY: number; view: View; tap?: { id: string; boardId: string; title: boolean } | "none"; moved?: boolean }
@@ -337,8 +341,12 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
 
   // a board's drawing is built once per change it can show and only when the board is near the viewport (see TreeCache)
   const drawings = useRef<TreeCache | null>(null)
-  drawings.current ??= new TreeCache()
+  const native = useRef<NativeBoards | null>(null)
+  native.current ??= new NativeBoards()
+  drawings.current ??= new TreeCache(native.current)
+  useEffect(() => () => native.current?.free(), [])
   const inputs: DrawInputs = { boards: liveBoards, variables: doc.variables, theme, media: p.media, fonts: p.fonts }
+  const ops = boardOps(native.current, () => inputs)
   /** Work left for the next idle moment: boards to put into the page, drawings to bring up to date. */
   let waiting = 0
   let drawNow = REDRAWN_AT_ONCE
@@ -989,13 +997,28 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   }
 
   const applyDrag = (d: DragGesture, e: ReactPointerEvent<HTMLDivElement>) => {
-    let dx = e.clientX - d.startX, dy = e.clientY - d.startY
-    if (d.kind === "move" && e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0 }
-    const r = dragGesture(d.union, d.kind, dx, dy, view, d.frame, d.others, { disabled: e.metaKey || e.ctrlKey || !d.plain, keepRatio: e.shiftKey && d.kind !== "move", fromCenter: e.altKey && d.kind !== "move", min: 1 })
+    const screenX = e.clientX - d.startX, screenY = e.clientY - d.startY
+    const inTs = () => {
+      let dx = screenX, dy = screenY
+      if (d.kind === "move" && e.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0 }
+      const r = dragGesture(d.union, d.kind, dx, dy, view, d.frame, d.others, { disabled: e.metaKey || e.ctrlKey || !d.plain, keepRatio: e.shiftKey && d.kind !== "move", fromCenter: e.altKey && d.kind !== "move", min: 1 })
+      return { box: r.box, guides: r.guides, marks: d.plain ? distanceMarks(r.box, d.others, d.frame) : [] }
+    }
+    const inModule = () => d.native?.move(screenX, screenY, view.zoom, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey, alt: e.altKey }) ?? null
+    let r = native.current!.mode === "on" ? inModule() : null
+    if (!r) {
+      const mine = timed(inTs)
+      r = mine.value
+      if (native.current!.mode === "shadow") {
+        const theirs = timed(inModule)
+        if (theirs.value) reportShadow("dragMove", mine.ms, theirs.ms, firstDifference(mine.value, theirs.value))
+      }
+    }
     const next = applyItems(d.base, d.items, d.union, r.box, d.kind !== "move")
+    d.native?.mirror(next)
     setPreview(next)
     setGuides(r.guides.map((g) => ({ ...g, boardId: d.boardId })))
-    setMarks(d.plain ? distanceMarks(r.box, d.others, d.frame).map((m) => ({ ...m, boardId: d.boardId })) : [])
+    setMarks(r.marks.map((m) => ({ ...m, boardId: d.boardId })))
   }
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1029,12 +1052,13 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
         g.moved = true
         if (g.alt) {
           // Alt: the copies stay where the originals are, the copies are dragged
-          const dup = duplicateNodes(g.base, g.items.map((it) => it.id), { x: 0, y: 0 })
+          const dup = ops.duplicateNodes(g.base, g.items.map((it) => it.id), { x: 0, y: 0 })
           const ids = topLevelIds(g.base, g.items.map((it) => it.id))
           g.items = g.items.map((it) => ({ ...it, id: dup.ids[ids.indexOf(it.id)] ?? it.id }))
           g.base = dup.board
           select(g.items.map((it) => it.id), g.boardId)
         }
+        g.native = native.current!.dragStart({ board: g.base, kind: g.kind, items: g.items, frame: g.frame, others: g.others, plain: g.plain }, inputs)
       }
       applyDrag(g, e)
       return
@@ -1107,6 +1131,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
       return
     }
     if (g?.k === "drag") {
+      g.native?.end()
       const into = dropSection(g, preview)
       // a whole screen that was carried is placed, not edited: it keeps its approval and needs no «Сохранить»
       if (into !== undefined && preview) p.onPlace!([{ id: g.boardId, x: preview.header.x, y: preview.header.y, section: into }])
@@ -1120,10 +1145,9 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
       if (board && canEdit) {
         const dflt = g.kind === "TEXT" ? { w: 80, h: 20 } : g.kind === "FRAME" ? { w: 100, h: 100 } : { w: 100, h: 100 }
         const box = g.box && g.box.w >= 4 && g.box.h >= 4 ? g.box : { x: g.start.x - g.origin.x, y: g.start.y - g.origin.y, ...dflt }
-        const id = newId(board)
-        const node = makeNode(g.kind, box, t(`structure.designCanvasEditor.newName.${g.kind}`), id, g.parent)
-        const next = insertNode(board, node)
-        if (next !== board) { commit(next); select([id], g.boardId); if (g.kind === "TEXT") setEditing({ id, fresh: true }) }
+        const made = ops.insertShape(board, g.kind, box, t(`structure.designCanvasEditor.newName.${g.kind}`), g.parent)
+        const id = made.id
+        if (id) { commit(made.board); select([id], g.boardId); if (g.kind === "TEXT") setEditing({ id, fresh: true }) }
       }
       setTool("select")
     }
@@ -1143,8 +1167,8 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
   // ---- actions on the selection ----
   const ids = selNodes.map((r) => r.n.id)
   const afterStructure = (next: Board, pick: string[]) => { commit(next); select(pick) }
-  const doDelete = () => { if (!canEdit || !activeBoard) return; const next = deleteNodes(activeBoard, ids); if (next !== activeBoard) afterStructure(next, []) }
-  const doDuplicate = () => { if (!canEdit || !activeBoard) return; const r = duplicateNodes(activeBoard, ids); if (r.board !== activeBoard) afterStructure(r.board, r.ids) }
+  const doDelete = () => { if (!canEdit || !activeBoard) return; const next = ops.deleteNodes(activeBoard, ids); if (next !== activeBoard) afterStructure(next, []) }
+  const doDuplicate = () => { if (!canEdit || !activeBoard) return; const r = ops.duplicateNodes(activeBoard, ids); if (r.board !== activeBoard) afterStructure(r.board, r.ids) }
   const doCopy = (): boolean => { if (!activeBoard) return false; const c = copyNodes(activeBoard, ids); if (c) canvasClip = c; return !!c }
   const doPaste = () => {
     if (!canEdit || !activeBoard || !canvasClip) return
@@ -1153,10 +1177,10 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     const r = pasteNodes(activeBoard, canvasClip, into)
     if (r.board !== activeBoard) afterStructure(r.board, r.ids)
   }
-  const doGroup = () => { if (!canEdit || !activeBoard) return; const r = groupNodes(activeBoard, ids, t("structure.designCanvasEditor.newName.GROUP")); if (r.id) afterStructure(r.board, [r.id]) }
-  const doUngroup = () => { if (!canEdit || !activeBoard || ids.length !== 1) return; const r = ungroupNode(activeBoard, ids[0]!); if (r.ids.length) afterStructure(r.board, r.ids) }
-  const doAlign = (how: AlignHow) => edit((b) => alignNodes(b, ids, how))
-  const doOrder = (dir: 1 | -1) => edit((b) => shiftOrder(b, ids, dir))
+  const doGroup = () => { if (!canEdit || !activeBoard) return; const r = ops.groupNodes(activeBoard, ids, t("structure.designCanvasEditor.newName.GROUP")); if (r.id) afterStructure(r.board, [r.id]) }
+  const doUngroup = () => { if (!canEdit || !activeBoard || ids.length !== 1) return; const r = ops.ungroupNode(activeBoard, ids[0]!); if (r.ids.length) afterStructure(r.board, r.ids) }
+  const doAlign = (how: AlignHow) => edit((b) => ops.alignNodes(b, ids, how))
+  const doOrder = (dir: 1 | -1) => edit((b) => ops.shiftOrder(b, ids, dir))
   const doSelectAll = () => {
     if (!activeBoard) return
     const parent = primary?.parent ?? activeBoard.nodes[0]!.id
@@ -1170,7 +1194,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
       if (root) measured = measureBoxes(root, view.zoom)
     }
     opened.current.delete(activeBoard.header.id)
-    edit((b) => moveNodes(b, moving, parentId, index, measured))
+    edit((b) => ops.moveNodes(b, moving, parentId, index, measured))
   }
 
   // ---- keys ----
@@ -1289,7 +1313,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
     const cur = editing
     setEditing(null)
     if (!cur || value === null || !activeBoard) return
-    if (cur.fresh && value.trim() === "") { const next = deleteNodes(activeBoard, [cur.id]); if (next !== activeBoard) { commit(next); select([]) } return }
+    if (cur.fresh && value.trim() === "") { const next = ops.deleteNodes(activeBoard, [cur.id]); if (next !== activeBoard) { commit(next); select([]) } return }
     edit((b) => setText(b, cur.id, value))
   }
 
@@ -1384,7 +1408,7 @@ export function CanvasEditorView(p: CanvasEditorViewProps) {
                       onSelect={(id, additive) => { if (additive && sel.length && selectedBoardId) select(sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]); else select([id], selectedBoardId) }}
                       onToggleVisible={(id, visible) => edit((x) => setFields(x, id, { visible }))}
                       onToggleLock={(id, locked) => edit((x) => setFields(x, id, { locked }))}
-                      onRename={(id, name) => edit((x) => renameNode(x, id, name))}
+                      onRename={(id, name) => edit((x) => ops.renameNode(x, id, name))}
                       onMove={onMoveLayers}
                     />
                   ) : null}

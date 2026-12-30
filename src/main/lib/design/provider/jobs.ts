@@ -35,13 +35,13 @@ class Gate {
 
 export function createDesignJobs(deps: JobsDeps) {
   const now = deps.now ?? Date.now
-  type Job = { cancelled: boolean; pluginId: string; timer: ReturnType<typeof setTimeout> | null; wake: () => void }
+  type Job = { cancelled: boolean; pluginId: string; timer: ReturnType<typeof setTimeout> | null; wake: () => void; lateFailures: Map<number, number> }
   const running = new Map<string, Job>()
   const gates = new Map<string, Gate>()
   const gate = (pluginId: string) => { let item = gates.get(pluginId); if (!item) { item = new Gate(deps.maxConcurrent ?? 4); gates.set(pluginId, item) } return item }
   const settledHooks: Array<(root: string, genId: string, meta: GenMeta) => void> = deps.onSettled ? [deps.onSettled] : []
 
-  async function step(root: string, genId: string, job: { cancelled: boolean }): Promise<boolean> {
+  async function step(root: string, genId: string, job: Pick<Job, "cancelled" | "lateFailures">): Promise<boolean> {
     const meta = await readMeta(root, genId)
     if (!meta || meta.state !== "pending") return true
     const provider = await deps.provider(meta.plugin)
@@ -73,8 +73,13 @@ export function createDesignJobs(deps: JobsDeps) {
           }
           await settle(root, genId, direction.index, { state: "ready" })
         } catch (error) {
-          // A hiccup of the network or the plugin: try again at the next tick (the timeout ends it).
+          // A hiccup of the network or the plugin: try again at the next tick. A call that still fails after the timeout ends here,
+          // or it would be polled for ever and hold a place among the pending; one failure is not enough to drop a paid result.
           log.warn(`poll ${genId}/${direction.index}: ${error instanceof Error ? error.message : String(error)}`)
+          if (!expired) return
+          const late = (job.lateFailures.get(direction.index) ?? 0) + 1
+          job.lateFailures.set(direction.index, late)
+          if (late >= 3) await settle(root, genId, direction.index, { state: "failed", error: "timed out" })
         }
       })
     }
@@ -99,7 +104,7 @@ export function createDesignJobs(deps: JobsDeps) {
   function ensure(root: string, genId: string, pluginId: string): void {
     const key = `${root}\0${genId}`
     if (running.has(key)) return
-    const job: Job = { cancelled: false, pluginId, timer: null, wake: () => undefined }
+    const job: Job = { cancelled: false, pluginId, timer: null, wake: () => undefined, lateFailures: new Map() }
     running.set(key, job)
     const loop = async () => {
       try {

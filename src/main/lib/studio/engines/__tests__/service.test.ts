@@ -291,6 +291,25 @@ describe("the attached speech server", () => {
     expect(docker.containers.size).toBe(0)
   })
 
+  it("TinyASR is attached beside it, first for transcription, and does not exist without its address", async () => {
+    engines.dispose()
+    sim = engineSim()
+    sim.routes.push({
+      match: (m, p) => m === "GET" && p === "/v1/models",
+      reply: () => ({ json: { data: [{ id: "tinyasr", task: "automatic-speech-recognition", language: ["en", "ru", "uk"] }] } }),
+    })
+    const env = { GORA_VOICE_LOCAL_URL: "http://gora-speech:8000", GORA_VOICE_TINYASR_URL: "http://gora-tinyasr:8000" }
+    engines = createStudioEngines(baseDeps(profile.dir, fakeDocker(), sim.fetch, { env }))
+    expect((await engines.overview()).engines[0]).toMatchObject({ id: "tinyasr", state: "ready", runtime: "attach" })
+    expect((await engines.models("transcript", "server"))[0]).toMatchObject({ id: "tinyasr/tinyasr", label: "TinyASR", local: { license: "Apache-2.0", commercialOk: true } })
+    expect((await engines.acquire("tinyasr")).baseUrl).toBe("http://gora-tinyasr:8000")
+    engines.setVoiceServerHidden(true)
+    expect((await engines.models("transcript", "server")).map((m) => m.id)).toEqual(["tinyasr/tinyasr"])
+    engines.dispose()
+    engines = createStudioEngines(baseDeps(profile.dir, fakeDocker(), sim.fetch, { env: { GORA_VOICE_LOCAL_URL: "http://gora-speech:8000" } }))
+    expect((await engines.overview()).engines.map((e) => e.id)).not.toContain("tinyasr")
+  })
+
   it("can be hidden from Студия, and is absent when GORA_VOICE_LOCAL_URL is unset", async () => {
     engines.dispose()
     docker = fakeDocker()

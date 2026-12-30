@@ -53,6 +53,8 @@ export interface GitChangesStatus {
 	pushCount: number; // Commits to push to tracking branch
 	pullCount: number; // Commits to pull from tracking branch
 	hasUpstream: boolean; // Whether branch has an upstream tracking branch
+	/** The git service `origin` points at ("github.com"); null when the project has no address to send to. */
+	remoteHost?: string | null;
 	/** The folder is not a git repository (an empty or plain project folder): nothing to compare. */
 	notARepo?: boolean;
 }

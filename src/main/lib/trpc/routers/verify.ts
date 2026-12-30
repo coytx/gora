@@ -38,13 +38,13 @@ export const verifyRouter = router({
     const project = projectOf(ctx, input.chatId)
     return buildOverview(profileRoot(), project.id, project.path ?? null)
   }),
-  evidenceTail: owner.input(z.object({ chatId, runId: z.string().min(1).max(100) }).strict()).query(({ ctx, input }) => {
+  evidenceTail: owner.input(z.object({ chatId, runId: z.string().min(1).max(100) }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.chatId)
-    return { text: readEvidenceTail(profileRoot(), project.id, project.path ?? null, input.runId) }
+    return { text: await readEvidenceTail(profileRoot(), project.id, project.path ?? null, input.runId) }
   }),
-  suggest: owner.input(z.object({ chatId }).strict()).query(({ ctx, input }) => {
+  suggest: owner.input(z.object({ chatId }).strict()).query(async ({ ctx, input }) => {
     const project = projectOf(ctx, input.chatId)
-    const info = project.path ? repoInfo(project.path) : null
+    const info = project.path ? await repoInfo(project.path) : null
     return info ? suggestChecks(info.root) : { yaml: "", detected: [] as string[] }
   }),
   invalidate: owner.input(z.object({ chatId, checkIds: z.array(z.string().max(80)).max(50) }).strict()).mutation(async ({ ctx, input }) => {

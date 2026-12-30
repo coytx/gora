@@ -19,6 +19,9 @@ import type { SidebarModel } from "./sidebar-model"
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 vi.mock("../../lib/i18n", () => ({ useT: () => (key: string, vars?: Record<string, unknown>) => (vars ? `${key}:${JSON.stringify(vars)}` : key) }))
+const { owner, openProjectPublish } = vi.hoisted(() => ({ owner: { is: true }, openProjectPublish: vi.fn() }))
+vi.mock("../structure/design/build/use-owner", () => ({ useIsOwner: () => owner.is }))
+vi.mock("../project-publish/publish-state", () => ({ openProjectPublish }))
 vi.mock("./rail-brand", () => ({ RailBrand: () => null }))
 vi.mock("../updates/update-indicator", () => ({ UpdateIndicator: () => null }))
 const requestSettingsExit = vi.hoisted(() => vi.fn(() => true))
@@ -81,7 +84,7 @@ const proj = (id: string, name: string, waiting: boolean, chatNames: string[] = 
 const menuItems = () => Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
 const menuItem = (label: string) => menuItems().find((item) => item.textContent === label)!
 const rightClick = (el: Element) => act(async () => { el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })) })
-const PROJECT_MENU = ["macDock.projects.menu.newChat", "shell.mainSidebar.pin", "shell.mainSidebar.projectSettings", "shell.mainSidebar.renameProject", "macDock.projects.menu.archive", "shell.mainSidebar.allSettings"]
+const PROJECT_MENU = ["macDock.projects.menu.newChat", "shell.mainSidebar.pin", "shell.mainSidebar.projectSettings", "publish.entry.menu", "shell.mainSidebar.renameProject", "macDock.projects.menu.archive", "shell.mainSidebar.allSettings"]
 const rowIds = () => Array.from(host.querySelectorAll(".gora-sb-row")).map((b) => b.getAttribute("data-id"))
 const modeButton = (mode: string) => host.querySelector(`.gora-sb-mode [data-mode="${mode}"]`) as HTMLButtonElement
 const miniButton = (mode: string) => host.querySelector(`.gora-sb-mini [data-mode="${mode}"]`) as HTMLButtonElement
@@ -360,6 +363,23 @@ describe("MainSidebar Space / Code", () => {
     expect(openProject).not.toHaveBeenCalled()
     await click(menuItem("shell.mainSidebar.projectSettings"))
     expect(appStore.get(projectQuickSettingsAtom)).toBe("p1")
+  })
+
+  it("«Публикация на GitHub» opens the publish window for that project; a member has no such entry", async () => {
+    model.current = codeModel()
+    appStore.set(rootViewAtom, "workspace")
+    await mount()
+    await rightClick(row("project:p3"))
+    await click(menuItem("publish.entry.menu"))
+    expect(openProjectPublish).toHaveBeenCalledWith("p3")
+    expect(openProject).not.toHaveBeenCalled()
+    owner.is = false
+    try {
+      await mount()
+      await rightClick(row("project:p3"))
+      expect(menuItem("publish.entry.menu")).toBeUndefined()
+      expect(menuItem("shell.mainSidebar.projectSettings")).toBeTruthy()
+    } finally { owner.is = true }
   })
 
   it("«Открыть все настройки» opens that project's page in Settings", async () => {

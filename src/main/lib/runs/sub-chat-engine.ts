@@ -10,6 +10,7 @@
  */
 import { sql } from "drizzle-orm"
 import { getDatabase } from "../db"
+import { transcriptsSync } from "../transcripts/store"
 import { isChatProviderId } from "../../../shared/provider-policy"
 import { isProjectTaskProvider } from "../project-orchestrator/types"
 
@@ -30,32 +31,6 @@ function latestRunProvider(subChatId: string, db: Database): string | null {
 }
 
 /**
- * SQLite parses the whole transcript to find the model (seconds for a huge one, on the server's only JS thread),
- * so the answer is kept until the transcript or the run's provider changes.
- */
-const namedModels = new WeakMap<Database, Map<string, { key: string; model: string | null }>>()
-
-/** The model (the picker id, e.g. "opus") the newest user message names for `provider`. */
-function modelNamedFor(subChatId: string, provider: string, db: Database): string | null {
-  const head = db.get<{ revision: number | null } | undefined>(sql`SELECT message_revision AS revision FROM sub_chats WHERE id = ${subChatId}`)
-  const key = `${head?.revision ?? 0}\0${provider}`
-  let known = namedModels.get(db)
-  if (!known) namedModels.set(db, (known = new Map()))
-  const hit = known.get(subChatId)
-  if (hit?.key === key) return hit.model
-  const message = db.get<{ model: unknown } | undefined>(sql`
-    SELECT json_extract(m.value, '$.metadata.model') AS model
-    FROM sub_chats s, json_each(CASE WHEN json_valid(s.messages) THEN s.messages ELSE '[]' END) m
-    WHERE s.id = ${subChatId}
-      AND json_extract(m.value, '$.role') = 'user'
-      AND json_extract(m.value, '$.metadata.provider') = ${provider}
-    ORDER BY CAST(m.key AS INTEGER) DESC LIMIT 1`)
-  const model = typeof message?.model === "string" && message.model ? message.model : null
-  known.set(subChatId, { key, model })
-  return model
-}
-
-/**
  * `row` with the engine of its latest run when its stored provider disagrees
  * with it. Rows without a stored provider keep reading the engine from their
  * messages, as before.
@@ -68,7 +43,7 @@ export function withRunEngine<T extends { id: string; provider: string | null; m
   try {
     const provider = latestRunProvider(row.id, db)
     if (!provider || provider === row.provider) return row
-    return { ...row, provider, model: modelNamedFor(row.id, provider, db) }
+    return { ...row, provider, model: transcriptsSync().modelNamed(row.id, provider, db) }
   } catch {
     return row
   }

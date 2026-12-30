@@ -42,6 +42,8 @@ import { isWebBuild } from "../../../lib/utils/platform"
 import { diffViewModeAtom } from "../../agents/ui/agent-diff-view-shared"
 import type { AgentDiffViewRef } from "../../agents/ui/agent-diff-view"
 import { usePushAction } from "../../changes/hooks/use-push-action"
+import { openProjectPublish } from "../../project-publish/publish-state"
+import { showGitError } from "../../project-publish/show-git-error"
 import { PRIcon } from "../../changes/components/pr-icon"
 import { branchLine } from "./changes-model"
 
@@ -68,6 +70,10 @@ export interface ChangesGitBarProps {
   pushCount?: number
   pullCount?: number
   hasUpstream?: boolean
+  /** The git service the project sends to; null: it is not published anywhere yet */
+  remoteHost?: string | null
+  /** Set for the owner only: «Опубликовать» and the errors open the project's GitHub window */
+  publishProjectId?: string | null
   aheadOfDefault?: number
   behindDefault?: number
   hasChanges: boolean
@@ -93,6 +99,8 @@ export const ChangesGitBar = memo(function ChangesGitBar({
   pushCount = 0,
   pullCount = 0,
   hasUpstream = true,
+  remoteHost,
+  publishProjectId = null,
   aheadOfDefault = 0,
   behindDefault = 0,
   hasChanges,
@@ -122,27 +130,28 @@ export const ChangesGitBar = memo(function ChangesGitBar({
 
   const openInFinder = trpc.external.openInFinder.useMutation()
   const openInApp = trpc.external.openInApp.useMutation()
+  const fail = (error: { message: string }) => showGitError(error.message, { projectId: publishProjectId, remoteHost })
   const fetchMutation = trpc.changes.fetch.useMutation({
     onSuccess: () => {
       refetchBranches()
       onRefresh?.()
       toast.success(t("macDock.git.fetched"))
     },
-    onError: (error) => toast.error(t("macDock.git.fetchFailed", { message: error.message })),
+    onError: fail,
   })
   const pullMutation = trpc.changes.pull.useMutation({
     onSuccess: () => onRefresh?.(),
-    onError: (error) => toast.error(t("macDock.git.pullFailed", { message: error.message })),
+    onError: fail,
   })
   const forcePushMutation = trpc.changes.forcePush.useMutation({
     onSuccess: () => onRefresh?.(),
-    onError: (error: { message: string }) => toast.error(t("macDock.git.forcePushFailed", { message: error.message })),
+    onError: fail,
   })
   const mergeFromDefault = trpc.changes.mergeFromDefault.useMutation({
     onSuccess: () => onRefresh?.(),
-    onError: (error: { message: string }) => toast.error(t("macDock.git.mergeFailed", { message: error.message })),
+    onError: fail,
   })
-  const { push, isPending: isPushing } = usePushAction({ worktreePath, hasUpstream, onSuccess: onRefresh })
+  const { push, isPending: isPushing } = usePushAction({ worktreePath, hasUpstream, projectId: publishProjectId, remoteHost, onSuccess: onRefresh })
 
   const copyBranch = useCallback(() => {
     if (!currentBranch) return
@@ -162,8 +171,11 @@ export const ChangesGitBar = memo(function ChangesGitBar({
     if (ok) forcePushMutation.mutate({ worktreePath })
   }, [forcePushMutation, worktreePath, t])
 
-  const canPush = !hasUpstream || (pushCount > 0 && pullCount === 0)
-  const showPrCreate = hasUpstream && !pr && !isDefaultBranch
+  // `undefined` is an older server that does not say: treated as linked, as before
+  const unlinked = remoteHost === null
+  const canPush = !unlinked && (!hasUpstream || (pushCount > 0 && pullCount === 0))
+  // A pull request opens on GitHub only
+  const showPrCreate = hasUpstream && !pr && !isDefaultBranch && (remoteHost === undefined || remoteHost === "github.com")
   const prBlock =
     showPrCreate ||
     !!pr ||
@@ -197,9 +209,21 @@ export const ChangesGitBar = memo(function ChangesGitBar({
           {line.down}
         </span>
       )}
-      {line.unpublished && <span className="shrink-0 text-meta text-muted-foreground">· {t("macDock.git.unpublished")}</span>}
+      {line.unpublished && !unlinked && <span className="shrink-0 text-meta text-muted-foreground">· {t("macDock.git.unpublished")}</span>}
       <span className="flex-1" />
 
+      {unlinked && publishProjectId && (
+        <button
+          type="button"
+          onClick={() => openProjectPublish(publishProjectId)}
+          title={t("publish.entry.menuPublish")}
+          data-changes-publish
+          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-foreground/[0.06] px-2.5 text-meta text-foreground transition-colors hover:bg-foreground/[0.1]"
+        >
+          <Upload className="size-3.5" />
+          {t("publish.entry.publish")}
+        </button>
+      )}
       {pr && (
         <a
           href={pr.url}
@@ -226,10 +250,18 @@ export const ChangesGitBar = memo(function ChangesGitBar({
         </Tooltip>
         <DropdownMenuContent align="end" className="w-64">
           {/* Sync */}
-          <DropdownMenuItem onClick={() => fetchMutation.mutate({ worktreePath })} disabled={fetchMutation.isPending}>
-            <RefreshCw className={cn("mr-2 size-4", fetchMutation.isPending && "animate-spin")} />
-            {t("macDock.git.fetch")}
-          </DropdownMenuItem>
+          {!unlinked && (
+            <DropdownMenuItem onClick={() => fetchMutation.mutate({ worktreePath })} disabled={fetchMutation.isPending}>
+              <RefreshCw className={cn("mr-2 size-4", fetchMutation.isPending && "animate-spin")} />
+              {t("macDock.git.fetch")}
+            </DropdownMenuItem>
+          )}
+          {publishProjectId && (
+            <DropdownMenuItem onClick={() => openProjectPublish(publishProjectId)}>
+              <Upload className="mr-2 size-4" />
+              {t(unlinked ? "publish.entry.menuPublish" : "publish.entry.menuLinked")}
+            </DropdownMenuItem>
+          )}
           {hasUpstream && pullCount > 0 && (
             <DropdownMenuItem
               onClick={() => pullMutation.mutate({ worktreePath, autoStash: true })}
@@ -241,7 +273,7 @@ export const ChangesGitBar = memo(function ChangesGitBar({
             </DropdownMenuItem>
           )}
           {(canPush || isPushing) && (
-            <DropdownMenuItem onClick={push} disabled={isPushing} className="justify-between">
+            <DropdownMenuItem onClick={() => void push()} disabled={isPushing} className="justify-between">
               <span className="flex items-center">
                 <Upload className="mr-2 size-4" />
                 {hasUpstream ? t("macDock.git.push") : t("macDock.git.publish")}

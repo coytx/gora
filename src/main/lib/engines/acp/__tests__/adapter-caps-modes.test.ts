@@ -59,6 +59,8 @@ vi.mock("../../../runs/ui-stream", async (orig) => {
 import { acpAdapter } from "../adapter"
 import { readAcpCaps } from "../../../acp-agents/capabilities"
 import { getAcpEngineDefinition } from "../definitions"
+import { createProjectAcpTools } from "../../../project-orchestrator/tools"
+import { prepareManagedAcpTools } from "../../../subagents/managed-tools"
 import { cleanupSubChatProvider } from "../provider"
 
 const ENGINE = "acp:fake"
@@ -184,6 +186,15 @@ describe("images", { timeout: 30_000 }, () => {
 })
 
 describe("plan mode", { timeout: 30_000 }, () => {
+  it("the `code` tool an agent keeps from an agent turn is refused in a plan turn", async () => {
+    vi.mocked(createProjectAcpTools).mockReturnValueOnce({ probe: { execute: async () => "ok" } } as never)
+    const sub = open()
+    await sub.say("hello")
+    const kept = (vi.mocked(prepareManagedAcpTools).mock.calls.at(-1)![2] as any).code
+    await sub.say("hello", { mode: "plan" })
+    expect(JSON.stringify(await kept.execute({ code: "return 1" }, {}))).toContain("not available in plan mode")
+  })
+
   it("OpenCode style (a `mode` config option): plan selects plan, the next agent turn goes back to build", async () => {
     Object.assign(agentEnv, { FAKE_ACP_MODES: "config" })
     const sub = open()

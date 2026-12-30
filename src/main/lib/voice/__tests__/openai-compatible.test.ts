@@ -6,7 +6,7 @@
  */
 import Database from "better-sqlite3"
 import { migrateDatabase, REPO_MIGRATIONS_DIR } from "../../db/migrate"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import { synthesizeWith, transcribeWith, VoiceEngineError } from "../engines"
 import { asrOrder, ttsOrder, voiceStatus } from "../service"
 import { defaultVoiceSettings, readVoiceSettings, updateVoiceSettings, voiceSettingsPatchSchema, type VoiceSettings } from "../settings"
@@ -275,6 +275,46 @@ describe("saved voice settings keep working", () => {
         expect(urls.length).toBe(first ? 2 : 1)
         expect(result.text).toBe("ok")
       }
+    })
+  })
+
+  describe("TinyASR (GORA_VOICE_TINYASR_URL)", () => {
+    const settings = { ...defaultVoiceSettings(), localUrl: "http://speech:8000" }
+    afterEach(() => { delete process.env.GORA_VOICE_TINYASR_URL; delete process.env.GORA_VOICE_RU_ASR_URL })
+    const ask = async (language: string, answer: (url: string) => Response, vocabulary = ["Дашенька"]) => {
+      process.env.GORA_VOICE_TINYASR_URL = "http://tiny:8000/"
+      process.env.GORA_VOICE_RU_ASR_URL = "http://giga:8000"
+      const calls: Array<{ url: string; form: FormData }> = []
+      const result = await transcribeWith("local", {}, settings, { ...request, language, vocabulary }, (async (url: string, init: RequestInit) => {
+        calls.push({ url: String(url), form: init.body as FormData })
+        return answer(String(url))
+      }) as never)
+      return { result, calls, hosts: calls.map((c) => new URL(c.url).hostname) }
+    }
+    const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status })
+
+    it("takes every language first, with the owner's words", async () => {
+      const { result, calls, hosts } = await ask("en-US", () => json({ text: "Fix it.", language: "en" }))
+      expect(hosts).toEqual(["tiny"])
+      expect(calls[0]!.url).toBe("http://tiny:8000/v1/audio/transcriptions")
+      expect(calls[0]!.form.get("language")).toBe("en")
+      expect(String(calls[0]!.form.get("hotwords")).split("\n")).toEqual(expect.arrayContaining(["Дашенька", "pull request"]))
+      expect(result).toMatchObject({ text: "Fix it.", language: "en", engine: "local", model: "tinyasr" })
+    })
+
+    it("chooses the language itself, leaning to the owner's and English; mixed speech is Russian", async () => {
+      const auto = await ask("auto", () => json({ text: "Guten Tag", language: "de" }))
+      expect(auto.calls[0]!.form.has("language")).toBe(false)
+      expect(String(auto.calls[0]!.form.get("prefer"))).toMatch(/^[a-z]{2},en$/)
+      expect(auto.result.language).toBe("de")
+      expect((await ask("mixed", () => json({ text: "Открой pull request", language: "ru" }))).calls[0]!.form.get("language")).toBe("ru")
+    })
+
+    it("nothing heard, no such language or a dead sidecar: the next recogniser takes the recording", async () => {
+      const giga = (first: () => Response) => (url: string) => (url.includes("tiny") ? first() : json({ text: "Да." }))
+      expect((await ask("ru", giga(() => json({ text: "", language: "ru" })))).hosts).toEqual(["tiny", "giga"])
+      expect((await ask("ru", giga(() => { throw new Error("ECONNREFUSED") }))).result).toMatchObject({ text: "Да.", model: "gigaam-v3" })
+      expect((await ask("eo", giga(() => json({ error: {} }, 404)))).hosts).toEqual(["tiny", "speech"])
     })
   })
 })

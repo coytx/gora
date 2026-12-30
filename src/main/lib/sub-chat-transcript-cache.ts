@@ -9,7 +9,8 @@
  *  - heads: (chat id, mode, message_revision, byte size) per sub-chat. Even
  *    this is not free: `message_revision` is stored after `messages`, so
  *    SQLite walks the row's overflow pages to reach it. Heads are therefore
- *    remembered until this connection (or another one) writes anything.
+ *    remembered until this connection writes that sub-chat (temporary triggers
+ *    say which), or another connection commits anything.
  *  - values: one per sub-chat, valid while (message_revision, byte size) is
  *    unchanged. Every transcript writer bumps the revision
  *    (workspace-intelligence/sub-chat-messages.ts); the size is a second guard.
@@ -25,27 +26,50 @@ export interface SubChatHead {
 }
 
 interface HeadMemo {
-  stamp: string
+  dataVersion: string
   heads: Map<string, SubChatHead | null>
 }
 
 const headMemos = new WeakMap<Database.Database, HeadMemo>()
 const MAX_REMEMBERED_HEADS = 20_000
 
-/** Changes whenever this connection writes a row or another connection commits. */
-function changeStamp(sqlite: Database.Database): string {
-  const own = (sqlite.prepare("SELECT total_changes() AS n").get() as { n: number }).n
-  return `${String(sqlite.pragma("data_version", { simple: true }))}:${own}`
+/**
+ * Forget a head when this connection writes its row. Not «any write»: a streaming run writes several times a second,
+ * and each forgotten head costs a walk through that sub-chat's transcript. The triggers live in this connection only.
+ */
+function watchHeadWrites(sqlite: Database.Database, heads: Map<string, SubChatHead | null>): void {
+  sqlite.function("gora_forget_sub_chat_head", (id: unknown) => {
+    heads.delete(id as string)
+    return null
+  })
+  sqlite.exec(`
+    CREATE TEMP TRIGGER IF NOT EXISTS gora_sub_chat_head_insert AFTER INSERT ON main.sub_chats
+    BEGIN SELECT gora_forget_sub_chat_head(new.id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS gora_sub_chat_head_update AFTER UPDATE OF id, chat_id, mode, messages, message_revision ON main.sub_chats
+    BEGIN SELECT gora_forget_sub_chat_head(old.id), gora_forget_sub_chat_head(new.id); END;
+    CREATE TEMP TRIGGER IF NOT EXISTS gora_sub_chat_head_delete AFTER DELETE ON main.sub_chats
+    BEGIN SELECT gora_forget_sub_chat_head(old.id); END;
+  `)
+}
+
+function headMemo(sqlite: Database.Database): HeadMemo {
+  // Changes when another connection commits (the triggers do not see its writes).
+  const dataVersion = String(sqlite.pragma("data_version", { simple: true }))
+  let memo = headMemos.get(sqlite)
+  if (!memo) {
+    memo = { dataVersion, heads: new Map() }
+    watchHeadWrites(sqlite, memo.heads)
+    headMemos.set(sqlite, memo)
+  } else if (memo.dataVersion !== dataVersion || memo.heads.size > MAX_REMEMBERED_HEADS) {
+    memo.dataVersion = dataVersion
+    memo.heads.clear()
+  }
+  return memo
 }
 
 /** Heads of the sub-chats among `ids` that exist, in the order given (duplicates dropped). */
 export function readSubChatHeads(sqlite: Database.Database, ids: readonly string[]): SubChatHead[] {
-  const stamp = changeStamp(sqlite)
-  let memo = headMemos.get(sqlite)
-  if (!memo || memo.stamp !== stamp || memo.heads.size > MAX_REMEMBERED_HEADS) {
-    memo = { stamp, heads: new Map() }
-    headMemos.set(sqlite, memo)
-  }
+  const memo = headMemo(sqlite)
   const wanted = [...new Set(ids)]
   const unknown = wanted.filter((id) => !memo.heads.has(id))
   if (unknown.length > 0) {
@@ -93,6 +117,9 @@ export interface TranscriptCache<T> {
    * cache costs one transcript's parse at a time rather than their sum.
    */
   resolve(sqlite: Database.Database, heads: readonly SubChatHead[]): Promise<Map<string, T>>
+  /** Pure: the value for one transcript, and the answer `gora-core` has for it when the transcript is there. */
+  readonly derive: (messagesJson: string) => T
+  readonly native?: "fileStats" | "planKey"
   readonly stats: Readonly<TranscriptCacheStats>
   clear(): void
 }
@@ -113,6 +140,7 @@ const nextTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
 export function createTranscriptCache<T>(options: {
   /** Pure: the value for one transcript (the raw `messages` JSON text). */
   derive: (messagesJson: string) => T
+  native?: TranscriptCache<T>["native"]
   maxEntries?: number
   /**
    * Whether a sub-chat is streaming right now. While it is, a stale value younger than
@@ -162,6 +190,8 @@ export function createTranscriptCache<T>(options: {
 
   return {
     stats,
+    derive: options.derive,
+    native: options.native,
     clear: () => entries.clear(),
     resolve: async (sqlite, heads) => {
       const values = new Map<string, T>()

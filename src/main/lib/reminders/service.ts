@@ -8,7 +8,7 @@ import { getDatabase } from "../db"
 import { tm } from "../i18n"
 import { calendarEvents, deviceActionReports, reminders, type Reminder } from "../db/schema"
 import { moduleOn } from "../modules/config"
-import { nextOccurrence, occurrencesBetween, recurrenceToRRule } from "./recurrence"
+import { nextOccurrence, occurrencesBetween, pinMonthDay, recurrenceToRRule } from "./recurrence"
 
 type Db = ReturnType<typeof getDatabase>
 
@@ -92,6 +92,13 @@ export function createReminderService(database: () => Db = getDatabase, now: () 
       if (input.dueAt !== undefined) { patch.dueAt = new Date(input.dueAt); patch.snoozedUntil = null }
       if (input.timeZone !== undefined) patch.timeZone = validZone(input.timeZone)
       if (input.recurrence !== undefined) patch.rrule = rruleFor(input.recurrence, input.dueAt ?? current.dueAt.getTime(), patch.timeZone ?? current.timeZone)
+      // The day of month that complete() wrote down belongs to the due time: a moved time drops it, the same repeat for the same time keeps it.
+      if (current.rrule) {
+        const unpinned = current.rrule.replace(/;BYMONTHDAY=\d+/, "")
+        const moved = input.dueAt !== undefined && input.dueAt !== current.dueAt.getTime()
+        if (moved && input.recurrence === undefined && unpinned !== current.rrule) patch.rrule = unpinned
+        else if (!moved && patch.rrule === unpinned) patch.rrule = current.rrule
+      }
       for (const key of ["personId", "projectId", "chatId"] as const) if (input[key] !== undefined) patch[key] = input[key]
       if (input.agentPrompt !== undefined) patch.agentPrompt = input.agentPrompt?.trim() || null
       return database().update(reminders).set(patch).where(eq(reminders.id, input.id)).returning().get()
@@ -115,9 +122,10 @@ export function createReminderService(database: () => Db = getDatabase, now: () 
       }
       if (current.rrule) {
         const done = current.occurrence + 1
-        const next = nextOccurrence(current.rrule, current.dueAt.getTime(), current.timeZone ?? "UTC", done)
+        const rrule = pinMonthDay(current.rrule, dueAt, current.timeZone ?? "UTC")
+        const next = nextOccurrence(rrule, dueAt, current.timeZone ?? "UTC", done)
         if (next !== null) {
-          return database().update(reminders).set({ dueAt: new Date(next), occurrence: done, snoozedUntil: null, completedAt: at, updatedAt: at })
+          return database().update(reminders).set({ rrule, dueAt: new Date(next), occurrence: done, snoozedUntil: null, completedAt: at, updatedAt: at })
             .where(eq(reminders.id, id)).returning().get()
         }
       }

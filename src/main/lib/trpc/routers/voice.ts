@@ -14,6 +14,7 @@ import { getProviderCredentialService, VOICE_KEY_PROVIDERS } from "../../provide
 import { DEFAULT_VOICES, transcribeWith, VOICE_CATALOG } from "../../voice/engines"
 import { pronunciationPollBody } from "../../voice/pronunciation-body"
 import { getVoiceService, resolveVoiceKeys, voiceStatus, VoiceUnavailableError } from "../../voice/service"
+import { tinyAsrUrl } from "../../voice/tinyasr"
 import { defaultVoiceSettings, updateVoiceSettings, voiceSettingsPatchSchema, type TtsEngine } from "../../voice/settings"
 import { listClones } from "../../voice/clones"
 import { addVocabularyTerm, listUserVocabulary, listVocabulary, removeVocabularyTerm, replaceVocabularyTerms } from "../../voice/vocabulary"
@@ -205,6 +206,8 @@ export const voiceRouter = router({
       method: available ? ("local" as const) : null,
       engine: status?.activeAsr ?? (hasLegacyKey ? "openai" : null),
       reason: available ? undefined : tm("srvConnection.voice.setupAsr"),
+      /** The phone sends live audio to /voice/transcribe/stream only when this is true. */
+      streamingAsr: status?.activeAsr === "local" && tinyAsrUrl() !== null,
     }
   }),
 

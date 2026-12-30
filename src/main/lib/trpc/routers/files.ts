@@ -1,9 +1,9 @@
 import { z } from "zod"
 import { router, publicProcedure } from "../index"
-import { readdir, stat, readFile, writeFile, mkdir, open as fsOpen, realpath, rename as fsRename, rm } from "node:fs/promises"
+import { readdir, stat, lstat, readFile, writeFile, mkdir, open as fsOpen, realpath, rename as fsRename, rm } from "node:fs/promises"
 import { join, relative, basename, extname, dirname, resolve, isAbsolute } from "node:path"
 import { getRuntime } from "../../../runtime"
-import { watch } from "node:fs"
+import { watch, type FSWatcher } from "node:fs"
 import { observable } from "@trpc/server/observable"
 import { TRPCError } from "@trpc/server"
 import { assertDevicePath } from "../../device-file-scope"
@@ -57,6 +57,97 @@ const IGNORED_EXTENSIONS = new Set([
   ".so",
   ".dylib",
 ])
+
+// Dependency, repository and cache trees a live view does not watch on Linux: thousands of folders each.
+const UNWATCHED_DIRS = new Set([".git", "node_modules", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".venv", "venv", "__pycache__"])
+
+type FileChanged = (filename: string, eventType: string) => void
+
+/**
+ * Linux: Node's recursive fs.watch walks the whole tree synchronously and watches every file. This reads the tree
+ * asynchronously and puts one watch on each folder, which reports the changes of the files in it.
+ */
+export function watchFolders(root: string, changed: FileChanged): () => void {
+  const folders = new Map<string, FSWatcher>()
+  let closed = false
+  const absolute = (folder: string) => folder ? join(root, folder) : root
+  const drop = (folder: string) => {
+    for (const [path, watcher] of folders) {
+      if (path !== folder && !path.startsWith(`${folder}/`)) continue
+      watcher.close()
+      folders.delete(path)
+    }
+  }
+  const watchOne = (folder: string) => {
+    const watcher = watch(absolute(folder), (eventType, name) => {
+      if (closed || !name) return
+      const path = folder ? `${folder}/${name}` : String(name)
+      changed(path, eventType)
+      if (eventType === "rename") void follow(path, String(name))
+    })
+    watcher.on("error", () => { watcher.close(); folders.delete(folder) })
+    folders.set(folder, watcher)
+  }
+  /** Reads a watched folder and watches the ones below it; `announce` reports what appeared before its watch did. */
+  const walk = async (folder: string, announce: boolean): Promise<void> => {
+    const entries = await readdir(absolute(folder), { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (closed) return
+      const path = folder ? `${folder}/${entry.name}` : entry.name
+      if (announce) changed(path, "rename")
+      if (!entry.isDirectory() || UNWATCHED_DIRS.has(entry.name) || folders.has(path)) continue
+      // Gone meanwhile, unreadable, or the system is out of watches.
+      try { watchOne(path) } catch { continue }
+      await walk(path, announce)
+    }
+  }
+  /** Something was created, removed or moved: the watches follow the folders. */
+  const follow = async (path: string, name: string) => {
+    if (folders.has(path)) drop(path)
+    if (UNWATCHED_DIRS.has(name)) return
+    const info = await lstat(absolute(path)).catch(() => null)
+    if (closed || !info?.isDirectory() || folders.has(path)) return
+    try { watchOne(path) } catch { return }
+    await walk(path, true)
+  }
+  watchOne("")
+  void walk("", false)
+  return () => {
+    closed = true
+    for (const watcher of folders.values()) watcher.close()
+    folders.clear()
+  }
+}
+
+/** macOS and Windows watch a tree natively. */
+function watchTree(root: string, changed: FileChanged): () => void {
+  const watcher = watch(root, { recursive: true }, (eventType, filename) => {
+    if (filename) changed(String(filename), eventType)
+  })
+  watcher.on("error", (error) => console.warn(`[files] Watching ${root} failed: ${error.message}`))
+  return () => watcher.close()
+}
+
+/** One watcher per project, however many views follow it. */
+const projectWatchers = new Map<string, { listeners: Set<FileChanged>; close: () => void }>()
+
+function watchProject(projectPath: string, listener: FileChanged): () => void {
+  let shared = projectWatchers.get(projectPath)
+  if (!shared) {
+    const listeners = new Set<FileChanged>()
+    const changed: FileChanged = (filename, eventType) => { for (const each of listeners) each(filename, eventType) }
+    const close = process.platform === "linux" ? watchFolders(projectPath, changed) : watchTree(projectPath, changed)
+    shared = { listeners, close }
+    projectWatchers.set(projectPath, shared)
+  }
+  const { listeners, close } = shared
+  listeners.add(listener)
+  return () => {
+    if (!listeners.delete(listener) || listeners.size) return
+    close()
+    projectWatchers.delete(projectPath)
+  }
+}
 
 // Lock files to keep (not ignore)
 const ALLOWED_LOCK_FILES = new Set([
@@ -578,17 +669,9 @@ export const filesRouter = router({
     .input(z.object({ projectPath: z.string() }))
     .subscription(({ ctx, input }) => {
       assertDevicePath(ctx, input.projectPath)
-      return observable<{ filename: string; eventType: string }>((emit) => {
-        const watcher = watch(input.projectPath, { recursive: true }, (eventType, filename) => {
-          if (filename) {
-            emit.next({ filename, eventType })
-          }
-        })
-
-        return () => {
-          watcher.close()
-        }
-      })
+      return observable<{ filename: string; eventType: string }>((emit) =>
+        watchProject(input.projectPath, (filename, eventType) => emit.next({ filename, eventType })),
+      )
     }),
 
   /**

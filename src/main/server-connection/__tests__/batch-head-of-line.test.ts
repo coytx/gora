@@ -24,6 +24,7 @@ const appRouter = t.router({
   slow: t.procedure.query(async () => { await sleep(SLOW_MS); return { slow: true } }),
   hung: t.procedure.query(async () => { await hung; return null }),
   hungWrite: t.procedure.mutation(async () => { await hung; return null }),
+  runs: t.router({ start: t.procedure.mutation(async () => { await sleep(SLOW_MS); return { runId: "held" } }) }),
   projects: t.router({ listServerDirectories: t.procedure.query(() => ({ items: [] })) }),
   chats: t.router({ mergePr: t.procedure.mutation(async () => { await sleep(SLOW_MS); return { merged: true } }), get: t.procedure.query(async () => { await sleep(SLOW_MS); return { big: "x".repeat(1024) } }) }),
 })
@@ -84,6 +85,15 @@ describe("server calls never wait behind each other", () => {
   it("lets a known long mutation run past the ordinary mutation limit instead of timing out while the server still works", async () => {
     expect(LONG_MUTATION_PATHS.has("chats.mergePr")).toBe(true)
     await expect(client.mutation("chats.mergePr")).resolves.toEqual({ merged: true }) // 1.5 s > the 400 ms ordinary limit
+  })
+
+  it("waits for a held message as long as for heavy work, without taking it for a busy stream", async () => {
+    expect(LONG_MUTATION_PATHS.has("runs.start")).toBe(true)
+    const held = client.mutation("runs.start")
+    await sleep(50)
+    // A long call switches the dead-tunnel check off (connection.ts); a message that only waits for its turn must not.
+    expect(client.activeLongCalls!()).toBe(0)
+    await expect(held).resolves.toEqual({ runId: "held" })
   })
 
   it("times out a hung mutation too", async () => {

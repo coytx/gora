@@ -8,6 +8,29 @@ All notable changes to Gora are recorded here. The format follows
 
 Nothing yet.
 
+## [0.0.122] - 2026-12-30
+
+### Added
+- GitHub from Gora: sign in where it is needed, connect a project to a repository and publish a project that has none, from its menu; every refusal is explained in plain words.
+- A model API in OpenAI's format on your own server (`/v1/models`, `/v1/chat/completions`), answered by the connected Claude, Codex and OpenAI-compatible connections. Its keys are made in Settings → Devices, name their models and a daily limit, and open nothing else.
+- Speech recognition with TinyASR as an optional sidecar (`deploy/tinyasr`): recordings, live dictation on the phone and transcripts in the studio. GigaAM and Whisper stay as the next tries.
+- `gora-core`, a sidecar in Rust (`native/`) for the heavy work: the code map, the design canvas and its pictures, files, archives, the file index, run events and chat transcripts. It is built into the server image, and every part has its own switch, off by default; without it Gora works as before. `npm run build:native` builds it for a desktop.
+
+### Changed
+- The main chat stays free: helpers work in the background, you can write while they do, and each report comes back once. Stop reaches the helpers too.
+- A typed message to the main chat on Claude gets its first words sooner.
+- Settings are where people look for them, and labels say what happens. Old links to a page still open it.
+- `deploy.sh`: the server image builds in layers that a change in the interface does not rebuild, and `GORA_CUT_BACKGROUND=1` also passes over helpers that have a run of their own.
+
+### Fixed
+- Long pauses of a busy server: usage estimates, cleaning passes, the project map and the file index no longer hold the main thread.
+- Turns of every engine keep their answer and session when a restart interrupts them, and messages to a task survive a failed start.
+- Removing a very long chat no longer holds up the others.
+- «Undo», then «add again» brings the whole work back; a rollback touches files only in the chat's own copy.
+- Code Mode is refused in plan mode and in sandboxed Codex chats; asset previews and artifacts follow the visibility of their project.
+- A report of work asked for in a Telegram group goes back to that chat and thread.
+- The nightly cleaning writes to a chat only when it has a new question.
+
 ## [0.0.121] - 2026-12-23
 
 ### Added

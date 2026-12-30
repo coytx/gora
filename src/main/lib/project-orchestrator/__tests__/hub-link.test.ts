@@ -67,6 +67,25 @@ describe("what the Hub is told when work it handed out changes", () => {
     warn.mockRestore()
   })
 
+  it("an update raised while the Hub takes the previous ones is not overwritten", async () => {
+    let stored: HubNotice[] = []
+    const prompts: string[] = []
+    const notices: HubNotices = new HubNotices({
+      load: () => stored, save: (list) => { stored = list },
+      start: async (turn) => {
+        prompts.push(turn.prompt)
+        if (prompts.length === 1) notices.notify({ text: "B failed", from: "B", status: "failed" })
+        return "started"
+      },
+      now: () => Date.now(), coalesceMs: 1000, retryMs: 5000,
+    })
+    notices.notify({ text: "A done", from: "A", status: "done" })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain("B failed")
+    expect(stored).toEqual([])
+  })
+
   it("a newer update about the same task replaces the waiting one", () => {
     const { notices } = setup()
     notices.notify({ text: "failed", from: "A", status: "failed", dedupeKey: "task:t1:failed" })
@@ -129,5 +148,153 @@ describe("closing answer of a turn with merged delegations", () => {
     relayDelegationAnswer(["i1", "i2", "i3"], { failed: false, errorText: null }, "done", { notify } as never)
     expect(notify).toHaveBeenCalledTimes(2)
     expect(notify.mock.calls.map(c => c[0].subChatId).sort()).toEqual(["s1", "s2"])
+  })
+})
+
+describe("a notice stays until the Hub has it", () => {
+  function world() {
+    let stored: HubNotice[] = []
+    const turns: HubTurn[] = []
+    const heard: Array<(value: boolean) => void> = []
+    let inTheWay: (() => void) | null = null
+    const state = { busy: false }
+    const notices = new HubNotices({
+      load: () => stored, save: (list) => { stored = list },
+      start: async (turn) => {
+        if (state.busy) return { busyUntil: new Promise<void>((resolve) => { inTheWay = resolve }) }
+        turns.push(turn)
+        return { runId: `run-${turns.length}` }
+      },
+      heard: () => new Promise<boolean>((resolve) => heard.push(resolve)),
+      now: () => Date.now(), coalesceMs: 1000, retryMs: 60_000,
+    })
+    return { notices, turns, heard, state, free: () => { state.busy = false; inTheWay!() }, stored: () => stored }
+  }
+
+  it("goes as soon as the turn in the way ends, not a whole retry later", async () => {
+    const w = world()
+    w.state.busy = true
+    w.notices.notify({ text: "A done", from: "A", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(w.turns).toHaveLength(0)
+    w.free()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(w.turns).toHaveLength(1)
+  })
+
+  it("is not sent again while its turn goes on, and leaves the queue when that turn is over", async () => {
+    const w = world()
+    w.notices.notify({ text: "A done", from: "A", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    w.notices.notify({ text: "B done", from: "B", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(w.turns.map((turn) => turn.prompt.includes("A done"))).toEqual([true, false])
+    w.heard[0]!(true)
+    w.heard[1]!(true)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(w.turns).toHaveLength(2)
+    expect(w.stored()).toEqual([])
+  })
+
+  it("is told again when its turn was cut before the Hub spoke, a few times at most", async () => {
+    const w = world()
+    w.notices.notify({ text: "A done", from: "A", status: "done" })
+    for (let turn = 0; turn < 3; turn += 1) {
+      await vi.advanceTimersByTimeAsync(1100)
+      w.heard[turn]!(false)
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(w.turns).toHaveLength(3)
+    expect(new Set(w.turns.map((turn) => turn.clientMessageId)).size).toBe(3)
+    expect(w.stored()).toEqual([])
+  })
+
+  it("after a restart the turn of the last process is asked about, not repeated blindly", async () => {
+    const w = world()
+    w.notices.notify({ text: "A done", from: "A", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    w.notices.resume()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(w.turns).toHaveLength(1)
+    w.heard.at(-1)!(true)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(w.turns).toHaveLength(1)
+    expect(w.stored()).toEqual([])
+  })
+
+  it("a turn that reports work asked in Telegram names the asking chat in its id, and two chats never share one", async () => {
+    const w = world()
+    w.notices.notify({ text: "A done", from: "A", status: "done", telegram: "-100500:7" })
+    w.notices.notify({ text: "B done", from: "B", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(w.turns).toHaveLength(2)
+    expect(w.turns[0]!.clientMessageId.startsWith("hub-notice:tg:-100500:7/")).toBe(true)
+    expect(w.turns[0]!.prompt).not.toContain("B done")
+    expect(w.turns[1]!.clientMessageId.startsWith("hub-notice:tg:")).toBe(false)
+  })
+})
+
+describe("a report whose turn failed", () => {
+  function world() {
+    let stored: HubNotice[] = []
+    const turns: Array<HubTurn & { at: number }> = []
+    const heard: Array<(value: boolean | "failed") => void> = []
+    const deps = {
+      load: () => stored, save: (list: HubNotice[]) => { stored = list },
+      start: async (turn: HubTurn) => { turns.push({ ...turn, at: Date.now() }); return { runId: `run-${turns.length}` } },
+      heard: () => new Promise<boolean | "failed">((resolve) => heard.push(resolve)),
+      now: () => Date.now(), coalesceMs: 1000, retryMs: 5000,
+    }
+    const fail = async () => { heard.at(-1)!("failed"); await vi.advanceTimersByTimeAsync(0) }
+    return { notices: new HubNotices(deps as never), again: () => new HubNotices(deps as never), turns, heard, fail, stored: () => stored }
+  }
+  const HOUR = 3_600_000
+
+  it("stays pending and is retried with a growing, capped pause, past the hours a limit lasts", async () => {
+    const w = world()
+    w.notices.notify({ text: "A done", from: "A", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    for (let turn = 0; turn < 10; turn += 1) {
+      await w.fail()
+      expect(w.stored()).toHaveLength(1)
+      const before = w.turns.length
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(w.turns).toHaveLength(before)
+      await vi.advanceTimersByTimeAsync(HOUR)
+      expect(w.turns).toHaveLength(before + 1)
+    }
+    expect(new Set(w.turns.map((turn) => turn.clientMessageId)).size).toBe(w.turns.length)
+    w.heard.at(-1)!(true)
+    await vi.advanceTimersByTimeAsync(10 * HOUR)
+    expect(w.turns).toHaveLength(11)
+    expect(w.stored()).toEqual([])
+  })
+
+  it("goes right after a turn that succeeded, and only once", async () => {
+    const w = world()
+    w.notices.notify({ text: "A done", from: "A", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    await w.fail()
+    w.notices.nudge()
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(w.turns).toHaveLength(2)
+    w.notices.nudge()
+    await vi.advanceTimersByTimeAsync(1100)
+    w.heard.at(-1)!(true)
+    await vi.advanceTimersByTimeAsync(10 * HOUR)
+    expect(w.turns).toHaveLength(2)
+  })
+
+  it("survives a restart: the turn of the last process failed, the report is still owed", async () => {
+    const w = world()
+    w.notices.notify({ text: "A done", from: "A", status: "done" })
+    await vi.advanceTimersByTimeAsync(1100)
+    const next = w.again()
+    next.resume()
+    await w.fail()
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(w.turns).toHaveLength(2)
+    expect(w.turns[1]!.prompt).toContain("A done")
   })
 })

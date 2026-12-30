@@ -558,15 +558,45 @@ export async function dirtyPaths(cwd: string): Promise<string[]> {
   return paths
 }
 
+/** A throwaway commit: the files of `tree` on top of `parent`, so that a merge of it counts its changes from there. */
+const standIn = (cwd: string, tree: string, parent: string): Promise<string> => git(cwd, [...IDENTITY, "commit-tree", tree, "-p", parent, "-m", "Gora: merge base"])
+
+/** The tree of merging commit `theirs` into commit `ours`, no folder touched; null when they overlap (or git is too old). */
+async function mergedTree(cwd: string, ours: string, theirs: string): Promise<string | null> {
+  const tree = (await tryGit(cwd, ["merge-tree", "--write-tree", ours, theirs]))?.split("\n")[0]?.trim() ?? ""
+  return /^[0-9a-f]{40,64}$/.test(tree) ? tree : null
+}
+
+/**
+ * «Отменить» reverted the merge `takenBack` on the main branch only: the chat's copy still holds that work, and git,
+ * which sees it as merged already, would bring in just what came after it. These are the two commits to merge instead,
+ * so that the copy's work goes in whole: the main site and the copy, both counted from their common point with that
+ * addition taken out of it. null when the ordinary merge is right (the copy does not hold the work, or has taken the
+ * main site's state after the undo in already).
+ */
+async function sidesAfterUndo(main: string, mainSha: string, chatSha: string, takenBack: string): Promise<[string, string] | null> {
+  if ((await tryGit(main, ["merge-base", "--is-ancestor", takenBack, mainSha])) === null) return null
+  // The second parent of the addition is the chat's side of it
+  if ((await tryGit(main, ["merge-base", "--is-ancestor", `${takenBack}^2`, chatSha])) === null) return null
+  const common = await tryGit(main, ["merge-base", mainSha, chatSha])
+  if (!common) return null
+  // The common point with the addition undone (what its revert does); it overlaps only when that point moved past the undo
+  const without = await mergedTree(main, await standIn(main, `${common}^{tree}`, takenBack), await standIn(main, `${takenBack}^1^{tree}`, takenBack))
+  if (!without) return null
+  const base = await standIn(main, without, common)
+  return [await standIn(main, `${mainSha}^{tree}`, base), await standIn(main, `${chatSha}^{tree}`, base)]
+}
+
 /**
  * Merge `chatBranch` into the main branch without touching the working tree, then move the branch there by a
  * fast-forward (git itself refuses when that would overwrite an unsaved edit). The files the merge changes must not
- * be among the unsaved ones; they are checked up front so the answer names them.
+ * be among the unsaved ones; they are checked up front so the answer names them. `sides`: the two commits whose merge
+ * gives the files, when that is not the merge of the two branches (see sidesAfterUndo).
  */
-async function mergeAroundDirty(main: string, mainSha: string, chatBranch: string, message: string, dirty: string[]): Promise<AcceptResult | { merged: string }> {
+async function mergeAroundDirty(main: string, mainSha: string, chatBranch: string, message: string, dirty: string[], sides?: [string, string] | null): Promise<AcceptResult | { merged: string }> {
   let tree = ""
   try {
-    const { stdout } = await runLimited(() => execWithShellEnv("git", ["merge-tree", "--write-tree", "--name-only", mainSha, chatBranch], { cwd: main, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_OUTPUT_BYTES }))
+    const { stdout } = await runLimited(() => execWithShellEnv("git", ["merge-tree", "--write-tree", "--name-only", ...(sides ?? [mainSha, chatBranch])], { cwd: main, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_OUTPUT_BYTES }))
     tree = stdout.split("\n")[0]!.trim()
   } catch (error) {
     const failure = error as { code?: unknown; stdout?: unknown }
@@ -604,7 +634,7 @@ async function mergeAroundDirty(main: string, mainSha: string, chatBranch: strin
  * site's current branch, locally. A conflicting merge is aborted, leaving the main folder as it was, and reported
  * with the conflicting files. Afterwards the chat's copy is moved up to the main site, so it reads as in step with it.
  */
-export async function acceptVersion(target: VersionTarget, store: VersionStore, options: { message?: string; now?: () => number; aroundUnsaved?: boolean; /** How long unsaved files must have been still before the work goes in beside them (0: no wait). */ recentEditMs?: number } = {}): Promise<AcceptResult> {
+export async function acceptVersion(target: VersionTarget, store: VersionStore, options: { message?: string; now?: () => number; aroundUnsaved?: boolean; /** How long unsaved files must have been still before the work goes in beside them (0: no wait). */ recentEditMs?: number; /** The addition of this chat that «Отменить» reverted: its work goes in again with what came after. */ takenBack?: string; /** Asked right before the copy's files are committed: true (an agent is writing them) stops here, nothing changed. */ busy?: () => boolean } = {}): Promise<AcceptResult> {
   if (!hasOwnCopy(target)) return { ok: false, code: "no-copy" }
   const worktree = target.worktreePath!
   const branch = await projectBranch(gitRootOf(target))
@@ -621,7 +651,9 @@ export async function acceptVersion(target: VersionTarget, store: VersionStore, 
   }
   const message = options.message ?? "Accept the changes made in a chat"
   try {
-    if (await isDirty(worktree)) {
+    const uncommitted = await isDirty(worktree)
+    if (options.busy?.()) return { ok: false, code: "nothing", message: "working" }
+    if (uncommitted) {
       await git(worktree, ["add", "-A", "--", ".", GORA_DIR_EXCLUDE, ...(await installLeftovers(worktree))])
       await git(worktree, [...IDENTITY, "commit", "-m", message])
     }
@@ -632,13 +664,19 @@ export async function acceptVersion(target: VersionTarget, store: VersionStore, 
   const ahead = mainSha ? Number.parseInt((await tryGit(worktree, ["rev-list", "--count", `${mainSha}..HEAD`])) ?? "0", 10) || 0 : 0
   if (ahead === 0) return { ok: false, code: "nothing" }
   const before = await inspectVersion(target, store)
-  if (unsaved.length > 0) {
-    const around = await mergeAroundDirty(gitRootOf(target), mainSha!, chatBranch, message, unsaved)
+  let sides: [string, string] | null = null
+  try {
+    if (options.takenBack && before.head) sides = await sidesAfterUndo(gitRootOf(target), mainSha!, before.head, options.takenBack)
+  } catch (error) {
+    return { ok: false, code: "failed", message: errorText(error) }
+  }
+  if (unsaved.length > 0 || sides) {
+    const around = await mergeAroundDirty(gitRootOf(target), mainSha!, chatBranch, message, unsaved, sides)
     if (!("merged" in around)) return around
     forgetMainFacts()
     await tryGit(worktree, [...IDENTITY, "merge", "--ff-only", branch])
     store.set(target.chatId, { status: "accepted", fingerprint: "", at: (options.now ?? Date.now)() })
-    return { ok: true, commit: around.merged, files: before.files, withUnsavedEdits: true }
+    return { ok: true, commit: around.merged, files: before.files, ...(unsaved.length > 0 ? { withUnsavedEdits: true } : {}) }
   }
   try {
     await git(gitRootOf(target), [...IDENTITY, "merge", "--no-ff", "--no-edit", "-m", message, chatBranch], 5 * 60_000)

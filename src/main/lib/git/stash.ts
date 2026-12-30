@@ -1,6 +1,9 @@
+import { lstatSync } from "node:fs"
 import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { homedir, tmpdir } from "node:os"
+import { isAbsolute, join, relative, resolve, sep } from "node:path"
+import { eq } from "drizzle-orm"
+import { chats, getDatabase, projects } from "../db"
 import { createGit, withGitLock } from "./git-factory"
 
 const APPLY_RETRIES = 3
@@ -108,7 +111,32 @@ function parseCheckpointTrees(
   }
 }
 
+/**
+ * Is the folder one chat's own copy: a linked worktree under Gora's worktrees root that is no project's folder and no
+ * second chat's? Only such a folder may be reverted. Everywhere else (local mode, the Hub, an agent's folder) other
+ * chats and the owner write too, and `checkout-index -f` + `clean -fd` would destroy their work. Unsure means no.
+ */
+function isOwnCopy(path: string): boolean {
+  try {
+    const dir = resolve(path)
+    const parts = relative(join(homedir(), ".gora", "worktrees"), dir).split(sep)
+    if (parts.length !== 2 || parts[0] === ".." || isAbsolute(parts[0]!)) return false
+    // A linked worktree has a `.git` FILE; without one git would act on whatever repository lies above.
+    if (!lstatSync(join(dir, ".git")).isFile()) return false
+    const db = getDatabase()
+    const holdsProject = db.select({ path: projects.path }).from(projects).all().some((project) => {
+      const own = resolve(project.path)
+      return own === dir || own.startsWith(`${dir}${sep}`)
+    })
+    return !holdsProject && db.select({ id: chats.id }).from(chats).where(eq(chats.worktreePath, path)).all().length <= 1
+  } catch {
+    return false
+  }
+}
+
 export type RollbackResult =
+  /** The folder is shared: no file was touched, only the conversation can be rolled back. */
+  | { success: true; checkpointFound: true; filesKept: true }
   | { success: true; checkpointFound: true }
   | { success: true; checkpointFound: false }
   | { success: false; error: string }
@@ -120,6 +148,11 @@ export async function applyRollbackStash(
   // Rewrites the index and the working tree: one locked operation per worktree.
   return withGitLock(worktreePath, async (): Promise<RollbackResult> => {
   try {
+    if (!isOwnCopy(worktreePath)) {
+      console.warn(`[claude] Rollback kept the files of ${worktreePath}: the folder is not this chat's own copy`)
+      // Not a failure: the caller goes on and truncates the conversation.
+      return { success: true, checkpointFound: true, filesKept: true }
+    }
     const git = createGit(worktreePath)
 
     const ref = `refs/checkpoints/${sdkMessageUuid}`

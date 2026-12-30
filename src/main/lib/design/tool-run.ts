@@ -21,6 +21,7 @@ import { extractAnswer, refreshAnswer } from "./scan/answers"
 import { applyAdoption, planExtract, type ExtractKind } from "./scan/extract"
 import { matchRoutesToScreens } from "./scan/match"
 import { ensureScan, refreshScan, type ScanRoots, type ScanServiceDeps } from "./scan/service"
+import { switchedDesignTool } from "./native-tool"
 import { snapshotOf } from "./snapshot"
 import {
   DESIGN_DATA_NOTICE, DESIGN_FORMAT_GUIDE, DESIGN_QUOTE_NOTICE, DESIGN_TASK_FIELDS, designActionsFor, designShapeFor, type DesignRole,
@@ -119,6 +120,13 @@ function entityOf(loaded: LoadedDesign, kind: DesignFileKind, key: string): Reco
 }
 
 export async function runDesignTool(rawArgs: unknown, context: ProjectToolContextLike, role: DesignRole, deps: DesignToolDeps = {}): Promise<Record<string, unknown>> {
+  const typescript = () => runInNode(rawArgs, context, role, deps)
+  // injected seams (tests) have no counterpart in gora-core
+  const plain = Object.entries(deps).every(([key, value]) => key === "short" || value === undefined)
+  return plain ? switchedDesignTool(rawArgs, context, role, deps.short === true, typescript) : typescript()
+}
+
+async function runInNode(rawArgs: unknown, context: ProjectToolContextLike, role: DesignRole, deps: DesignToolDeps): Promise<Record<string, unknown>> {
   try {
     const parsed = z.object(designShapeFor(deps.short === true)).safeParse(rawArgs ?? {})
     if (!parsed.success) return fail(parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "))

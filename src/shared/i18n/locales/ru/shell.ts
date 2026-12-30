@@ -30,9 +30,6 @@ export const shell = {
       hoursAgo: "{n} ч назад",
       daysAgo: "{n} дн назад",
     },
-    push: {
-      failed: "Не удалось выполнить push: {message}",
-    },
     noWorktreePath: "Не указан путь к worktree",
     commit: {
       failed: "Не удалось создать коммит: {message}",
@@ -402,7 +399,7 @@ export const shell = {
     taskN: "Задача {n}",
     errors: {
       profileUnavailable: "Настройка выбранного профиля недоступна. Подключитесь к runtime и повторите.",
-      connectProvider: "Подключите провайдера в Настройки → Провайдеры перед запуском.",
+      connectProvider: "Перед запуском подключите провайдера: Настройки → Провайдеры и лимиты.",
       branch: "Укажите ветку",
       noTasks: "Добавьте хотя бы одну задачу",
     },
@@ -598,7 +595,7 @@ export const shell = {
     autoArchive: {
       label: "Автоархив: {value}",
       off: "выключен",
-      menuTitle: "Автоархив завершённых чатов",
+      menuTitle: "Автоархив чатов помощников",
       option: {
         off: "Выключен",
         days: {
@@ -608,7 +605,7 @@ export const shell = {
           other: "через {count} дней",
         },
       },
-      hint: "Завершённые чаты без ответов и правок уйдут в архив",
+      hint: "В архив уходят только завершённые чаты помощников. Ваши чаты остаются на месте",
     },
     note: {
       upcoming: {

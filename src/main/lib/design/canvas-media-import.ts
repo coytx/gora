@@ -50,6 +50,11 @@ export function grainPng(size = 192): Buffer {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))])
 }
 
+/** `ffmpeg` to a WebP of at most `MAX_SIDE` pixels a side; `gora-core` asks for this too (`canvas-native.ts`). */
+export async function packWebp(input: string, output: string, run: MediaRunner = execRunner): Promise<void> {
+  await withMediaSlot(() => run("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", input, "-vf", `scale='min(${MAX_SIDE},iw)':'min(${MAX_SIDE},ih)':force_original_aspect_ratio=decrease`, "-frames:v", "1", "-c:v", "libwebp", "-quality", "86", output], { timeoutMs: 30_000 }))
+}
+
 /** Stores the picture a reference names and returns its `media/...` ref. Throws with words the agent can act on. */
 export async function importImage(root: string, ref: string, deps: ImageImportDeps): Promise<string> {
   if (/^gora:grain$/i.test(ref)) return writeCanvasMedia(root, grainPng(), "png")
@@ -69,7 +74,7 @@ export async function importImage(root: string, ref: string, deps: ImageImportDe
   const dir = await mkdtemp(join(tmpdir(), "canvas-img-"))
   try {
     const out = join(dir, "o.webp")
-    await withMediaSlot(() => (deps.run ?? execRunner)("ffmpeg", ["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-protocol_whitelist", "file,pipe", "-i", found.real, "-vf", `scale='min(${MAX_SIDE},iw)':'min(${MAX_SIDE},ih)':force_original_aspect_ratio=decrease`, "-frames:v", "1", "-c:v", "libwebp", "-quality", "86", out], { timeoutMs: 30_000 }))
+    await packWebp(found.real, out, deps.run)
     return await writeCanvasMedia(root, await readFile(out), "webp")
   } catch (error) {
     // no ffmpeg on this machine: the file as it is, when it is small enough to carry

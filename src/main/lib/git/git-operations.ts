@@ -1,11 +1,16 @@
 import { getRuntime, isCapabilityError } from "../../runtime";
 import simpleGit from "simple-git";
+import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { publicProcedure, router, splitProcedure } from "../trpc";
 import { isUpstreamMissingError } from "./git-utils";
 import { assertRegisteredWorktree } from "./security";
 import { fetchGitHubPRStatus } from "./github";
 import { gitCache } from "./cache";
+import { gitNetworkOrThrow } from "../project-publish/git";
+import { outgoingSecrets } from "../project-publish/outgoing";
+import { blockingSecrets } from "../../../shared/project-publish";
+import { tm } from "../i18n";
 import { listHistory, type HistoryCommit } from "./status";
 import {
 	createGit,
@@ -29,6 +34,19 @@ async function hasUpstreamBranch(
 		return false;
 	}
 }
+
+/** Everything that goes to the git service passes here: a key in a version it does not have yet stops the push until the owner allows it. */
+async function assertNoKeysLeave(worktreePath: string, allowSecrets: boolean): Promise<void> {
+	if (allowSecrets) return;
+	const found = blockingSecrets(await outgoingSecrets(worktreePath), new Set());
+	if (found.length === 0) return;
+	const files = found.slice(0, 5).map((secret) => secret.path).join(", ");
+	throw new TRPCError({ code: "PRECONDITION_FAILED", message: tm("publish.keysInPush", { files }) });
+}
+
+/** The git service, with Gora's sign-in; git's own words come back as the error. */
+const network = (worktreePath: string, args: string[]) =>
+	withLockRetry(worktreePath, () => gitNetworkOrThrow(worktreePath, args));
 
 /** Protected branches that should not be force-pushed to */
 const PROTECTED_BRANCHES = ["main", "master", "develop", "production", "staging"];
@@ -54,10 +72,7 @@ export const createGitOperationsRouter = () => {
 				assertRegisteredWorktree(input.worktreePath);
 
 				return withGitLock(input.worktreePath, async () => {
-					const git = createGitForNetwork(input.worktreePath);
-					await withLockRetry(input.worktreePath, () =>
-						git.fetch(["--all", "--prune"])
-					);
+					await network(input.worktreePath, ["fetch", "--all", "--prune"]);
 					invalidateGitStateCaches(input.worktreePath);
 					return { success: true };
 				});
@@ -167,6 +182,8 @@ export const createGitOperationsRouter = () => {
 				z.object({
 					worktreePath: z.string(),
 					setUpstream: z.boolean().optional(),
+					/** The owner saw which files hold keys and sends them anyway. */
+					allowSecrets: z.boolean().optional(),
 				}),
 			)
 			.mutation(async ({ input }): Promise<{ success: boolean }> => {
@@ -175,16 +192,15 @@ export const createGitOperationsRouter = () => {
 				return withGitLock(input.worktreePath, async () => {
 					const git = createGitForNetwork(input.worktreePath);
 					const hasUpstream = await hasUpstreamBranch(git);
+					await assertNoKeysLeave(input.worktreePath, input.allowSecrets === true);
 
 					if (input.setUpstream && !hasUpstream) {
 						const branch = await git.revparse(["--abbrev-ref", "HEAD"]);
-						await withLockRetry(input.worktreePath, () =>
-							git.push(["--set-upstream", "origin", branch.trim()])
-						);
+						await network(input.worktreePath, ["push", "--set-upstream", "origin", branch.trim()]);
 					} else {
-						await withLockRetry(input.worktreePath, () => git.push());
+						await network(input.worktreePath, ["push"]);
 					}
-					await git.fetch();
+					await network(input.worktreePath, ["fetch"]);
 					invalidateGitStateCaches(input.worktreePath);
 					return { success: true };
 				});
@@ -225,9 +241,7 @@ export const createGitOperationsRouter = () => {
 							await git.stash(["push", "-m", "Auto-stash before pull"]);
 						}
 
-						await withLockRetry(input.worktreePath, () =>
-							git.pull(["--rebase"])
-						);
+						await network(input.worktreePath, ["pull", "--rebase"]);
 
 						if (input.autoStash && hasChanges) {
 							// Pop stashed changes
@@ -268,6 +282,7 @@ export const createGitOperationsRouter = () => {
 				z.object({
 					worktreePath: z.string(),
 					confirmProtectedBranch: z.boolean().optional().default(false),
+					allowSecrets: z.boolean().optional(),
 				}),
 			)
 			.mutation(async ({ input }): Promise<{ success: boolean }> => {
@@ -286,10 +301,9 @@ export const createGitOperationsRouter = () => {
 						);
 					}
 
-					await withLockRetry(input.worktreePath, () =>
-						git.push(["--force-with-lease"])
-					);
-					await git.fetch();
+					await assertNoKeysLeave(input.worktreePath, input.allowSecrets === true);
+					await network(input.worktreePath, ["push", "--force-with-lease"]);
+					await network(input.worktreePath, ["fetch"]);
 					invalidateGitStateCaches(input.worktreePath);
 					return { success: true };
 				});
@@ -324,9 +338,7 @@ export const createGitOperationsRouter = () => {
 					}
 
 					// Fetch latest from remote first
-					await withLockRetry(input.worktreePath, () =>
-						git.fetch(["--all"])
-					);
+					await network(input.worktreePath, ["fetch", "--all"]);
 
 					// Determine default branch (main or master)
 					let defaultBranch = "main";
@@ -391,20 +403,7 @@ export const createGitOperationsRouter = () => {
 
 					return withGitLock(input.worktreePath, async () => {
 						const git = createGitForNetwork(input.worktreePath);
-						const branch = (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
-						const hasUpstream = await hasUpstreamBranch(git);
-
-						// Ensure branch is pushed first
-						if (!hasUpstream) {
-							await withLockRetry(input.worktreePath, () =>
-								git.push(["--set-upstream", "origin", branch])
-							);
-						} else {
-							// Push any unpushed commits
-							await withLockRetry(input.worktreePath, () => git.push());
-						}
-
-						// Get the remote URL to construct the GitHub compare URL
+						// Known before anything is sent: a pull request is opened on GitHub only.
 						const remoteUrl = (await git.remote(["get-url", "origin"])) || "";
 						const repoMatch = remoteUrl
 							.trim()
@@ -413,6 +412,13 @@ export const createGitOperationsRouter = () => {
 						if (!repoMatch) {
 							throw new Error("Could not determine GitHub repository URL");
 						}
+
+						const branch = (await git.revparse(["--abbrev-ref", "HEAD"])).trim();
+						const hasUpstream = await hasUpstreamBranch(git);
+						await assertNoKeysLeave(input.worktreePath, false);
+
+						// Ensure branch is pushed first
+						await network(input.worktreePath, hasUpstream ? ["push"] : ["push", "--set-upstream", "origin", branch]);
 
 						const repo = repoMatch[1].replace(/\.git$/, "");
 						const url = `https://github.com/${repo}/compare/${branch}?expand=1`;
@@ -426,7 +432,7 @@ export const createGitOperationsRouter = () => {
 							if (!isCapabilityError(error)) throw error;
 							opened = false;
 						}
-						await git.fetch();
+						await network(input.worktreePath, ["fetch"]);
 						invalidateGitStateCaches(input.worktreePath);
 
 						return { success: true, url, opened };

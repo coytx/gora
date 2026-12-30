@@ -11,6 +11,7 @@ import { ExtError } from "../../gora-plugins/ext/errors"
 import { DesignStoreError } from "../store"
 import { createHubDesignProvider } from "./hub-provider"
 import { createDesignJobs, type DesignJobs } from "./jobs"
+import { exclusive } from "../canvas-turn"
 import { pickDirection } from "./pick"
 import { agentMayRunPaid, addUsage, readProvider, usageToday, writeProvider } from "./settings"
 import { withPolicy } from "./snapshot"
@@ -183,7 +184,7 @@ export function createDesignService(deps: DesignServiceDeps = {}) {
       return withPolicy(html)
     },
 
-    pick: (root: string, genId: string, index: number, options: { name?: string; screen?: string }) => pickDirection(root, genId, index, options),
+    pick: (root: string, genId: string, index: number, options: { name?: string; screen?: string }) => exclusive(root, () => pickDirection(root, genId, index, options)),
 
     async discard(root: string, genId: string): Promise<void> {
       const meta = await readMeta(root, genId)

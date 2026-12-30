@@ -30,3 +30,9 @@ button.provider-row-used:hover { background:hsl(var(--foreground)/.04); color:hs
   .provider-row-used { flex:1 1 100%; padding-left:60px; }
   .provider-row-models { min-width:0; }
 }
+/* Phone: the button stays on the line of its provider; «Используется для» goes under them. */
+@media (max-width:640px) {
+  .provider-row-main { flex:1 1 0; }
+  .provider-row-used { order:3; padding-top:0; padding-bottom:10px; }
+  .provider-row-panel { order:4; }
+}

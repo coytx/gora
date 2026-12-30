@@ -5,7 +5,7 @@
  * the desktop does from its window: they tell the card's agent, from the server, because a phone has no chat input open.
  */
 import { engineForPlainChatTurn } from "./chat-engine"
-import { and, asc, desc, eq } from "drizzle-orm"
+import { and, asc, desc, eq, sql } from "drizzle-orm"
 import { chats, getDatabase, projects, subChats } from "../db"
 import { tm } from "../i18n"
 import { answerNeed } from "../passport"
@@ -19,6 +19,7 @@ import { hiddenCards, hideCards } from "./hidden"
 import { internalServiceProjectIds } from "../project-visibility"
 import { WAITING_REWORK_MAX, type WaitingItem, type WaitingList } from "../../../shared/waiting"
 import { notifyWaitingChanged } from "./events"
+import { subChatColumns, transcriptsSync } from "../transcripts/store"
 
 export { notifyWaitingChanged, waitingEvents } from "./events"
 
@@ -33,17 +34,40 @@ export function cutAtWord(text: string, max: number): string {
   return `${base.replace(/[\s,;:.\-–—…]+$/u, "")}…`
 }
 
+/**
+ * The owner's first line of a chat, remembered: every poll asks for every card's title, and the transcript it comes from
+ * is megabytes. Read again when the transcript got shorter (history was removed).
+ */
+const firstLines = new Map<string, { subChatId: string; bytes: number; line: string }>()
+const MAX_FIRST_LINES = 2_000
+
+function firstOwnerLine(chatId: string): string | undefined {
+  const head = transcriptsSync().sizeOfFirstInChat(chatId)
+  if (!head) return undefined
+  const known = firstLines.get(chatId)
+  if (known && known.subChatId === head.id && head.bytes >= known.bytes) {
+    known.bytes = head.bytes
+    return known.line
+  }
+  const user = transcriptsSync().findFirst(head.id, (message) => message.role === "user") as
+    | { role?: string; content?: unknown; parts?: Array<{ type?: string; text?: string }> }
+    | undefined
+  const text = (user?.parts ?? []).filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text!).join("\n") || (typeof user?.content === "string" ? user.content : "")
+  const line = text.split("\n").map((part) => part.trim()).find((part) => part.length > 0)
+  if (firstLines.size >= MAX_FIRST_LINES) firstLines.clear()
+  // Only what a card shows is kept: a first message can be long.
+  if (line) firstLines.set(chatId, { subChatId: head.id, bytes: head.bytes, line: cutAtWord(line, WAITING_TITLE_MAX) })
+  else firstLines.delete(chatId)
+  return line
+}
+
 /** What a card is called on the phone: the chat's name, or (for a name that was cut by characters) the owner's first line, cut on a word. */
 export const WAITING_TITLE_MAX = 90
 export function cardTitle(chatId: string, chatName: string): string {
   const name = (chatName ?? "").trim()
   if (name && !/(\.\.\.|…)$/.test(name)) return cutAtWord(name, WAITING_TITLE_MAX)
   try {
-    const row = getDatabase().select({ messages: subChats.messages }).from(subChats).where(eq(subChats.chatId, chatId)).orderBy(asc(subChats.createdAt)).limit(1).get()
-    const messages = JSON.parse(row?.messages ?? "[]") as Array<{ role?: string; content?: unknown; parts?: Array<{ type?: string; text?: string }> }>
-    const user = messages.find((message) => message.role === "user")
-    const text = (user?.parts ?? []).filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text!).join("\n") || (typeof user?.content === "string" ? user.content : "")
-    const line = text.split("\n").map((part) => part.trim()).find((part) => part.length > 0)
+    const line = firstOwnerLine(chatId)
     if (line) return cutAtWord(line, WAITING_TITLE_MAX)
   } catch {
     /* fall back to the stored name */
@@ -124,7 +148,7 @@ async function startPlainChatTurn(chatId: string, line: string): Promise<SendRes
   const chat = db.select().from(chats).where(eq(chats.id, chatId)).get()
   if (!chat) return { ok: false, code: "not-found" }
   const project = db.select({ path: projects.path }).from(projects).where(eq(projects.id, chat.projectId)).get()
-  const sub = db.select().from(subChats).where(eq(subChats.chatId, chatId)).orderBy(desc(subChats.updatedAt)).limit(1).get()
+  const sub = db.select(subChatColumns.withoutTranscript).from(subChats).where(eq(subChats.chatId, chatId)).orderBy(desc(subChats.updatedAt)).limit(1).get()
   if (!project || !sub) return { ok: false, code: "no-agent" }
   let configured: { provider: string; modelId?: string | null } | null = null
   if (!isProjectTaskProvider(sub.provider)) {

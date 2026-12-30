@@ -49,6 +49,7 @@ import { lastOwnerReasoning } from "./task-reasoning"
 import { isTaskEffort, taskEffortSelection } from "../../../shared/task-effort"
 import { originOfTaskUpdates, originStatusOfTaskStatus, type AgentOrigin } from "../../../shared/agent-origin"
 import { buildDelegationText, hubNotices, HUB_DELEGATION_KIND, relayDelegationAnswer, rememberDelegation, routeTaskUpdateToHub } from "./hub-link"
+import { heldMessages } from "../runs/held-messages"
 import { isAgentProviderId, PROVIDER_LABELS } from "../../../shared/provider-policy"
 import { parseLimitError, type LimitErrorInfo } from "../../../shared/usage-limits-parse"
 import { INTERRUPTED_BY_RESTART, takeStartupTaskRecovery } from "../runs/recovery"
@@ -130,6 +131,7 @@ import {
 } from "./drain"
 import { listAgentProcesses } from "../agent-processes/service"
 import { withParentWake } from "../subagents/parent-wake"
+import { subChatColumns, transcriptsSync, type SubChatRow } from "../transcripts/store"
 
 const STALL_AFTER_MS = 10 * 60_000
 const STALL_CHECK_INTERVAL_MS = 60_000
@@ -327,6 +329,8 @@ interface RunningTask {
   reassigning?: boolean
   /** Rows of `task_pending_messages` this run holds in `redirect` / `afterTurn`, removed when delivered. */
   pendingIds: string[]
+  /** Rows this turn's prompt is built from: dropped only once the turn has started, so a failed start keeps them. */
+  carried?: string[]
   lastActivity: number
   lastActivityWrite: number
   /** When this turn began (epoch ms). */
@@ -808,6 +812,10 @@ export class ProjectTaskRunner {
 
   private queue: string[] = []
   private running = new Map<string, RunningTask>()
+  /** Turns that ended and whose result is being recorded: a message that arrives meanwhile waits behind it. */
+  private readonly settling = new Map<string, RunningTask>()
+  /** The newest turn of each task: an older one that is still being settled must not write over it. */
+  private readonly lastTurn = new Map<string, RunningTask>()
   private orchestrators = new Map<string, OrchestratorState>()
   private headless = new Map<string, string>() // subChatId → chatId
   private stallTimer: NodeJS.Timeout | null = null
@@ -868,14 +876,20 @@ export class ProjectTaskRunner {
    */
   private replayDurableState(): void {
     for (const orchestratorChatId of chatsWithUndeliveredInbox()) this.scheduleFlush(orchestratorChatId)
+    // The owner's messages that waited for a turn go first: the Hub's updates wait for them.
+    if (heldMessages().length) {
+      void import("../trpc/routers/runs").then(({ resumeHeldHubMessages }) => resumeHeldHubMessages())
+        .catch((error) => console.warn("[project-orchestrator] could not resume the owner's waiting messages:", error))
+    }
     try { hubNotices.resume() } catch (error) { console.warn("[project-orchestrator] could not resume the Hub's updates:", error) }
     for (const taskId of taskIdsWithPendingMessages()) {
       const task = getTask(taskId)
-      if (!task || task.status === "cancelled" || this.running.has(taskId) || this.queue.includes(taskId) || task.status === "queued") continue
+      // A failed task takes them with its retry: a restart does not run it again by itself.
+      if (!task || task.status === "cancelled" || task.status === "failed" || task.status === "queued") continue
+      if (this.running.has(taskId) || this.settling.has(taskId) || this.queue.includes(taskId)) continue
       const messages = listPendingMessages(taskId)
       if (!messages.length) continue
-      removePendingMessages(messages.map((message) => message.id))
-      void this.runTask(task, pendingMessagesBlock(messages), MAIN_CHAT_ORIGIN)
+      void this.runTask(task, pendingMessagesBlock(messages), MAIN_CHAT_ORIGIN, messages.map((message) => message.id))
     }
   }
 
@@ -1335,7 +1349,7 @@ export class ProjectTaskRunner {
     cwd: string
     projectPath: string
     baseBranch: string | null
-    subChat: typeof subChats.$inferSelect
+    subChat: Omit<SubChatRow, "messages">
   } | null {
     const db = getDatabase()
     const chat = db.select().from(chats).where(eq(chats.id, task.taskChatId)).get()
@@ -1343,9 +1357,9 @@ export class ProjectTaskRunner {
     const project = db.select().from(projects).where(eq(projects.id, chat.projectId)).get()
     const subChat =
       (task.taskSubChatId
-        ? db.select().from(subChats).where(eq(subChats.id, task.taskSubChatId)).get()
+        ? db.select(subChatColumns.withoutTranscript).from(subChats).where(eq(subChats.id, task.taskSubChatId)).get()
         : null) ??
-      db.select().from(subChats).where(eq(subChats.chatId, chat.id)).get()
+      db.select(subChatColumns.withoutTranscript).from(subChats).where(eq(subChats.chatId, chat.id)).get()
     if (!subChat || !project) return null
     return {
       cwd: chat.worktreePath || project.path,
@@ -1359,7 +1373,7 @@ export class ProjectTaskRunner {
    * Run one turn of a task. `message` null = first run or resume; otherwise a
    * follow-up from the orchestrator or user.
    */
-  private async runTask(task: ProjectTaskView, message: string | null, origin?: AgentOrigin): Promise<void> {
+  private async runTask(task: ProjectTaskView, message: string | null, origin?: AgentOrigin, carried: readonly string[] = []): Promise<void> {
     const context = this.resolveTaskContext(task)
     if (!context) {
       const failed = updateTask(task.id, { status: "failed", lastError: "Task chat no longer exists", finishedAt: new Date() })
@@ -1384,12 +1398,14 @@ export class ProjectTaskRunner {
       redirect: [],
       afterTurn: [],
       pendingIds: [],
+      carried: [...carried],
       reportBefore: task.report,
       finishedBefore: (task.status === "done" && task.report?.status === "completed" && !task.report.generated) ||
         (task.status === "running" && this.doneFollowUps.has(task.id)),
     }
     if (run.finishedBefore) this.doneFollowUps.add(task.id)
     this.running.set(task.id, run)
+    this.lastTurn.set(task.id, run)
     // The task runs again: it is no longer «прервано перезапуском».
     if (taskCancelActors([task.id]).get(task.id) === "restart") clearTaskCancelActor(task.id)
     // An automatic continuation (after a drain or a restart) keeps the questions the earlier turn left open: they are
@@ -1402,7 +1418,7 @@ export class ProjectTaskRunner {
       try { this.broker.supersedeOrphans(task.id) } catch (error) { console.warn("[project-orchestrator] question cleanup failed:", error) }
     }
 
-    const messages = inContext(parseMessages(subChat.messages))
+    const messages = inContext(parseMessages(transcriptsSync().text(subChat.id)))
     const last = messages.findLast((message) => !isServiceJobNote(message))
     let prompt =
       message ??
@@ -1423,7 +1439,7 @@ export class ProjectTaskRunner {
       try {
         const lost = listPendingMessages(task.id)
         if (lost.length) {
-          removePendingMessages(lost.map((item) => item.id))
+          run.carried = lost.map((item) => item.id)
           prompt = `${prompt}\n\n${pendingMessagesBlock(lost)}`
         }
       } catch (error) {
@@ -1454,6 +1470,10 @@ export class ProjectTaskRunner {
         if (message !== null && origin?.from !== GORA_ORIGIN.from) {
           try { storedId = addPendingMessage({ taskId: task.id, delivery: "after_turn", text: message, origin: origin ?? null }) } catch { /* best effort */ }
         }
+        // That copy holds the whole message, the rows it was built from included.
+        if (storedId && run.carried?.length) {
+          try { removePendingMessages(run.carried); run.carried = [] } catch { /* best effort */ }
+        }
         const waited = await waitForTurnEnd({
           isStreaming: () => this.isStreaming(subChat.id), cancelled: () => run.cancelled,
           tick: () => { run.lastActivity = Date.now() }, pollMs: this.turnWait.pollMs, maxMs: this.turnWait.maxMs,
@@ -1467,8 +1487,8 @@ export class ProjectTaskRunner {
           })
           return
         }
-        // The turn ended and this one starts with the message itself: the stored copy must not arrive a second time.
-        if (storedId && waited === "free") { try { removePendingMessages([storedId]) } catch { /* best effort */ } }
+        // The turn ended and this one starts with the message itself: the stored copy goes once it has started.
+        if (storedId) (run.carried ??= []).push(storedId)
       }
       // Never start a turn on a model the provider no longer offers (it would
       // fail, or hang as "active" until the stall watchdog).
@@ -1516,6 +1536,10 @@ export class ProjectTaskRunner {
         onChunk: (chunk) => this.onTaskChunk(run, chunk),
       })
       turnStarted = true
+      // The turn has the messages now.
+      if (run.carried?.length) {
+        try { removePendingMessages(run.carried); run.carried = [] } catch (error) { console.warn("[project-orchestrator] delivered messages not cleared:", error) }
+      }
       if (run.cancelled || run.redirect.length) stopRun(run)
       outcome = await run.handle.done
     } catch (error) {
@@ -1542,33 +1566,54 @@ export class ProjectTaskRunner {
       const next = getTask(task.id)
       if (next && next.status !== "cancelled") {
         const queued = [...run.redirect, ...run.afterTurn]
-        removePendingMessages(run.pendingIds ?? [])
-        void this.runTask(next, `${REDIRECT_PREFIX}\n\n${queued.join("\n\n---\n\n")}`, MAIN_CHAT_ORIGIN)
+        void this.runTask(next, `${REDIRECT_PREFIX}\n\n${queued.join("\n\n---\n\n")}`, MAIN_CHAT_ORIGIN, run.pendingIds ?? [])
         return
       }
     }
+    this.settling.set(task.id, run)
     try {
       await this.finishTask(task.id, run, outcome, context)
     } catch (error) {
       console.error("[project-orchestrator] finishing task failed:", error)
     }
+    if (this.settling.get(task.id) === run) this.settling.delete(task.id)
     this.drainTold.delete(task.id)
     this.doneFollowUps.delete(task.id)
-    // Demo mode: no self-continuation after a turn.
-    // A drain holds follow-ups: they stay stored (task_pending_messages) and the task takes them with its first turn after it.
-    if (!run.cancelled && run.afterTurn.length && !isDemoMode() && !isDraining()) {
-      let next: ReturnType<typeof getTask>
-      try { next = getTask(task.id) } catch { return } // the database was closed while the turn ended (shutdown): nothing to continue
-      if (next && next.status !== "cancelled") {
-        removePendingMessages(run.pendingIds ?? [])
-        void this.runTask(next, run.afterTurn.join("\n\n---\n\n"), run.afterOwner ? undefined : run.afterOrigin)
-        return
-      }
-    }
+    if (this.continueQueued(task.id, run)) return
     // Nothing will deliver what a cancelled run still held. A task moved to another engine keeps its queued messages:
     // they stay in the table and the new run takes them with its first turn (runTask reads them when it starts).
-    if (run.pendingIds?.length && run.cancelled && !run.reassigning) removePendingMessages(run.pendingIds ?? [])
+    if (run.cancelled && !run.reassigning) removePendingMessages([...(run.pendingIds ?? []), ...(run.carried ?? [])])
     void this.pump()
+  }
+
+  /** Start the turn for what was queued to follow `run`; false when there is nothing to start here (it stays stored). */
+  private continueQueued(taskId: string, run: RunningTask): boolean {
+    // Demo mode: no self-continuation after a turn.
+    // A drain holds follow-ups: they stay stored (task_pending_messages) and the task takes them with its first turn after it.
+    if (run.cancelled || !run.afterTurn.length || isDemoMode() || isDraining()) return false
+    // The database may be closed already (shutdown): nothing to continue then.
+    let next: ReturnType<typeof getTask> = null
+    try { next = getTask(taskId) } catch { /* shutting down */ }
+    // Cancelled, or back in the queue (retried meanwhile): the start from the queue takes the stored rows.
+    if (!next || next.status === "cancelled" || next.status === "queued") return false
+    const live = this.running.get(taskId)
+    if (live) {
+      this.queueBehind(live, listPendingMessages(taskId).filter((row) => run.pendingIds?.includes(row.id)))
+      return false
+    }
+    void this.runTask(next, run.afterTurn.join("\n\n---\n\n"), run.afterOwner ? undefined : run.afterOrigin, run.pendingIds ?? [])
+    return true
+  }
+
+  /** Stored messages wait for the end of a turn that is live; never twice (not those it already holds). */
+  private queueBehind(live: RunningTask, rows: ReturnType<typeof listPendingMessages>): void {
+    for (const row of rows) {
+      if (live.pendingIds?.includes(row.id) || live.carried?.includes(row.id)) continue
+      ;(live.pendingIds ??= []).push(row.id)
+      live.afterTurn.push(row.text)
+      if (row.origin) live.afterOrigin = row.origin
+      else live.afterOwner = true
+    }
   }
 
   /**
@@ -1746,12 +1791,12 @@ export class ProjectTaskRunner {
     const declared = getTaskWaiting(taskId, now)
     let waiting: TaskWaiting | null = null
     if (submitted?.status === "waiting") waiting = declared?.durable ? declared : waitingFromReport(submitted, now)
-    let subChatRow: typeof subChats.$inferSelect | undefined
+    let transcriptText: string | null | undefined
     const backgroundExit = takeBackgroundExit(run.subChatId)
     if (!submitted) {
-      subChatRow = getDatabase().select().from(subChats).where(eq(subChats.id, run.subChatId)).get()
+      transcriptText = transcriptsSync().text(run.subChatId)
       if (!outcome.failed && !(run.questionExpired || run.waitingForUser)) {
-        const wakeup = trailingScheduleWakeup(parseMessages(subChatRow?.messages))
+        const wakeup = trailingScheduleWakeup(parseMessages(transcriptText))
         if (wakeup) waiting = waitingFromWakeup(wakeup, now)
         // A turn that ended with background jobs still running (or just stopped after the longest wait) is a wait for them, not «done without a report».
         else if (backgroundExit) waiting = waitingFromBackgroundExit(backgroundExit, now)
@@ -1771,8 +1816,9 @@ export class ProjectTaskRunner {
     }
     let generated: TaskReport | null = null
     let unreported: UnreportedReason | null = null
+    const turn = this.lastTurn.get(taskId)
     if (!submitted) {
-      const assistantText = extractAssistantTextFromMessages(parseMessages(subChatRow?.messages))
+      const assistantText = extractAssistantTextFromMessages(parseMessages(transcriptText))
       const baseline = context.cwd === context.projectPath ? loadTaskBaseline<TaskBaseline>(taskId) : null
       const filesChanged = await getTaskChangedFiles(context.cwd, context.baseBranch, baseline, loadTaskBaseCommit(taskId))
       // A local / ACP engine that ended its turn with no text at all, no change and no report returned an empty response:
@@ -1799,6 +1845,9 @@ export class ProjectTaskRunner {
         })
       }
     }
+    // Reading the changes took a while: a newer turn, a cancel, «resolved», a retry or a report may have the task now.
+    const latest = getTask(taskId)
+    if (!latest || latest.status !== task.status || this.lastTurn.get(taskId) !== turn) return
     // The agent's own earlier report outlives a turn that brought none; a generated one is replaced.
     const kept = !submitted ? ownBefore : null
     const status = statusAfterTurn({ turnFailed: outcome.failed, report: submitted, unreported })
@@ -1875,7 +1924,17 @@ export class ProjectTaskRunner {
       // while the children ran settles too, once they end.
       if (!current || this.running.has(taskId)) return
       if (current.status !== "running" && !(kept.stalled && current.status === "stalled")) return
-      await this.finishTask(taskId, run, outcome, context, attempt + 1)
+      const newest = this.lastTurn.get(taskId)
+      if (newest && newest !== run) return
+      // Only what is queued from here on (the one nudge, a message that arrives now): what the turn held before has been started.
+      Object.assign(run, { afterTurn: [], pendingIds: [], afterOwner: undefined, afterOrigin: undefined })
+      this.settling.set(taskId, run)
+      try {
+        await this.finishTask(taskId, run, outcome, context, attempt + 1)
+      } finally {
+        if (this.settling.get(taskId) === run) this.settling.delete(taskId)
+      }
+      this.continueQueued(taskId, run)
     })().catch((error) => console.warn("[project-orchestrator] settling after subagents failed:", error))
   }
 
@@ -2439,6 +2498,8 @@ export class ProjectTaskRunner {
       const fresh = getTask(taskId) ?? task
       // A message never starts a queued task around its prerequisites and the slots: they decide when it starts.
       const blocker = await this.queuedStartBlocker(fresh)
+      // Started (or cancelled) during that look: the message goes the way it goes for a task in that state.
+      if (this.running.has(taskId) || getTask(taskId)?.status === "cancelled") return this.sendToTask(taskId, message, delivery, origin)
       if (blocker) {
         // Stored, not refused: the task's first turn carries it (runTask reads the pending messages of a task that has not started).
         addPendingMessage({ taskId, delivery: "after_turn", text: message, origin: origin ?? null })
@@ -2446,12 +2507,17 @@ export class ProjectTaskRunner {
           "To run it on another engine use action=retry {taskId, provider}; to drop it, action=cancel." })
       }
       this.queue = this.queue.filter(id => id !== taskId)
-      const stored = listPendingMessages(taskId)
-      if (stored.length) {
-        removePendingMessages(stored.map(item => item.id))
-        void this.runTask(fresh, `${pendingMessagesBlock(stored)}\n\n---\n\n${message}`, origin)
-      } else void this.runTask(fresh, message, origin)
+      this.runWithStored(fresh, message, origin)
       return view({ mode: "started", queued: false, note: "The task started with your message." })
+    }
+    // The turn is over and its result is being recorded: a turn started now would be written over by it.
+    const settling = this.settling.get(taskId)
+    if (settling && !settling.cancelled) {
+      try { (settling.pendingIds ??= []).push(addPendingMessage({ taskId, delivery: "after_turn", text: message, origin: origin ?? null })) } catch (error) { console.warn("[project-orchestrator] message not stored:", error) }
+      settling.afterTurn.push(message)
+      if (origin) settling.afterOrigin = origin
+      else settling.afterOwner = true
+      return view({ mode: "after_turn", queued: true, note: "Queued: the agent reads it when its current turn ends (the turn is not interrupted)." })
     }
     const foreignRuns = getTaskExecutionView(task).execution.activeRunIds
     if (foreignRuns.length > 0) {
@@ -2470,11 +2536,21 @@ export class ProjectTaskRunner {
       if (getTaskExecutionView(getTask(taskId) ?? task).execution.activeRunIds.length > 0) {
         throw new Error("The task's current turn could not be stopped; try again in a moment")
       }
+      // A message that was waiting for that turn (or another correction) got there first: this one corrects its turn.
+      if (this.running.has(taskId)) return this.sendToTask(taskId, message, delivery, origin)
       void this.runTask(getTask(taskId) ?? task, `${REDIRECT_PREFIX}\n\n${message}`, MAIN_CHAT_ORIGIN)
       return view({ mode: "interrupt", queued: false, note: "The current turn was interrupted; the agent continues at once with your message." })
     }
-    void this.runTask(task, message, origin)
+    this.runWithStored(task, message, origin)
     return view({ mode: "started", queued: false, note: "The task started a new turn with your message." })
+  }
+
+  /** A turn with `message`; what was kept for the task's next turn (a start that failed, a wait that ran out) goes with it. */
+  private runWithStored(task: ProjectTaskView, message: string, origin?: AgentOrigin): void {
+    let stored: ReturnType<typeof listPendingMessages> = []
+    try { stored = listPendingMessages(task.id) } catch (error) { console.warn("[project-orchestrator] pending task messages not read:", error) }
+    const text = stored.length ? `${pendingMessagesBlock(stored)}\n\n---\n\n${message}` : message
+    void this.runTask(task, text, origin, stored.map((item) => item.id))
   }
 
   /**
@@ -2517,11 +2593,26 @@ export class ProjectTaskRunner {
 
   /** Start a turn with `message` once the runs the task has outside the runner have ended. */
   private runAfterForeignRuns(task: ProjectTaskView, runIds: readonly string[], message: string, origin?: AgentOrigin): void {
+    // Stored before the wait: a restart must not lose it, and of several waiting messages none is dropped.
+    let storedId: string | null = null
+    try { storedId = addPendingMessage({ taskId: task.id, delivery: "after_turn", text: message, origin: origin ?? null }) } catch (error) { console.warn("[project-orchestrator] message not stored:", error) }
     void (async () => {
       await Promise.all(runIds.map((id) => getRunRegistry().whenFinished(id).catch(() => null)))
       const current = getTask(task.id)
-      if (!current || current.status === "cancelled" || this.running.has(task.id)) return
-      await this.runTask(current, message, origin)
+      if (!current || current.status === "cancelled") return
+      const live = this.running.get(task.id) ?? this.settling.get(task.id)
+      if (!storedId) {
+        if (!live) await this.runTask(current, message, origin)
+        return
+      }
+      const rows = listPendingMessages(task.id)
+      // Gone: a turn has taken it (with another waiting message, or as it started from the queue).
+      if (!rows.some((row) => row.id === storedId)) return
+      if (live) return this.queueBehind(live, rows)
+      // In the queue, or an update is under way: the start that follows takes the stored rows.
+      if (current.status === "queued" || this.queue.includes(task.id) || isDraining()) return
+      const owner = rows.some((row) => !row.origin)
+      await this.runTask(current, rows.map((row) => row.text).join("\n\n---\n\n"), owner ? undefined : rows[rows.length - 1]!.origin!, rows.map((row) => row.id))
     })().catch((error) => console.warn("[project-orchestrator] delayed message failed:", error))
   }
 
@@ -2811,18 +2902,10 @@ export class ProjectTaskRunner {
   }
 
   private markHeadless(chatId: string, subChatId: string, active: boolean): void {
-    const db = getDatabase()
-    if (active) {
-      this.headless.set(subChatId, chatId)
-      // Renderer skips its auto-start for sub-chats that have a stream id.
-      db.update(subChats).set({ streamId: `headless:${subChatId}` }).where(eq(subChats.id, subChatId)).run()
-    } else {
-      this.headless.delete(subChatId)
-      db.update(subChats)
-        .set({ streamId: null })
-        .where(and(eq(subChats.id, subChatId), eq(subChats.streamId, `headless:${subChatId}`)))
-        .run()
-    }
+    if (active) this.headless.set(subChatId, chatId)
+    else this.headless.delete(subChatId)
+    // Renderer skips its auto-start for sub-chats that have a stream id.
+    transcriptsSync().setHeadlessStream(subChatId, active)
     emit({ type: "run-changed", chatId, subChatId, active })
   }
 
@@ -2959,8 +3042,9 @@ export class ProjectTaskRunner {
   /** What the main agent said last in its chat (the closing words of its newest turn). */
   private lastMainAnswer(subChatId: string): string {
     try {
-      const row = getDatabase().select({ messages: subChats.messages }).from(subChats).where(eq(subChats.id, subChatId)).get()
-      return row?.messages ? extractAssistantTextFromMessages(JSON.parse(row.messages) as unknown[]) : ""
+      // The newest turn only: its owner message ends the walk.
+      return transcriptsSync().findLast(subChatId, (message) =>
+        message?.role === "user" ? "" : extractAssistantTextFromMessages([message]) || undefined) ?? ""
     } catch {
       return ""
     }

@@ -150,7 +150,13 @@ export async function applyChat(chatId: string, options: { auto: boolean; now?: 
     const included = await includedChats(chatId).catch(() => [] as string[])
     const before = await inspectVersion(target, kvVersionStore())
     const name = chatName(chatId)
-    const result = await acceptVersion(target, kvVersionStore(), { ...(name ? { message: `Gora: ${name}` } : {}), now, aroundUnsaved: options.auto, ...(options.recentEditMs !== undefined ? { recentEditMs: options.recentEditMs } : {}) })
+    // Taken back before: the earlier work is still in the chat's copy and goes in again with the new
+    const earlier = appliedFor(chatId)
+    const takenBack = earlier?.undoneAt ? earlier.commit : undefined
+    // A follow-up may have started during the pass's checks or the wait in this queue: adding by itself would then commit
+    // the agent's half-written files. The end of its turn brings the next look.
+    const busy = options.auto ? () => agentIsWorking(chatId) : undefined
+    const result = await acceptVersion(target, kvVersionStore(), { ...(name ? { message: `Gora: ${name}` } : {}), now, aroundUnsaved: options.auto, ...(options.recentEditMs !== undefined ? { recentEditMs: options.recentEditMs } : {}), ...(takenBack ? { takenBack } : {}), ...(busy ? { busy } : {}) })
     if (result.ok) {
       markFinal(chatId, "accepted")
       for (const other of included) {
@@ -159,7 +165,8 @@ export async function applyChat(chatId: string, options: { auto: boolean; now?: 
       }
       if (result.commit) saveApplied({ chatId, projectId: target.projectId, commit: result.commit, at: now(), auto: options.auto, included })
       setApplyError(chatId, null)
-      tell({ projectId: target.projectId, chatId, dependencies: before.fileList.some((file) => DEPENDENCY_FILE.test(file)), undo: false })
+      // Work that was taken back is not in the file list: whether it changed dependencies is not known, so assume it did
+      tell({ projectId: target.projectId, chatId, dependencies: Boolean(takenBack) || before.fileList.some((file) => DEPENDENCY_FILE.test(file)), undo: false })
       // i18n-ignore: a status line for the project's main chat
       if (result.withUnsavedEdits) await tellMainChat(chatId, `Влив «${name ?? chatId}» выполнен, в основной папке были несохранённые правки: они не тронуты.`, `done:${chatId}:${before.fingerprint}`)
     } else if (result.code === "conflict" || result.code === "main-dirty" || result.code === "failed") {
@@ -219,6 +226,9 @@ export async function undoApplied(chatId: string, now: () => number = Date.now):
   const target = chatVersionTarget(chatId)
   if (!target) return { ok: false, code: "not-applied" }
   return inProject(record.projectId, async (): Promise<UndoResult> => {
+    // Undone (or added anew) while this one waited for its turn
+    const current = appliedFor(chatId)
+    if (!current || current.undoneAt || current.commit !== record.commit) return { ok: false, code: "not-applied" }
     // i18n-ignore: a commit message in the owner's repository
     const result = await revertApplied(gitRootOf(target), record.commit, `Gora: отменено «${chatName(chatId) ?? chatId}»`)
     if (!result.ok) return { ok: false, code: result.code, ...(result.conflicts ? { conflicts: result.conflicts } : {}) }
@@ -294,12 +304,14 @@ function candidates(config: AutoApplyConfig): Candidate[] {
 }
 
 /** Ask a task's agent to bring the main site into its copy and settle the overlap; Gora adds it again by itself. */
-async function askTaskAgent(taskId: string, conflicts: string[]): Promise<boolean> {
+async function askTaskAgent(taskId: string, conflicts: string[], takenBack: boolean): Promise<boolean> {
   try {
     const { projectTaskRunner } = await import("../project-orchestrator/runner")
     const files = conflicts.length ? ` Files that overlap: ${conflicts.slice(0, 20).join(", ")}.` : ""
     // i18n-ignore: instructions for the model
-    const message = `Gora could not add your finished work to the main site: it overlaps with changes that reached the main site meanwhile.${files} Merge the main site's current branch into your copy, resolve every overlap keeping the intent of both sides, run the checks, commit, and report done again. Gora then adds it to the site by itself. Do not ask the owner about it.`
+    const undone = takenBack ? " An earlier addition of your work was taken back from the main site, so merging that branch removes it from your copy too: bring back what this task still needs." : ""
+    // i18n-ignore: instructions for the model
+    const message = `Gora could not add your finished work to the main site: it overlaps with changes that reached the main site meanwhile.${files}${undone} Merge the main site's current branch into your copy, resolve every overlap keeping the intent of both sides, run the checks, commit, and report done again. Gora then adds it to the site by itself. Do not ask the owner about it.`
     await projectTaskRunner.sendToTask(taskId, message, "after_turn")
     return true
   } catch {
@@ -310,7 +322,7 @@ async function askTaskAgent(taskId: string, conflicts: string[]): Promise<boolea
 async function askOnce(chatId: string, taskId: string | null): Promise<void> {
   const error = errorRecordFor(chatId)
   if (!taskId || !error || error.code !== "conflict" || error.agentAsked) return
-  if (await askTaskAgent(taskId, error.conflicts)) setApplyError(chatId, { ...error, agentAsked: true })
+  if (await askTaskAgent(taskId, error.conflicts, Boolean(appliedFor(chatId)?.undoneAt))) setApplyError(chatId, { ...error, agentAsked: true })
 }
 
 /** The chat whose made-up facts still wait for the owner: this one, or an earlier one of the chain that would go in with it. */
@@ -410,7 +422,8 @@ export async function autoApplyPass(now = Date.now()): Promise<void> {
         continue
       }
       const result = await applyChat(candidate.chatId, { auto: true })
-      if (!result.ok && !isApplyHeld(candidate.projectId)) await askOnce(candidate.chatId, candidate.taskId)
+      // Only an overlap found now is for the agent: a pass that stepped back (held, or it is working) asks nothing
+      if (!result.ok && result.code === "conflict" && !isApplyHeld(candidate.projectId)) await askOnce(candidate.chatId, candidate.taskId)
     }
   } catch (error) {
     console.warn("[auto-apply] pass failed:", error instanceof Error ? error.message : error)

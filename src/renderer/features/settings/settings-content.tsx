@@ -23,18 +23,22 @@ import { ModulesSettingsPane } from "../modules/modules-settings-pane"
 import { ServersPane } from "../servers/servers-pane"
 import { SecretsPane } from "../secrets/secrets-pane"
 import { TelegramSettings } from "./telegram-settings"
+import { GithubCard } from "../github/github-card"
 import { FigmaSettings } from "./figma-settings"
 import { MacExecutorSettings } from "../mac-executor"
 import { TeamSettings } from "./team-settings"
 import { MacAccessTab } from "../mac-executor/mac-access-tab"
 import { AgentsServerRuntimeTab } from "../../components/dialogs/settings-tabs/agents-server-runtime-tab"
-import { DiskCards } from "../finder/disk-cards"
+import { DiskCards, LoginItemRow } from "../finder/disk-cards"
 import { ProvidersPage } from "../providers/provider-list"
 import { LocalModelsPage } from "./local-models/local-models-page"
 import { PhoneEmulatorPage } from "./phone-emulator/phone-emulator-page"
 import { AgentsModelsTab } from "../../components/dialogs/settings-tabs/agents-models-tab"
 import { EgressProxySettings } from "./egress-proxy-settings"
 import { AgentsVoiceTab } from "../../components/dialogs/settings-tabs/agents-voice-tab"
+import { ChatViewSettings } from "./chat-view-settings"
+import { StorageSettings } from "./storage-settings"
+import { ModelApiPage } from "./model-api-page"
 import { SETTINGS_SECTIONS, SETTINGS_TABS, showsMacOnlySettings, isCollectionPane, searchSettings, settingsKeyboardIntent, settingsSelectionForRoute, settingsTabForRoute, type SettingsRoute } from "./settings-model"
 import { clearSettingsDrafts, hasSettingsDrafts, reportSettingsDirty } from "./settings-editing"
 import { settingsRouteAtom, settingsSidebarWidthAtom, settingsMobileNavigationOpenAtom } from "./settings-state"
@@ -200,10 +204,11 @@ export function SettingsPaneBody({ route: savedRoute, tab, selectedProjectId, ac
     switch (settingsPaneKey(savedRoute)) {
       case "general:general": return <>
         <AgentsPreferencesTab section="general" embedded />
+        {!isWebBuild() && <LoginItemRow />}
         <SettingsSection id="profile" title={t("settingsGeneral.profileTab.title")}><AgentsProfileTab embedded /></SettingsSection>
       </>
       case "general:modules": return <ModulesSettingsPane />
-      case "general:appearance": return <AgentsAppearanceTab embedded />
+      case "general:appearance": return <><AgentsAppearanceTab embedded /><ChatViewSettings /></>
       case "general:keyboard": return <AgentsKeyboardTab embedded active={active} initialSelection={initialSelection} />
       case "ai:providers": return <ProvidersPage anchor={savedRoute.anchor} />
       case "ai:models": return <>
@@ -221,7 +226,7 @@ export function SettingsPaneBody({ route: savedRoute, tab, selectedProjectId, ac
           : tab === "plugins" ? <AgentsPluginsTab embedded initialSelection={initialSelection} anchor={savedRoute.anchor} />
           : <AgentsSkillsTab embedded initialSelection={initialSelection} />
       case "tools:secrets": return <SecretsPane embedded />
-      case "tools:integrations": return <FigmaSettings />
+      case "tools:integrations": return <><GithubCard /><FigmaSettings /></>
       case "tools:projects": return <AgentsProjectsTab embedded initialSelection={initialSelection} section={savedRoute.anchor} />
       case "server:connection":
         return tab === "files" ? <SettingsSection id="finder" title={t("settings.content.panes.finder.title")} description={t("settings.content.panes.finder.description")}>
@@ -229,6 +234,8 @@ export function SettingsPaneBody({ route: savedRoute, tab, selectedProjectId, ac
           </SettingsSection>
           : tab === "servers" ? <ServersPane />
           : <AgentsServerRuntimeTab embedded part="connection" />
+      case "server:storage": return <StorageSettings />
+      case "server:api": return <ModelApiPage serverConnected={serverConnected} />
       case "server:devices": return <>
         <AgentsServerRuntimeTab embedded part="devices" />
         {showsMacOnlySettings() && <SettingsSection id="mac-access" title={t("settings.content.panes.macAccess.title")} description={t("settings.content.panes.macAccess.description")}><MacExecutorSettings embedded /></SettingsSection>}

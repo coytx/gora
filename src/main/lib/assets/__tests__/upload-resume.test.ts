@@ -130,6 +130,28 @@ describe("resumable uploads", () => {
   })
 })
 
+describe("an upload whose asset is gone", () => {
+  it("is sent again instead of answering with the deleted asset", async () => {
+    const data = Buffer.from("again")
+    const input = { kind: "space-source", name: "again.txt", size: data.length, sha256: sha(data) }
+    const publish = async () => {
+      const begun = store.beginUpload(input)
+      await store.appendUpload(begun.uploadId, body(data))
+      return (await store.commitUpload(begun.uploadId)).asset.id
+    }
+    const first = await publish()
+    store.remove(first)
+    expect(store.beginUpload(input)).toMatchObject({ committedAssetId: null, received: 0 })
+    store.abortUpload(store.beginUpload(input).uploadId)
+    // Tombstoned without `remove` (its manifest is still there): the same answer
+    const second = await publish()
+    repo.markDeleted(second, T0)
+    const again = store.beginUpload(input)
+    expect(again.uploadId).not.toBe(second)
+    expect(again.committedAssetId).toBeNull()
+  })
+})
+
 describe("asset creation and removal", () => {
   it("writes buffers and files under <kind>/<id>/<safeName>, confines reads and tombstones on remove", () => {
     const record = store.createFromBufferSync({

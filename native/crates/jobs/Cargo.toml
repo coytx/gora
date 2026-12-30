@@ -1,0 +1,27 @@
+[package]
+name = "gora-jobs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# the drive's confinement, folder walks, hashes and Node path rules
+gora-files = { path = "../files" }
+gora-jsval.workspace = true
+serde.workspace = true
+# float_roundtrip: numbers must read as JSON.parse reads them
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# 1.1.7 is younger than the two weeks a new version has to wait
+rustix = { version = ">=1, <=1.1.6", features = ["fs", "process"] }
+libc = "0.2"
+regex = "1"
+# zlib-rs as in crates/files; Node deflates with Chromium's zlib, so compressed bytes differ, the contents do not
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+crc32fast = "1"
+# String.prototype.normalize("NFC")
+unicode-normalization = "0.1"
+sha1 = "0.10"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -23,9 +23,15 @@ describe("board auto-archive", () => {
   let git: (...args: string[]) => void
 
   const sqlite = () => db.getSqlite()
-  const addChat = (id: string, ageDays: number, extra: Record<string, unknown> = {}) => {
+  /** A chat the owner started himself: no task behind it. */
+  const addOwnChat = (id: string, ageDays: number, extra: Record<string, unknown> = {}) => {
     const at = new Date(NOW - ageDays * DAY)
     db.getDatabase().insert(db.chats).values({ id, name: id, projectId: "p", createdAt: at, updatedAt: at, ...extra } as never).run()
+  }
+  /** A helper's chat: its task is done unless the test says otherwise with `addTask`. */
+  const addChat = (id: string, ageDays: number, extra: Record<string, unknown> = {}) => {
+    addOwnChat(id, ageDays, extra)
+    if (!extra.kind) addTask(id, "main-chat", "done")
   }
   const addRun = (chatId: string, status: string, ageDays = 0) => {
     const at = NOW - ageDays * DAY
@@ -44,7 +50,7 @@ describe("board auto-archive", () => {
     const at = sec(NOW)
     sqlite()
       .prepare(
-        `INSERT INTO project_tasks (id, project_id, orchestrator_chat_id, task_chat_id, title, provider, status, idempotency_key, created_at, updated_at)
+        `INSERT OR REPLACE INTO project_tasks (id, project_id, orchestrator_chat_id, task_chat_id, title, provider, status, idempotency_key, created_at, updated_at)
          VALUES (?, 'p', ?, ?, 't', 'claude', ?, ?, ?, ?)`,
       )
       .run(`task-${taskChatId}`, orchestratorChatId, taskChatId, status, `k-${taskChatId}`, at, at)
@@ -89,6 +95,7 @@ describe("board auto-archive", () => {
 
   beforeEach(() => {
     sqlite().exec("DELETE FROM project_tasks; DELETE FROM runs; DELETE FROM sub_chats; DELETE FROM chats; DELETE FROM hub_runtime")
+    addOwnChat("main-chat", 0, { kind: "agent" })
   })
 
   const select = (signals = quiet(), pinned: string[] = [], days = 7, checkGit = true) =>
@@ -104,6 +111,15 @@ describe("board auto-archive", () => {
     expect(selection.upcoming[0]!.eligibleAt).toBe(NOW - 2 * DAY + 7 * DAY)
     expect(await dueIds(quiet(), [], 1)).toEqual(["fresh", "old"])
     expect(await dueIds(quiet(), [], 30)).toEqual([])
+  })
+
+  it("never takes a chat the owner started himself, however long it is quiet, nor announces it", async () => {
+    addOwnChat("own-old", 400)
+    addOwnChat("own-fresh", 2)
+    addChat("helper", 400)
+    const selection = await select()
+    expect(selection.due.map((c) => c.id)).toEqual(["helper"])
+    expect(selection.upcoming).toEqual([])
   })
 
   it("counts the newest activity of the chat, its sub-chats and its runs", async () => {
@@ -129,7 +145,8 @@ describe("board auto-archive", () => {
   })
 
   it("keeps a pinned chat, one with a running run, an open task, a waiting plan, a waiting result", async () => {
-    for (const id of ["pinned", "running", "queued-task", "needs-answer", "plan", "free"]) addChat(id, 30)
+    for (const id of ["pinned", "running", "queued-task", "needs-answer", "free"]) addChat(id, 30)
+    addOwnChat("plan", 30)
     addChat("result", 3)
     addSubChat("running", 30)
     addRun("running", "running")
@@ -243,12 +260,12 @@ describe("board auto-archive", () => {
     expect((await select(quiet({ autoApplyOff: () => [] }), [], 1)).due.map((c) => c.id)).toEqual(["a"])
   })
 
-  it("a plan waiting in the chat of a finished task does not hold it; a plan of an ordinary chat still does", async () => {
+  it("a plan waiting in the chat of a finished task does not hold it; an ordinary chat with a plan stays", async () => {
     addChat("orch", 30)
     addChat("done-plan", 30)
     addChat("failed-plan", 30)
     addChat("running-plan", 30)
-    addChat("chat-plan", 30)
+    addOwnChat("chat-plan", 30)
     addTask("done-plan", "orch", "done")
     addTask("failed-plan", "orch", "failed")
     addTask("running-plan", "orch", "running")
@@ -297,7 +314,8 @@ describe("board auto-archive", () => {
   })
 
   it("still keeps a stale chat that is running, planning, pinned or in an open task", async () => {
-    for (const id of ["running", "plan", "pinned", "needs"]) addChat(id, 60)
+    for (const id of ["running", "pinned", "needs"]) addChat(id, 60)
+    addOwnChat("plan", 60)
     addChat("orch", 60)
     addSubChat("running", 60)
     addRun("running", "running")

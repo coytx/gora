@@ -15,10 +15,26 @@
  * produced and the requests they answered — because ACP agents do not report
  * token usage to Gora. Measured on that Home chat: 407k transcript characters
  * for the 162k-token session, about 2.5 characters per token.
+ *
+ * Claude Code is started over too: it compacts only near the end of its window,
+ * and Home sessions grew to 257k tokens. It reports the tokens of every call,
+ * so its size is measured, not estimated (see `claudeConversationTokens`).
  */
+
+import { claudeResumeSessionId } from "../../../shared/claude-session"
 
 /** Transcript characters of one agent session past which it is started over (about 60k tokens). */
 export const HUB_SESSION_ROTATE_CHARS = 150_000
+/** The same limit for a session whose tokens are known (Claude). */
+export const HUB_SESSION_ROTATE_TOKENS = 60_000
+/**
+ * What a Claude session holds before any conversation (the CLI's tools and reminders, the Hub system prompt, the
+ * owner's skills): its first answer shows it, but no more than this much of a first answer is taken to be that.
+ * About 20k tokens were measured on an empty profile.
+ */
+export const HUB_CLAUDE_BASE_MAX_TOKENS = 35_000
+/** How much of the conversation a fresh Home session gets inline when the whole of it is handed over: answers must stay quick. */
+export const HUB_HANDOFF_INLINE_CHARS = 20_000
 /** The exchanges carried into the fresh session: how many, and how much of each. */
 const CARRY_EXCHANGES = 6
 const CARRY_USER_CHARS = 600
@@ -28,7 +44,7 @@ const CARRY_TOTAL_CHARS = 6_000
 interface StoredMessage {
   role?: unknown
   parts?: unknown
-  metadata?: { provider?: unknown; sessionId?: unknown } | null
+  metadata?: { provider?: unknown; sessionId?: unknown; contextTokens?: unknown } | null
 }
 
 const length = (value: unknown): number => {
@@ -92,6 +108,21 @@ export function providerSessionChars(messages: readonly StoredMessage[], provide
   return total
 }
 
+/**
+ * The conversation tokens of a Claude session: what its last call sent (`contextTokens`), without what the
+ * session started with. Null when no answer of it says (a custom endpoint): the characters are counted then.
+ */
+export function claudeConversationTokens(messages: readonly StoredMessage[], sessionId: string): number | null {
+  const readings = messages
+    .filter((message) => sessionOf(message, "claude-code") === sessionId)
+    .map((message) => message.metadata?.contextTokens)
+    .filter((tokens): tokens is number => typeof tokens === "number")
+  if (readings.length === 0) return null
+  // 0 right after a compaction (claude/transform.ts).
+  const first = readings.find((tokens) => tokens > 0) ?? 0
+  return Math.max(0, readings[readings.length - 1]! - Math.min(first, HUB_CLAUDE_BASE_MAX_TOKENS))
+}
+
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max).trimEnd()}…`)
 
 /**
@@ -100,10 +131,11 @@ const clip = (text: string, max: number) => (text.length <= max ? text : `${text
  * would add a turn of its own): the owner's requests and the visible answers,
  * clipped.
  */
-export function recentExchangesBlock(messages: readonly StoredMessage[]): string | null {
+export function recentExchangesBlock(messages: readonly StoredMessage[], older?: (before: readonly StoredMessage[]) => string | null): string | null {
   const lines: string[] = []
   let total = 0
   let exchanges = 0
+  let oldest = messages.length
   for (let index = messages.length - 1; index >= 0 && exchanges < CARRY_EXCHANGES; index -= 1) {
     const message = messages[index]!
     const text = visibleText(message)
@@ -113,13 +145,16 @@ export function recentExchangesBlock(messages: readonly StoredMessage[]): string
     if (total + line.length > CARRY_TOTAL_CHARS) break
     lines.unshift(line)
     total += line.length
+    oldest = index
     if (message.role === "user") exchanges += 1
   }
   if (lines.length === 0) return null
+  const pointer = older?.(messages.slice(0, oldest))
   return [
     "## Conversation so far",
     "This chat continues in a new agent session: the previous one had grown too large to answer quickly. The owner still sees the whole chat, so carry on from it without announcing the restart. The latest exchanges, oldest first (long ones are cut with …):",
     "",
+    ...(pointer ? [pointer, ""] : []),
     lines.join("\n\n"),
   ].join("\n")
 }
@@ -127,24 +162,32 @@ export function recentExchangesBlock(messages: readonly StoredMessage[]): string
 export interface HubSessionRotation {
   /** The session that is left behind. */
   sessionId: string
-  /** Its estimated size in transcript characters. */
+  /** Its estimated size in transcript characters; 0 when `tokens` were measured. */
   chars: number
-  /** Text for the fresh session's system prompt; null when the chat has no visible exchange. */
+  /** Its measured conversation tokens (Claude). */
+  tokens?: number
+  /** Text for the fresh session; null when the chat has no visible exchange. */
   carryOver: string | null
 }
 
 /**
  * Whether this Home turn of `provider` starts a fresh agent session.
- * `history` is the transcript without this turn's own request.
+ * `history` is the transcript without this turn's own request. `older` adds
+ * the pointer to what was said before the carried exchanges.
  */
 export function planHubSessionRotation(input: {
   history: readonly StoredMessage[]
   provider: string
   thresholdChars?: number
+  thresholdTokens?: number
+  older?: (before: readonly StoredMessage[]) => string | null
 }): HubSessionRotation | null {
-  const sessionId = latestProviderSession(input.history, input.provider)
+  const claude = input.provider === "claude-code"
+  // Claude resumes only when its own answer is the latest one; after another engine it starts fresh anyway.
+  const sessionId = claude ? claudeResumeSessionId(input.history) : latestProviderSession(input.history, input.provider)
   if (!sessionId) return null
-  const chars = providerSessionChars(input.history, input.provider, sessionId)
-  if (chars < (input.thresholdChars ?? HUB_SESSION_ROTATE_CHARS)) return null
-  return { sessionId, chars, carryOver: recentExchangesBlock(input.history) }
+  const tokens = claude ? claudeConversationTokens(input.history, sessionId) : null
+  const chars = tokens === null ? providerSessionChars(input.history, input.provider, sessionId) : 0
+  if (tokens === null ? chars < (input.thresholdChars ?? HUB_SESSION_ROTATE_CHARS) : tokens < (input.thresholdTokens ?? HUB_SESSION_ROTATE_TOKENS)) return null
+  return { sessionId, chars, ...(tokens === null ? {} : { tokens }), carryOver: recentExchangesBlock(input.history, input.older) }
 }

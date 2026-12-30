@@ -10,7 +10,9 @@
  *    the viewers that are attached still get it whole), and a run that writes more than `maxRunEventBytes()` in
  *    total is stopped by the registry.
  */
-import { capToolPart, capToolValue, type CapPartOptions } from "../tool-output-cap"
+import { getSqlite, isDatabaseOpen } from "../db"
+import { redactMessagesForSubChat } from "../secrets/transcript"
+import { capToolPart, capToolValue, isToolPart, type CapPartOptions } from "../tool-output-cap"
 
 /** Text and reasoning a turn keeps for its transcript. The longest real answers are well under 1 MB. */
 export const ACCUMULATED_TEXT_CAP_BYTES = 8 * 1024 * 1024
@@ -46,13 +48,23 @@ export function takeText(budget: TextBudget, delta: string, cap = ACCUMULATED_TE
   return `${delta.slice(0, room)}${ACCUMULATED_TEXT_MARKER}`
 }
 
+/**
+ * The tool part with vault values masked. It has to happen before the cut: the later save redacts the message, but never
+ * rewrites the spill file of a part already cut, and cannot recognise a value the cut split in two.
+ */
+function redactedToolPart(part: unknown, subChatId: string): unknown {
+  if (!isToolPart(part) || !isDatabaseOpen()) return part
+  return redactMessagesForSubChat(getSqlite(), subChatId, [part])[0]
+}
+
 /** The tool part at `index` of `parts` cut for memory (and spilled to disk); a no-op for a small or already cut one. */
 export function capAccumulatedToolPart(parts: any[], index: number, subChatId: string, options?: CapPartOptions): void {
   const part = parts[index]
   if (index < 0 || !part) return
   try {
-    const capped = capToolPart(part, subChatId, options)
-    if (capped !== part) parts[index] = capped
+    const clean = redactedToolPart(part, subChatId)
+    const capped = capToolPart(clean, subChatId, options)
+    if (capped !== clean) parts[index] = capped
   } catch { /* the full part stays; the save path cuts it again */ }
 }
 

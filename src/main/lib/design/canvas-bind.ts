@@ -5,7 +5,9 @@
  */
 import { DESIGN_LIMITS, designFilePath, parseDesignKey, serializeDesignFile, type DesignScreen } from "../../../shared/design"
 import { checkLinks, journeysOfFlows, projectScreen, suggestBinds, type BindSuggestion, type LinkFinding } from "../../../shared/design-canvas/links"
+import { canvasCore, canvasRead, canvasWrite } from "./canvas-core"
 import { readCanvas, readCanvasShared, type LoadedCanvas } from "./canvas-store"
+import { forgetReadings } from "./read-cache"
 import { readDesignModel, withDesignLock, writeDesignFile } from "./store"
 
 export interface SyncResult { screens: string[]; journeys: string[]; skipped: string[] }
@@ -25,7 +27,11 @@ export interface SyncOptions {
  * are not written.
  */
 export function syncCanvasScreens(root: string, options: SyncOptions = {}): Promise<SyncResult> {
-  return withDesignLock(root, () => syncLocked(root, options))
+  return canvasWrite("canvas.syncScreens", async () => {
+    const { body } = await canvasCore("canvas.syncScreens", { root, only: options.only && [...options.only], create: options.create && [...options.create], journeys: options.journeys })
+    forgetReadings(root)
+    return JSON.parse(body.toString("utf8")) as SyncResult
+  }, () => withDesignLock(root, () => syncLocked(root, options)))
 }
 
 async function syncLocked(root: string, options: SyncOptions): Promise<SyncResult> {
@@ -71,7 +77,14 @@ async function syncLocked(root: string, options: SyncOptions): Promise<SyncResul
 export interface CanvasLinkReport { findings: LinkFinding[]; suggestions: BindSuggestion[] }
 
 /** Findings and proposals of the canvas against the requests the server layer knows (`endpoints`: null when the project has no server to judge by). */
-export async function checkCanvasLinks(root: string, endpoints: readonly string[] | null): Promise<CanvasLinkReport> {
+export function checkCanvasLinks(root: string, endpoints: readonly string[] | null): Promise<CanvasLinkReport> {
+  return canvasRead("canvas.linkChecks", async () => {
+    const { body } = await canvasCore("canvas.linkChecks", { root, endpoints })
+    return JSON.parse(body.toString("utf8")) as CanvasLinkReport
+  }, () => checkHere(root, endpoints))
+}
+
+async function checkHere(root: string, endpoints: readonly string[] | null): Promise<CanvasLinkReport> {
   const { loaded: canvas } = await readCanvasShared(root)
   const key = JSON.stringify(endpoints)
   const hit = reports.get(canvas)

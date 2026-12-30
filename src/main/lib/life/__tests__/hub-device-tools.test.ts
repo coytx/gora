@@ -29,6 +29,9 @@ describe("device context", () => {
     const prompt = buildHubSystemPrompt({ deviceContext: phone })
     expect(prompt).toContain("## Телефон пользователя")
     expect(buildHubSystemPrompt({})).not.toContain("Телефон пользователя")
+    // Long work is handed on, so the chat stays free for the owner.
+    expect(prompt).toContain("## Stay reachable")
+    expect(prompt).toContain("this section does not apply")
     expect(() => deviceContextSchema.parse({ location: { lat: 200, lon: 0 } })).toThrow()
     expect(() => deviceContextSchema.parse({ secret: "x" })).toThrow()
   })

@@ -1,0 +1,32 @@
+[package]
+name = "gora-paint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# the drawn tree of a board (`render`), rects and text metrics
+gora-canvas = { path = "../canvas" }
+# cpu raster only: the prebuilt x86_64-linux archive "jpegd-jpege-pdf" (never built from source); links the system freetype and fontconfig
+skia-safe = "=0.158.0"
+taffy = { version = "=0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
+# HarfBuzz in Rust: the shaping Chromium does with HarfBuzz
+harfrust = "=0.16.2"
+# UAX #14 line break opportunities, grapheme clusters
+icu_segmenter = "2"
+# WOFF2 of the embedded and downloaded fonts
+wuff = "=0.2.10"
+# SVG images used as image fills
+resvg = { version = "=0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+# path data of boards' SVG, parsed up to the first error as browsers draw it
+svgtypes = "0.16"
+roxmltree = "0.21"
+image-webp = "=0.2.5"
+png = "=0.18.1"
+stacker = "=0.1.21"
+indexmap = ">=2.11, <=2.14"
+base64 = "0.22"
+sha1 = "0.10"
+
+[dev-dependencies]
+serde_json.workspace = true

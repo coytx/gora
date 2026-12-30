@@ -2,12 +2,12 @@
  * Студия engines: the attached gora-speech sidecar (speaches on the root Docker, reached by name on the gora_gora network).
  * Gora only READS it: it has no install, remove, start or stop here and is never restarted (it also serves dictation, which
  * keeps priority). Its models are whatever `/v1/models` lists, mapped through the catalogue's data for licences and voices.
- * It does not exist when GORA_VOICE_LOCAL_URL is unset.
+ * It does not exist when GORA_VOICE_LOCAL_URL is unset. The TinyASR sidecar (GORA_VOICE_TINYASR_URL) is attached the same way.
  */
 import type { StudioVoice } from "../../../../../shared/studio"
 import type { StudioEngineModelSpec, StudioEngineSpec, StudioEngineStatus } from "../../../../../shared/studio-engines"
 import { StudioFailure } from "../../errors"
-import { KNOWN_SPEACHES_MODELS } from "../catalog-data"
+import { ENGINE_TINYASR, ENGINE_VOICE_SERVER, KNOWN_SPEACHES_MODELS, TINYASR_MODEL } from "../catalog-data"
 import { engineJson, type EngineFetch, type OriginRegistry } from "../engine-fetch"
 import type { EngineRegistry } from "../registry"
 import type { EngineDriverExt } from "./types"
@@ -15,8 +15,8 @@ import type { EngineDriverExt } from "./types"
 const notManaged = () => new StudioFailure("unsupported", "The attached speech server is not managed by Studio")
 
 /** «http://gora-speech:8000/v1/» → «http://gora-speech:8000» (null when the variable is unset or not http). */
-export function attachBaseUrl(env: NodeJS.ProcessEnv): string | null {
-  const raw = env.GORA_VOICE_LOCAL_URL?.trim()
+export function attachBaseUrl(env: NodeJS.ProcessEnv, engineId?: string): string | null {
+  const raw = (engineId === ENGINE_TINYASR ? env.GORA_VOICE_TINYASR_URL : env.GORA_VOICE_LOCAL_URL)?.trim()
   if (!raw || !/^https?:\/\//.test(raw)) return null
   try {
     const url = new URL(raw)
@@ -35,6 +35,7 @@ export function mapAttachedModel(entry: ListedModel): StudioEngineModelSpec | nu
   const task = typeof entry.task === "string" ? entry.task : ""
   const known = KNOWN_SPEACHES_MODELS.get(id)
   const languages = Array.isArray(entry.language) ? entry.language.filter((l): l is string => typeof l === "string") : []
+  if (id === TINYASR_MODEL.id) return { ...TINYASR_MODEL, languages }
   if (isWhisper(id, task)) {
     return known ? { ...known, source: { type: "attached" }, tier: "default" } : {
       id, kind: "transcript", audioKind: null, label: id.split("/").pop() ?? id, descriptionKey: "studio.engines.model.attached", languages: [], voices: [],
@@ -69,10 +70,10 @@ export class AttachOpenAiAudioDriver implements EngineDriverExt {
     this.#registry = deps.registry
   }
 
-  hidden(): boolean { return this.#registry.settings().voiceServerHidden }
+  hidden(): boolean { return this.spec.id === ENGINE_VOICE_SERVER && this.#registry.settings().voiceServerHidden }
 
   async endpoint(): Promise<{ baseUrl: string; apiKey: string | null }> {
-    const baseUrl = attachBaseUrl(this.#env)
+    const baseUrl = attachBaseUrl(this.#env, this.spec.id)
     if (!baseUrl) throw new StudioFailure("engine-unavailable", "No speech server is configured")
     this.#origins.add(baseUrl)
     return { baseUrl, apiKey: null }
@@ -95,7 +96,7 @@ export class AttachOpenAiAudioDriver implements EngineDriverExt {
 
   async state(): Promise<StudioEngineStatus> {
     const base = { id: this.spec.id, target: this.spec.target, runtime: this.spec.runtime, progress: null, limits: { memoryBytes: 0, threads: 0, idleStopSec: 0 }, usage: { diskBytes: 0, memoryBytes: null, cpuPercent: null, lastUsedAt: null }, preflight: { ok: true, reasonKey: null }, error: null }
-    if (!attachBaseUrl(this.#env)) return { ...base, state: "unavailable", models: [] }
+    if (!attachBaseUrl(this.#env, this.spec.id)) return { ...base, state: "unavailable", models: [] }
     try {
       const models = await this.discover()
       return { ...base, state: "ready", models: models.map((m) => ({ id: m.id, state: "ready" as const, diskBytes: 0, error: null })) }

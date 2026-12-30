@@ -37,7 +37,7 @@ export const sessionPanelRouter = router({
     const { chat, project, workdir } = chatOf(ctx, args.chatId)
     const hub = chat.kind === "hub"
     // The config dir is the sub-chat of THIS chat; the owner's ~/.claude/CLAUDE.md is the owner's alone (a member sees the project's files only).
-    const sub = args.subChatId ? getDatabase().select().from(subChats).where(eq(subChats.id, args.subChatId)).get() : null
+    const sub = args.subChatId ? getDatabase().select({ chatId: subChats.chatId }).from(subChats).where(eq(subChats.id, args.subChatId)).get() : null
     if (args.subChatId && (!sub || sub.chatId !== chat.id)) throw new TRPCError({ code: "NOT_FOUND", message: "Chat not found" })
     const env = await collectSessionEnv({
       workdir: hub ? null : workdir,

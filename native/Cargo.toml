@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
+ryu-js = "1"
+anyhow = "1"
+gora-jsval = { path = "crates/jsval" }
+gora-proto = { path = "crates/proto" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
+
+# the module for the window (crates/web/build.sh): it is downloaded, so size counts
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+# wasm-bindgen needs the target_features section; it drops the names itself (build.sh)
+strip = "debuginfo"
+
+# the layouts are what runs longest: measured twice as fast as with "s", for 26 KB more gzipped
+[profile.web.package.gora-graph]
+opt-level = 3

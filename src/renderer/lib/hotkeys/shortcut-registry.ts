@@ -316,13 +316,25 @@ export function hotkeyStringToKeys(hotkey: string): string[] {
 }
 
 /**
+ * Shortcuts whose key is read from the user's settings. Every other one is listened to by its own fixed handler
+ * (⌘Z, ⌘K, ⌃Tab, Esc…), so the settings page shows its keys without offering to change them. Teach the handler to read
+ * `getResolvedHotkey` before adding an id here.
+ */
+const REMAPPABLE = new Set<ShortcutActionId>([
+  "show-shortcuts", "open-settings", "toggle-sidebar", "toggle-details", "open-kanban", "search-in-chat", "file-search", "voice-input",
+  "open-in-editor", "open-file-in-editor", "toggle-terminal", "open-diff",
+  "dock-details", "dock-files", "dock-tasks", "dock-preview", "dock-plan", "dock-maximize", "dock-preview-quick", "dock-collapse-group",
+])
+export const isRemappable = (actionId: ShortcutActionId): boolean => REMAPPABLE.has(actionId)
+
+/**
  * Get the resolved hotkey for an action considering custom overrides
  */
 export function getResolvedHotkey(
   actionId: ShortcutActionId,
   config: CustomHotkeysConfig
 ): string | null {
-  const customHotkey = config.bindings[actionId]
+  const customHotkey = isRemappable(actionId) ? config.bindings[actionId] : undefined
 
   // If explicitly set (including to a custom value), use it
   if (customHotkey !== undefined) {
@@ -355,7 +367,7 @@ export function isCustomHotkey(
   actionId: ShortcutActionId,
   config: CustomHotkeysConfig
 ): boolean {
-  return config.bindings[actionId] !== undefined
+  return isRemappable(actionId) && config.bindings[actionId] !== undefined
 }
 
 /**

@@ -31,7 +31,8 @@
  * Retention: `sweepRunEvents` deletes the `run_events` of terminal runs older
  * than 7 days in bounded batches — the `runs` rows and the transcript in
  * `sub_chats.messages` stay; `startRunRetentionSweeper` runs it at startup and
- * then daily.
+ * then daily. A batch is bounded in rows and time: the old events are cold on
+ * disk, and deleting them holds the thread.
  */
 import type Database from "better-sqlite3"
 import { readRuntimeLease } from "../../runtime/lease"
@@ -41,6 +42,13 @@ import { markTasksBlockedByInterruptedRun } from "../project-orchestrator/reposi
 import type { RunStatus, RunTarget } from "./registry"
 
 import { resumeInterruptedApiTurns } from "../agent-kit/resume"
+import { keepInterruptedEngineAnswers } from "../engines/interrupted"
+import { transcriptsSync } from "../transcripts/store"
+import { isPromise, runEventLog, syncOnly, type RunEventSweep, type RunToolEvents, type SweptRunEvents, type ToolEventRow } from "./event-log"
+import { deleteRunEvents, expiredRunIds, RUN_RETENTION_BATCH_RUNS } from "./event-log-sqlite"
+import { loadAnswerFromRunEvents, type InterruptedAnswer } from "./interrupted-turn"
+
+export { RUN_RETENTION_BATCH_ROWS, RUN_RETENTION_BATCH_RUNS } from "./event-log-sqlite"
 
 export const INTERRUPTED_BY_RESTART = "Interrupted by runtime restart"
 
@@ -55,10 +63,15 @@ export const TERMINAL_RUN_STATUSES: readonly RunStatus[] = [
 
 export const RUN_EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
 export const RUN_RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000
-/** Terminal runs whose events are deleted per batch (one short transaction). */
-export const RUN_RETENTION_BATCH_RUNS = 200
-/** Batches one sweep pass runs at most (the rest waits for the next pass). */
-export const RUN_RETENTION_MAX_BATCHES_PER_PASS = 50
+/**
+ * With a separate event log the events of the last moments before a crash may be lost after viewers saw them: the
+ * terminal events then leave room, so that a viewer's cursor is still behind them.
+ */
+const LOST_EVENTS_SEQ_GAP = 1_000
+/** A server does not wait longer than this for the housekeeping of its event log before it recovers runs. */
+const PREPARE_WAIT_MS = 15_000
+/** The rest of the server runs for this long between two batches. */
+const RETENTION_PAUSE_MS = 100
 
 const sqlList = (values: readonly string[]) => values.map((value) => `'${value}'`).join(", ")
 
@@ -69,16 +82,6 @@ export interface DanglingToolCall {
   toolName: string
   /** Sequence number of the `tool-input-available` event. */
   seq: number
-}
-
-interface ToolEventRow {
-  seq: number
-  type: string
-  /** The whole event as JSON, or ... */
-  payload?: string
-  /** ... just the two fields this needs, read by SQLite (a tool output can be megabytes: it is not loaded into the heap). */
-  toolCallId?: unknown
-  toolName?: unknown
 }
 
 /**
@@ -138,6 +141,8 @@ export interface RecoverInterruptedRunsOptions {
   epoch: number
   now?: () => number
   log?: (message: string) => void
+  /** Tool events read beforehand, by run id (a log that cannot answer synchronously); an Error: why they could not be. */
+  toolEvents?: ReadonlyMap<string, RunToolEvents | Error>
 }
 
 export interface RecoveredRun {
@@ -212,39 +217,29 @@ export function recoverInterruptedRuns(options: RecoverInterruptedRunsOptions): 
   }
   if (rows.length === 0) return result
 
-  const selectToolEvents = db.prepare(
-    `SELECT seq, type,
-            CASE WHEN json_valid(payload) THEN json_extract(payload, '$.toolCallId') END AS toolCallId,
-            CASE WHEN json_valid(payload) THEN json_extract(payload, '$.toolName') END AS toolName
-       FROM run_events
-      WHERE run_id = ? AND type IN ('tool-input-available', 'tool-output-available', 'tool-output-error')
-      ORDER BY seq ASC`,
-  )
-  const selectMaxSeq = db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM run_events WHERE run_id = ?")
-  const insertEvent = db.prepare(
-    "INSERT INTO run_events (run_id, seq, type, payload, created_at) VALUES (?, ?, ?, ?, ?)",
-  )
+  const events = runEventLog(db)
   const updateRun = db.prepare(
     `UPDATE runs
         SET status = ?, error_text = ?, uncertainty = ?, last_seq = ?, finished_at = ?, updated_at = ?
       WHERE id = ? AND status IN (${sqlList(NON_TERMINAL_RUN_STATUSES)})`,
   )
-  const clearStreamId = db.prepare("UPDATE sub_chats SET stream_id = NULL WHERE stream_id = ?")
 
-  const reconcile = db.transaction((row: LeftoverRunRow): RecoveredRun => {
-    const dangling = findDanglingToolCalls(selectToolEvents.iterate(row.id) as Iterable<ToolEventRow>)
+  const reconcile = (row: LeftoverRunRow): RecoveredRun => events.write((append): RecoveredRun => {
+    const found = options.toolEvents?.get(row.id) ?? syncOnly(events.toolEvents(row.id))
+    // Without its events nobody knows what the run was doing: it is left for the next start.
+    if (found instanceof Error) throw found
+    const dangling = findDanglingToolCalls(found.events)
     const uncertainty = dangling.length > 0 ? describeUncertainty(dangling) : null
     const status: RecoveredRun["status"] = uncertainty ? "uncertain" : "interrupted"
     const errorText = uncertainty ? `${INTERRUPTED_BY_RESTART}: ${uncertainty}` : INTERRUPTED_BY_RESTART
     const at = now()
 
     // Terminal events after the newest persisted one (last_seq normally equals it).
-    const persistedMax = (selectMaxSeq.get(row.id) as { seq: number }).seq
-    const base = Math.max(row.last_seq, persistedMax)
-    insertEvent.run(row.id, base + 1, "error", JSON.stringify({ type: "error", errorText }), at)
-    insertEvent.run(row.id, base + 2, "finish", JSON.stringify({ type: "finish" }), at)
+    const base = Math.max(row.last_seq, found.maxSeq) + (events.shared ? 0 : LOST_EVENTS_SEQ_GAP)
+    append({ runId: row.id, seq: base + 1, type: "error", payload: JSON.stringify({ type: "error", errorText }), at })
+    append({ runId: row.id, seq: base + 2, type: "finish", payload: JSON.stringify({ type: "finish" }), at })
     updateRun.run(status, errorText, uncertainty, base + 2, at, at, row.id)
-    const streamIdsCleared = clearStreamId.run(row.id).changes
+    const streamIdsCleared = transcriptsSync(db).releaseStream(row.sub_chat_id, row.id)
 
     const blockedTaskIds =
       row.target === "project-task"
@@ -364,22 +359,77 @@ export function recoverInterruptedRunsOnStartup(
     const db = (options.sqlite ?? getSqlite)()
     const epoch = options.epoch ?? readRuntimeLease(db)?.epoch ?? 0
     const result = recoverInterruptedRuns({ db, epoch, now: () => Date.now(), log: options.log })
-    // An API agent's interrupted turn keeps what it had done, with a way to go on (agent-kit/resume.ts).
-    resumeInterruptedApiTurns(db, result.runs)
-    const parked = new Map<string, StartupParkedTask>()
-    for (const run of result.runs) {
-      const runReadOnly = run.danglingToolCalls.every((call) => isReadOnlyToolName(call.toolName))
-      for (const taskId of run.blockedTaskIds) {
-        const before = parked.get(taskId)
-        parked.set(taskId, { taskId, uncertain: (before?.uncertain ?? false) || run.status === "uncertain", readOnly: (before?.readOnly ?? true) && runReadOnly, runId: run.runId })
-      }
-    }
-    parkedAtStartup = [...parked.values()]
+    keepRecoveredWork(db, result)
     return result
   } catch (error) {
     console.error("[runs] recovery of interrupted runs failed:", error)
     return null
   }
+}
+
+/**
+ * `recoverInterruptedRunsOnStartup` for any event log: a separate one is read before the (synchronous) reconciliation
+ * and the rebuilt answers after it. Resolves before anything may start a run.
+ */
+export async function recoverRunsOnStartup(options: RecoverOnStartupOptions = {}): Promise<RecoverInterruptedRunsResult | null> {
+  if (isDemoMode()) return recoverInterruptedRunsOnStartup(options)
+  try {
+    const db = (options.sqlite ?? getSqlite)()
+    const events = runEventLog(db)
+    if (events.shared) return recoverInterruptedRunsOnStartup(options)
+    // Housekeeping of the log: the runs are reconciled without it when it fails or takes long, and it is retried at the
+    // next start.
+    const prepared = Promise.resolve(events.prepare(Date.now())).catch((error) => console.warn("[runs] the event log could not be prepared:", error))
+    await Promise.race([prepared, new Promise<void>((resolve) => setTimeout(resolve, PREPARE_WAIT_MS).unref?.())])
+    const epoch = options.epoch ?? readRuntimeLease(db)?.epoch ?? 0
+    const leftover = db
+      .prepare(`SELECT id FROM runs WHERE status IN (${sqlList(NON_TERMINAL_RUN_STATUSES)}) AND owner_epoch <= ?`)
+      .all(epoch) as Array<{ id: string }>
+    const toolEvents = new Map<string, RunToolEvents | Error>()
+    for (const { id } of leftover) {
+      try {
+        toolEvents.set(id, await events.toolEvents(id))
+      } catch (error) {
+        toolEvents.set(id, error instanceof Error ? error : new Error(String(error)))
+      }
+    }
+    const result = recoverInterruptedRuns({ db, epoch, now: () => Date.now(), log: options.log, toolEvents })
+    await events.flushed()
+    const answers = new Map<string, InterruptedAnswer | null>()
+    for (const run of result.runs) {
+      try {
+        answers.set(run.runId, await loadAnswerFromRunEvents(db, run.runId))
+      } catch (error) {
+        console.warn(`[runs] could not read the interrupted turn of run ${run.runId}:`, error)
+      }
+    }
+    keepRecoveredWork(db, result, (runId) => answers.get(runId) ?? null)
+    return result
+  } catch (error) {
+    console.error("[runs] recovery of interrupted runs failed:", error)
+    return null
+  }
+}
+
+/** What follows the reconciliation: the partial answers go into their chats, parked tasks go to the task runner. */
+function keepRecoveredWork(
+  db: Database.Database,
+  result: RecoverInterruptedRunsResult,
+  rebuild?: (runId: string) => InterruptedAnswer | null,
+): void {
+  // An API agent's interrupted turn keeps what it had done, with a way to go on (agent-kit/resume.ts).
+  resumeInterruptedApiTurns(db, result.runs, { rebuild })
+  // The other engines: the answer so far goes into the chat, and the next turn continues the same session.
+  keepInterruptedEngineAnswers(db, result.runs, rebuild)
+  const parked = new Map<string, StartupParkedTask>()
+  for (const run of result.runs) {
+    const runReadOnly = run.danglingToolCalls.every((call) => isReadOnlyToolName(call.toolName))
+    for (const taskId of run.blockedTaskIds) {
+      const before = parked.get(taskId)
+      parked.set(taskId, { taskId, uncertain: (before?.uncertain ?? false) || run.status === "uncertain", readOnly: (before?.readOnly ?? true) && runReadOnly, runId: run.runId })
+    }
+  }
+  parkedAtStartup = [...parked.values()]
 }
 
 // ── retention ────────────────────────────────────────────────────────────────
@@ -391,6 +441,8 @@ export interface SweepRunEventsOptions {
   retentionMs?: number
   /** Terminal runs handled per call. Default `RUN_RETENTION_BATCH_RUNS`. */
   batchRuns?: number
+  /** Events deleted per call at most. Default `RUN_RETENTION_BATCH_ROWS`. */
+  batchRows?: number
 }
 
 export interface SweepRunEventsResult {
@@ -402,34 +454,17 @@ export interface SweepRunEventsResult {
 
 /**
  * Delete the `run_events` of up to `batchRuns` terminal runs that finished
- * before `now - retentionMs` (one transaction). `runs` rows are kept, and so is
- * the transcript in `sub_chats.messages`.
+ * before `now - retentionMs`, at most `batchRows` events (one transaction).
+ * `runs` rows are kept, and so is the transcript in `sub_chats.messages`.
  */
 export function sweepRunEvents(options: SweepRunEventsOptions): SweepRunEventsResult {
   const { db } = options
   const now = options.now ?? (() => Date.now())
   const retentionMs = options.retentionMs ?? RUN_EVENT_RETENTION_MS
   const batchRuns = Math.max(1, Math.floor(options.batchRuns ?? RUN_RETENTION_BATCH_RUNS))
-  const cutoff = now() - retentionMs
-
-  const sweep = db.transaction((): SweepRunEventsResult => {
-    const candidates = db
-      .prepare(
-        `SELECT r.id FROM runs r
-          WHERE r.status IN (${sqlList(TERMINAL_RUN_STATUSES)})
-            AND COALESCE(r.finished_at, r.updated_at) < ?
-            AND EXISTS (SELECT 1 FROM run_events e WHERE e.run_id = r.id)
-          ORDER BY COALESCE(r.finished_at, r.updated_at) ASC
-          LIMIT ?`,
-      )
-      .all(cutoff, batchRuns + 1) as Array<{ id: string }>
-    const batch = candidates.slice(0, batchRuns)
-    const remove = db.prepare("DELETE FROM run_events WHERE run_id = ?")
-    let eventsDeleted = 0
-    for (const candidate of batch) eventsDeleted += remove.run(candidate.id).changes
-    return { runsSwept: batch.length, eventsDeleted, more: candidates.length > batchRuns }
-  })
-  return sweep()
+  const candidates = expiredRunIds(db, now() - retentionMs, batchRuns + 1)
+  const swept = deleteRunEvents(db, candidates, batchRuns, options.batchRows)
+  return { ...swept, more: candidates.length > swept.runsSwept }
 }
 
 export interface RunRetentionSweeperOptions {
@@ -440,26 +475,30 @@ export interface RunRetentionSweeperOptions {
   intervalMs?: number
   retentionMs?: number
   batchRuns?: number
+  batchRows?: number
   now?: () => number
   log?: (message: string) => void
 }
 
 /**
- * Sweep at startup and then every `intervalMs`, in bounded batches that yield
- * to the event loop between them. Returns the stop function.
+ * Sweep at startup and then every `intervalMs`, in bounded batches with a
+ * pause between them. Returns the stop function.
  */
 export function startRunRetentionSweeper(options: RunRetentionSweeperOptions): () => void {
   const log = options.log ?? ((message: string) => console.log(message))
   const intervalMs = options.intervalMs ?? RUN_RETENTION_SWEEP_INTERVAL_MS
   let stopped = false
-  let pendingBatch: NodeJS.Immediate | null = null
+  let pendingBatch: ReturnType<typeof setTimeout> | null = null
 
+  let running = false
   const pass = () => {
-    if (stopped || !(options.isDatabaseOpen?.() ?? true)) return
+    // A pass still going covers this one.
+    if (stopped || running || pendingBatch || !(options.isDatabaseOpen?.() ?? true)) return
     let runs = 0
     let events = 0
-    let batches = 0
+    let sweep: RunEventSweep | null = null
     const finishPass = () => {
+      running = false
       if (runs > 0) {
         log(
           `[runs] retention: deleted ${events} event(s) of ${runs} run(s) older than ` +
@@ -467,28 +506,32 @@ export function startRunRetentionSweeper(options: RunRetentionSweeperOptions): (
         )
       }
     }
-    const batch = () => {
-      pendingBatch = null
-      if (stopped || !(options.isDatabaseOpen?.() ?? true)) return
-      try {
-        const swept = sweepRunEvents({
-          db: options.sqlite(),
-          now: options.now,
-          retentionMs: options.retentionMs,
-          batchRuns: options.batchRuns,
-        })
-        runs += swept.runsSwept
-        events += swept.eventsDeleted
-        batches += 1
-        if (swept.more && batches < RUN_RETENTION_MAX_BATCHES_PER_PASS) {
-          pendingBatch = setImmediate(batch)
-          return
-        }
-      } catch (error) {
-        console.warn("[runs] retention sweep failed:", error)
-      }
+    const failed = (error: unknown) => {
+      console.warn("[runs] retention sweep failed:", error)
       finishPass()
     }
+    const swept = (step: SweptRunEvents) => {
+      runs += step.runsSwept
+      events += step.eventsDeleted
+      if (!step.more) return finishPass()
+      if (stopped) return
+      pendingBatch = setTimeout(batch, RETENTION_PAUSE_MS)
+      pendingBatch.unref?.()
+    }
+    const batch = () => {
+      pendingBatch = null
+      if (stopped || !(options.isDatabaseOpen?.() ?? true)) { running = false; return }
+      try {
+        const cutoff = (options.now?.() ?? Date.now()) - (options.retentionMs ?? RUN_EVENT_RETENTION_MS)
+        sweep ??= runEventLog(options.sqlite()).sweep(cutoff)
+        const step = sweep.step(options.batchRuns, options.batchRows)
+        if (isPromise(step)) step.then(swept, failed).catch(failed)
+        else swept(step)
+      } catch (error) {
+        failed(error)
+      }
+    }
+    running = true
     batch()
   }
 
@@ -499,7 +542,7 @@ export function startRunRetentionSweeper(options: RunRetentionSweeperOptions): (
     stopped = true
     clearInterval(timer)
     if (pendingBatch) {
-      clearImmediate(pendingBatch)
+      clearTimeout(pendingBatch)
       pendingBatch = null
     }
   }

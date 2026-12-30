@@ -1,4 +1,5 @@
 import { provisionNodeModules } from "../project-workspace/node-modules";
+import { untrackedDiff as nativeUntrackedDiff } from "../native/jobs";
 import { execFile } from "node:child_process";
 import { isGitAvailable, isGitMissingError } from "./git-available";
 import { randomBytes } from "node:crypto";
@@ -730,36 +731,38 @@ export async function getWorktreeDiff(
 				return true;
 			});
 
-			// git diff --no-index only accepts 2 paths, so we need to diff each file separately
-			// Also, git diff --no-index returns exit code 1 when files differ, which simple-git treats as error
-			// So we use raw() to get the output regardless of exit code
-			const untrackedDiffs: string[] = [];
-			for (const file of untrackedFiles) {
-				try {
-					const fileDiff = await git.raw([
-						"diff",
-						"--no-color",
-						"--no-index",
-						devNull,
-						file,
-					]);
-					if (fileDiff) {
-						untrackedDiffs.push(fileDiff);
-					}
-				} catch (error: unknown) {
-					// git diff --no-index returns exit code 1 when files differ
-					// simple-git throws but includes the diff output in the error
-					const gitError = error as { message?: string };
-					if (gitError.message && gitError.message.includes("diff --git")) {
-						// Extract the diff from the error message
-						const diffStart = gitError.message.indexOf("diff --git");
-						if (diffStart !== -1) {
-							untrackedDiffs.push(gitError.message.substring(diffStart));
+			const untrackedDiff = await nativeUntrackedDiff(worktreePath, status.not_added, async () => {
+				// git diff --no-index only accepts 2 paths, so we need to diff each file separately
+				// Also, git diff --no-index returns exit code 1 when files differ, which simple-git treats as error
+				// So we use raw() to get the output regardless of exit code
+				const untrackedDiffs: string[] = [];
+				for (const file of untrackedFiles) {
+					try {
+						const fileDiff = await git.raw([
+							"diff",
+							"--no-color",
+							"--no-index",
+							devNull,
+							file,
+						]);
+						if (fileDiff) {
+							untrackedDiffs.push(fileDiff);
+						}
+					} catch (error: unknown) {
+						// git diff --no-index returns exit code 1 when files differ
+						// simple-git throws but includes the diff output in the error
+						const gitError = error as { message?: string };
+						if (gitError.message && gitError.message.includes("diff --git")) {
+							// Extract the diff from the error message
+							const diffStart = gitError.message.indexOf("diff --git");
+							if (diffStart !== -1) {
+								untrackedDiffs.push(gitError.message.substring(diffStart));
+							}
 						}
 					}
 				}
-			}
-			const untrackedDiff = untrackedDiffs.join("\n");
+				return untrackedDiffs.join("\n");
+			});
 
 			const combinedDiff = [workingDiff, untrackedDiff]
 				.filter(Boolean)

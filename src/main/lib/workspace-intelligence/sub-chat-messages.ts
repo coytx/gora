@@ -32,7 +32,7 @@ type SubChatMessageRow = {
 }
 
 /** sub_chats.updated_at is a Drizzle mode:"timestamp" (seconds) column. */
-function toUnixSeconds(date: Date | undefined): number {
+export function toUnixSeconds(date: Date | undefined): number {
   return Math.floor((date ?? new Date()).getTime() / 1000)
 }
 
@@ -61,6 +61,14 @@ export function readSubChatMessageState(
   }
 }
 
+/** A rewritten transcript as it is stored. */
+export function storedForReplace(database: WorkspaceIntelligenceDatabase, subChatId: string, messages: unknown[]): unknown[] {
+  // Pasted pictures are kept as assets, not as base64 inside the transcript (chat-images.ts).
+  // Vault values never reach the stored transcript (secrets/transcript.ts); redaction runs first so the spilled full
+  // text of an oversized tool output (tool-output-cap.ts) never holds a secret either.
+  return externalizeInlineImages(capToolOutputsInMessages(redactMessagesForSubChat(database, subChatId, messages), subChatId), subChatId).messages
+}
+
 export function replaceSubChatMessagesCas(
   database: WorkspaceIntelligenceDatabase,
   input: {
@@ -70,10 +78,7 @@ export function replaceSubChatMessagesCas(
     updatedAt?: Date
   },
 ): SubChatMessageState {
-  // Pasted pictures are kept as assets, not as base64 inside the transcript (chat-images.ts).
-  // Vault values never reach the stored transcript (secrets/transcript.ts); redaction runs first so the spilled full
-  // text of an oversized tool output (tool-output-cap.ts) never holds a secret either.
-  const stored = externalizeInlineImages(capToolOutputsInMessages(redactMessagesForSubChat(database, input.subChatId, input.messages), input.subChatId), input.subChatId).messages
+  const stored = storedForReplace(database, input.subChatId, input.messages)
   const result = workspaceStatement(
     database,
     `UPDATE sub_chats
@@ -105,7 +110,7 @@ export function replaceSubChatMessagesCas(
   }
 }
 
-function messageId(message: unknown): string | null {
+export function messageId(message: unknown): string | null {
   if (
     message &&
     typeof message === "object" &&
@@ -154,13 +159,19 @@ export function stampCreatedAt<T>(message: T, now: number = Date.now()): T {
 }
 
 /**
+ * `stream_id` cleared if this run still holds it, inside the write that saves its answer. A change of the column's size
+ * rewrites the whole row, transcript and all, so clearing it on its own when the run finishes wrote the chat once more.
+ */
+const RELEASE_STREAM_ID = "stream_id = CASE WHEN stream_id = ? THEN NULL ELSE stream_id END"
+
+/**
  * One message with an id appended without reading the transcript into JS: a single UPDATE with the
  * revision CAS, skipped when a message with that id is already there. Null when it did not apply
  * (a stale revision, a duplicate id, an unreadable transcript): the caller takes the full path.
  */
 function appendOneInSqlite(
   database: WorkspaceIntelligenceDatabase,
-  input: { subChatId: string; messages: unknown[]; sessionId?: string | null; streamId?: string | null; updatedAt?: Date },
+  input: { subChatId: string; messages: unknown[]; sessionId?: string | null; streamId?: string | null; releaseStreamId?: string; updatedAt?: Date },
 ): (SubChatMessageState & { appended: number }) | null {
   const message = input.messages[0]
   const id = messageId(message)
@@ -183,6 +194,10 @@ function appendOneInSqlite(
     assignments.push("stream_id = ?")
     values.push(input.streamId ?? null)
   }
+  if (input.releaseStreamId) {
+    assignments.push(RELEASE_STREAM_ID)
+    values.push(input.releaseStreamId)
+  }
   values.push(input.subChatId, head.message_revision, id)
   try {
     const result = workspaceStatement(
@@ -198,6 +213,27 @@ function appendOneInSqlite(
     return null
   }
   return { messages: [], revision: head.message_revision + 1, appended: 1 }
+}
+
+/** New messages as they are stored: stamped, the spoken and the empty ones seen to, pictures out, secrets masked, outputs cut. */
+export function storedForAppend(database: WorkspaceIntelligenceDatabase, subChatId: string, messages: unknown[]): unknown[] {
+  let input = { subChatId, messages: messages.map((message) => stampCreatedAt(message)) }
+  // Voice turns: an over-long spoken reply keeps two sentences to speak and
+  // moves the whole text into its <display> block (any engine).
+  if (isVoiceSubChat(input.subChatId)) input = { ...input, messages: input.messages.map(guardVoiceAssistantMessage) }
+  // Never an empty assistant bubble (the session id and stream state still update).
+  if (input.messages.some(isEmptyAssistantMessage)) input = { ...input, messages: input.messages.filter((m) => !isEmptyAssistantMessage(m)) }
+  // Pasted pictures go to the asset store once, before any retry (chat-images.ts); a message without an
+  // id is matched by its JSON, which a new asset id would change, so it keeps its payload inline.
+  if (input.messages.some((m) => messageId(m) !== null)) {
+    input = {
+      ...input,
+      messages: input.messages.map((m) => (messageId(m) === null ? m : externalizeInlineImages([m], input.subChatId).messages[0])),
+    }
+  }
+  // Vault values never reach the stored transcript (secrets/transcript.ts); then oversized tool output is cut once,
+  // before any retry (the full, already redacted text goes to a file; tool-output-cap.ts).
+  return capToolOutputsInMessages(redactMessagesForSubChat(database, input.subChatId, input.messages), input.subChatId)
 }
 
 /**
@@ -222,6 +258,8 @@ function appendSubChatMessagesUnannounced(
     messages: unknown[]
     sessionId?: string | null
     streamId?: string | null
+    /** The run saving its answer: its `stream_id` goes in the same write (not with `streamId`). */
+    releaseStreamId?: string
     updatedAt?: Date
     maxAttempts?: number
     /**
@@ -233,23 +271,7 @@ function appendSubChatMessagesUnannounced(
   },
 ): SubChatMessageState & { appended: number } {
   const maxAttempts = Math.max(1, input.maxAttempts ?? 4)
-  input = { ...input, messages: input.messages.map((message) => stampCreatedAt(message)) }
-  // Voice turns: an over-long spoken reply keeps two sentences to speak and
-  // moves the whole text into its <display> block (any engine).
-  if (isVoiceSubChat(input.subChatId)) input = { ...input, messages: input.messages.map(guardVoiceAssistantMessage) }
-  // Never an empty assistant bubble (the session id and stream state still update).
-  if (input.messages.some(isEmptyAssistantMessage)) input = { ...input, messages: input.messages.filter((m) => !isEmptyAssistantMessage(m)) }
-  // Pasted pictures go to the asset store once, before any retry (chat-images.ts); a message without an
-  // id is matched by its JSON, which a new asset id would change, so it keeps its payload inline.
-  if (input.messages.some((m) => messageId(m) !== null)) {
-    input = {
-      ...input,
-      messages: input.messages.map((m) => (messageId(m) === null ? m : externalizeInlineImages([m], input.subChatId).messages[0])),
-    }
-  }
-  // Vault values never reach the stored transcript (secrets/transcript.ts); then oversized tool output is cut once,
-  // before any retry (the full, already redacted text goes to a file; tool-output-cap.ts).
-  input = { ...input, messages: capToolOutputsInMessages(redactMessagesForSubChat(database, input.subChatId, input.messages), input.subChatId) }
+  input = { ...input, messages: storedForAppend(database, input.subChatId, input.messages) }
   if (input.returnMessages === false && input.messages.length === 1) {
     const fast = appendOneInSqlite(database, input)
     if (fast) return fast
@@ -291,6 +313,10 @@ function appendSubChatMessagesUnannounced(
     if (Object.prototype.hasOwnProperty.call(input, "streamId")) {
       assignments.push("stream_id = ?")
       values.push(input.streamId ?? null)
+    }
+    if (input.releaseStreamId) {
+      assignments.push(RELEASE_STREAM_ID)
+      values.push(input.releaseStreamId)
     }
     values.push(input.subChatId, current.revision)
     const result = workspaceStatement(

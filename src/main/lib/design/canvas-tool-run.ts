@@ -42,7 +42,7 @@ import { decodePng, encodePng } from "./png-raster"
 import { contactSheetPng, markable, measureBoardFull, withMarks, type BoardMeasure, type MeasureOptions } from "./canvas-tool-render"
 import { criticPrompt, criticRubric, parseCritic } from "./canvas-critic"
 import { canvasActionsFor, canvasShapeFor, type CanvasAction } from "./canvas-tool-definitions"
-import { claimOn, claimScreens, releaseScreens } from "./profile-store"
+import { claimScreens, claimToWrite, releaseScreens } from "./profile-store"
 import { placeNewBoard, type SectionBoard } from "../../../shared/design-canvas/sections"
 import { DesignStoreError, readDesignModel, readDesignModelShared, withDesignLock, writeDesignAtomic } from "./store"
 import { exclusive, writesDone } from "./canvas-turn"
@@ -51,6 +51,8 @@ import type { DesignRole } from "./tool-definitions"
 import type { DesignToolDeps } from "./tool-run"
 import { findBrowser, type BrowserInstall } from "../chat-files/screenshot-tool"
 import { canvasBrowser } from "./canvas-browser"
+import { ReadyAnswer, runCanvasNative, shadowCanvasNative } from "./canvas-native"
+import { nativeModeFor } from "../native"
 
 export interface CanvasToolDeps extends DesignToolDeps {
   /** Whether the turn that asked was stopped by the owner; default: its run is cancelled. */
@@ -131,6 +133,12 @@ const STOPPED = "The owner stopped this turn: nothing was changed"
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 export async function runCanvasTool(rawArgs: unknown, context: ProjectToolContextLike, role: DesignRole, deps: CanvasToolDeps = {}): Promise<Record<string, unknown>> {
+  const answer = await runCanvasAnswer(rawArgs, context, role, deps)
+  return answer instanceof ReadyAnswer ? JSON.parse(answer.text) as Record<string, unknown> : answer
+}
+
+/** `runCanvasTool` for the agent: an answer of `gora-core` that needs nothing more stays the text it came as. */
+export async function runCanvasAnswer(rawArgs: unknown, context: ProjectToolContextLike, role: DesignRole, deps: CanvasToolDeps = {}): Promise<Record<string, unknown> | ReadyAnswer> {
   try {
     const lite = deps.short === true
     const parsed = z.object(canvasShapeFor(lite)).passthrough().safeParse(normalizeArgs(rawArgs))
@@ -153,7 +161,23 @@ export async function runCanvasTool(rawArgs: unknown, context: ProjectToolContex
     const free = args.dry === true || calls.every(looksOnly)
     const runId = deps.stopped ? null : runOf(context)
     const stopped = deps.stopped ?? (() => runCancelled(runId))
-    const run = async (): Promise<Record<string, unknown>> => stopped() ? fail(STOPPED) : await new Runner(args, calls, context, role, info, { ...deps, stopped }, args.action === "batch", free).run()
+    const here = (): Promise<Record<string, unknown>> => new Runner(args, calls, context, role, info, { ...deps, stopped }, args.action === "batch", free).run()
+    // the test doubles of the pictures stand in for parts that run here
+    const mode = deps.measure || deps.sheet ? "off" : nativeModeFor("canvas", "canvas_tool.run")
+    const native = { args: rawArgs, context, role, info, runId, stopped, deps }
+    const run = async (): Promise<Record<string, unknown> | ReadyAnswer> => {
+      // `gora-core` asks whether the turn was stopped itself, at the same moments as the code here
+      if (mode === "on") {
+        const done = await runCanvasNative(native)
+        if (done) return done
+      }
+      if (stopped()) return fail(STOPPED)
+      const started = performance.now()
+      const answer = await here()
+      // never a call that writes
+      if (mode === "shadow" && readOnly) void shadowCanvasNative(native, answer, performance.now() - started).catch(() => undefined)
+      return answer
+    }
     if (readOnly) return await run()
     if (!free) return await exclusive(info.root, run)
     await writesDone(info.root)
@@ -514,7 +538,13 @@ class Runner {
       const b = w.doc.boards.find((x) => x.header.id === id) ?? w.orig.get(id)
       if (!b || b.header.page === "kit") continue
       if (b.header.page === "v1") { this.err(`Board ${b.header.name} is a v1 frame (read only)`); continue }
-      const held = claimOn(this.info.projectId, claimKeyOf(id), this.now(), this.deps.sqlite)
+      let held: ReturnType<typeof claimToWrite>
+      try {
+        held = claimToWrite(this.info.projectId, claimKeyOf(id), this.now(), this.deps.sqlite)
+      } catch {
+        // the orchestrator writes any board nobody is known to hold; a task agent only when it is known
+        if (this.role === "task") { this.err(`Board ${b.header.name} (${id}) is not written: the claims of other agents cannot be read right now`, "try again in a moment"); continue }
+      }
       if (held && held.by !== me) this.err(`Board ${b.header.name} (${id}) is claimed by another agent until ${new Date(held.expiresAt).toISOString()}`, "draw another board, or ask the orchestrator")
       else this.claimsNeeded.add(id)
     }
@@ -1462,7 +1492,11 @@ class Runner {
   private shotDir(): string { return this.deps.shotsDir ?? join(this.info.root, ".gora", "design", "canvas-shots") }
 
   /** A picture file of the project folder; older pictures of the same board and theme are removed so the folder does not grow. */
-  private async writeShot(dir: string, stem: string, theme: string, tag: string, png: Buffer): Promise<string> {
+  private writeShot(dir: string, stem: string, theme: string, tag: string, png: Buffer): Promise<string> {
+    return withDesignLock(this.info.root, () => this.writeShotFile(dir, stem, theme, tag, png))
+  }
+
+  private async writeShotFile(dir: string, stem: string, theme: string, tag: string, png: Buffer): Promise<string> {
     await mkdir(dir, { recursive: true, mode: 0o700 })
     await writeFile(join(dir, ".gitignore"), "*\n", { flag: "w", mode: 0o600 }).catch(() => undefined)
     const file = join(dir, `${stem}-${tag}-${theme}.png`)
@@ -1643,6 +1677,7 @@ class Runner {
     if (take) {
       const r = claimScreens(this.info.projectId, this.context.chatId, ids.map(claimKeyOf), undefined, this.now(), this.deps.sqlite)
       if (r.rejected.length) for (const x of r.rejected) this.err(`${x.key} is held by another agent until ${new Date(x.until).toISOString()}`)
+      else if (!r.claimed.length) this.err("claim: the claims of other agents cannot be read right now", "try again in a moment")
       this.reads.claimed = r.claimed.map((x) => x.key)
       this.reads.holdsHours = Math.round(DESIGN_LIMITS.claimTtlMs / 3_600_000)
     } else this.reads.released = releaseScreens(this.info.projectId, this.context.chatId, ids.map(claimKeyOf), this.now(), this.deps.sqlite)

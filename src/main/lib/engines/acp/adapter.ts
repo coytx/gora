@@ -27,6 +27,7 @@ import { resolveProjectPathFromWorktree } from "../../claude-config"
 import { isLockedTurn } from "../../life/locked-turn"
 import { buildSuperpowersGuide } from "../../agent-skills/superpowers"
 import { planAcpHubTurn, readAcpTurnState, writeAcpTurnState, type AcpHubTurnState } from "../../life/hub-acp-turn-state"
+import { HUB_HANDOFF_INLINE_CHARS } from "../../life/hub-session-rotation"
 import { createLifeAcpTools, getAcpMcpToolTraceResolver } from "../../life/mcp-server"
 import { prepareTurnPrompt } from "../../life/turn-context"
 import { createChildDesignAcpTools, createProjectAcpTools } from "../../project-orchestrator/tools"
@@ -44,7 +45,7 @@ import { settleCancelledUiStream } from "../../runs/ui-stream"
 import { limitErrorDebugInfo } from "../../usage-limits/errors"
 import { refusedTurnChunk } from "./refused-turn"
 import { recordRunLimitError } from "../../usage-limits/runtime"
-import { MANAGED_SUBAGENT_GUIDE, prepareManagedAcpTools, ULTRA_FANOUT_GUIDE } from "../../subagents/managed-tools"
+import { HUB_SUBAGENT_GUIDE, MANAGED_SUBAGENT_GUIDE, prepareManagedAcpTools, ULTRA_FANOUT_GUIDE } from "../../subagents/managed-tools"
 import { hubAiSdkTools } from "../../gora-plugins/hub/expose"
 import { routingGuideForChat } from "../../subagents/policy-guide"
 import { previewGuideForChat } from "../../preview-tools/guide"
@@ -98,7 +99,7 @@ import { buildProjectTurnContext } from "../../project-orchestrator/context"
 import { taskEffortSelection } from "../../../../shared/task-effort"
 import { taskChatReasoning } from "../../project-orchestrator/task-reasoning"
 import { isRequestedCancel } from "../../runs/cancel-intent"
-import { withCodeTool } from "../../code-mode"
+import { CODE_TOOL_NAME, withCodeTool, type CodeToolOptions } from "../../code-mode"
 
 export const acpChatInputSchema = engineTurnInputSchema.extend({
   /** Per-turn id minted by the transport; becomes `runs.id`. */
@@ -143,6 +144,7 @@ export const acpAdapter: EngineAdapter<AcpTurnInput, PreparedAcpTurn> = {
   cwdSource: "client",
   // External agents bring their own shell/file tools, so they cannot honour the lock-screen allowlist.
   supportsLockedTurns: false,
+  hubRotation: () => "system-prompt",
   workspaceEngine: (input) => getAcpEngineDefinition(input.engine).workspaceEngine,
   async prepare(input) {
     await assertAcpEngineAvailable(input.engine)
@@ -311,7 +313,7 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
         mode: input.mode,
         noPreview: hubChat,
         signal: abortController.signal,
-      }, withCodeTool({
+      }, addCodeTool(provider, {
         // The tools of the plugins' remote servers (the hub is their only client; nothing of a credential reaches this engine).
         ...(!hubChat && input.mode !== "plan" && !isLockedTurn(input.deviceContext) && !isPrivateSession(scope.cwd, input.chatId)
           ? await hubAiSdkTools({ projectPath: resolveProjectPathFromWorktree(scope.cwd) || scope.cwd, signal: abortController.signal }) : {}),
@@ -326,7 +328,12 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
               engine: definition.workspaceEngine,
             }, tracesEnabled ? { traceScope } : undefined)
           : {}),
-      }, { cwd: scope.cwd, signal: abortController.signal }), wireModelId)
+      }, { cwd: scope.cwd, signal: abortController.signal },
+      input.mode === "plan"
+        ? "`code` is not available in plan mode: it is not held to read-only. Call the tools directly."
+        : input.engine === "codex" && (hubChat || isPrivateSession(scope.cwd, input.chatId))
+          ? "`code` is not available in this chat: it would run outside the sandbox. Call the tools directly."
+          : null), wireModelId)
 
       // The session exists from here (initSession ran above). It is recorded now,
       // not with the outcome: a turn that ends without an answer still tells the
@@ -427,7 +434,7 @@ async function runAcpTurn(turn: EngineTurn<AcpTurnInput, PreparedAcpTurn>): Prom
         model: adopting ? Object.create(languageModel, { doStream: { value: async () => ({ stream: agentTurnStream(provider, agent!, abortSignal) }) } }) : languageModel,
         messages: [
           ...(workspaceContext ? [{ role: "system" as const, content: workspaceContext }] : []),
-          { role: "system" as const, content: `${MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}` },
+          { role: "system" as const, content: `${scope.hub && !scope.document ? HUB_SUBAGENT_GUIDE : MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}` },
           { role: "system" as const, content: acpEngineGuide(hubChat || scope.agent ? undefined : previewGuideForChat(input.chatId, input.engine), hubChat ? "" : undefined, hubChat || scope.agent ? undefined : buildStructureGuideForChat(input.chatId)) },
           ...(hubPrompt ? [{ role: "system" as const, content: hubPrompt }] : []),
           { role: "user" as const, content: buildModelMessageContent(modelPrompt, input.images, readAcpCaps(input.engine)) },
@@ -810,9 +817,6 @@ async function planAcpChatTurn(input: {
   }
 }
 
-/** How much of the conversation the Home chat's fresh session gets inline: its answers must stay quick (hub-session-rotation.ts). */
-const HUB_HANDOFF_INLINE_CHARS = 20_000
-
 function safeEngineSwitchDigest(engine: string, history: any[], options: Parameters<typeof engineSwitchDigest>[2], log: EngineTurn["log"]): string | null {
   try {
     return engineSwitchDigest(engine, history, options)
@@ -860,6 +864,30 @@ function rememberAcpHubTurn(subChatId: string, state: AcpHubTurnState, log: Engi
   }
 }
 
+/** Why the current turn of an agent gets no `code`. The agent keeps the functions of its first turn, so each call looks here. */
+const codeRefusals = new WeakMap<object, string>()
+
+/**
+ * Adds `code` to a turn's tools. It is a Node process with the server's own rights, outside the agent's sandbox and
+ * read-only mode: a turn that is held in either has it refused.
+ */
+function addCodeTool(provider: object, record: Record<string, any>, options: CodeToolOptions, refusal: string | null): Record<string, any> {
+  if (refusal) codeRefusals.set(provider, refusal)
+  else codeRefusals.delete(provider)
+  const tools = withCodeTool(record, options)
+  const code = tools[CODE_TOOL_NAME]
+  if (!code?.execute) return tools
+  const run = code.execute
+  tools[CODE_TOOL_NAME] = {
+    ...code,
+    execute: async (args: unknown, callOptions: unknown) => {
+      const refused = codeRefusals.get(provider)
+      return refused ? { content: [{ type: "text", text: refused }], isError: true } : run(args, callOptions)
+    },
+  }
+  return tools
+}
+
 /** A subagent child on any ACP engine: a fresh, non-persisted session in the child's cwd. */
 async function runAcpChild(turn: ChildTurn): Promise<void> {
   if (isDemoMode()) return runDemoChild(turn)
@@ -878,6 +906,8 @@ async function runAcpChild(turn: ChildTurn): Promise<void> {
   })
   const provider = createAcpProvider(launch, turn.input.cwd, { persistSession: false, engine })
   let childClient: ReturnType<typeof bindAcpTurnClient> | null = null
+  // What ends the wait for the agent's next chunk, undone when the child ends.
+  let stopWaiting = () => {}
   try {
     const managedParent = turn.input.managedParent
     const managedTools = managedParent
@@ -907,12 +937,13 @@ async function runAcpChild(turn: ChildTurn): Promise<void> {
     // «Ультракод» without the provider's own mode (a Codex id without `[ultra]`, Kimi): the fan-out guide,
     // for a child that can delegate (the managed Task tool).
     const fanout = Boolean(selection?.ultra && managedParent && parseModelVariant(engineModelId ?? "").effort !== "ultra")
+    // No abortSignal here: a stop is sent to the agent (below), which the SDK's own abort does not do.
+    if (turn.signal.aborted) return
     const result = streamText({
       model: provider.languageModel(wireModelId),
       messages: [{ role: "user", content: buildModelMessageContent(childMode === "plan" && hasOwnModes(engine) ? `${PLAN_MODE_PROMPT}\n\n---\n\n${turn.input.prompt}` : turn.input.prompt, turn.input.images, readAcpCaps(engine)) }],
       tools: { ...(provider.tools ?? {}), ...managedTools },
       system: managedParent ? [buildDockerGuide(), buildAgentToolsGuide(), await buildRunGuideForCwd(turn.input.cwd), await buildStructureGuideForCwd(turn.input.cwd), fanout ? `${MANAGED_SUBAGENT_GUIDE}\n\n${ULTRA_FANOUT_GUIDE}` : MANAGED_SUBAGENT_GUIDE, routingGuideForChat(turn.input.managedParent?.chatId).trim()].filter(Boolean).join("\n\n") : undefined,
-      abortSignal: turn.signal,
     })
     const reader = result.toUIMessageStream({
       generateMessageId: () => crypto.randomUUID(),
@@ -921,8 +952,31 @@ async function runAcpChild(turn: ChildTurn): Promise<void> {
     let success = true
     // The provider's own message (a usage limit, a refused model): the first error chunk says it, a later one may only repeat the generic line.
     let providerError: string | undefined
+    // A stop must not wait for the next chunk, and a dead agent process never settles the pending prompt.
+    let onAbort = () => {}
+    const aborted = new Promise<"aborted">((resolve) => {
+      onAbort = () => resolve("aborted")
+      if (turn.signal.aborted) onAbort()
+      else turn.signal.addEventListener("abort", onAbort, { once: true })
+    })
+    let stopProcessWatch = () => {}
+    const exited = new Promise<never>((_resolve, reject) => {
+      stopProcessWatch = watchAcpAgentProcess(provider, ({ code, signal }) => {
+        if (!turn.signal.aborted) reject(new Error(`${engine} engine process exited (${signal ?? `code ${code ?? "unknown"}`})`))
+      })
+    })
+    stopWaiting = () => {
+      turn.signal.removeEventListener("abort", onAbort)
+      stopProcessWatch()
+    }
     while (true) {
-      const { done, value } = await reader.read()
+      const next = await Promise.race([reader.read(), aborted, exited])
+      if (next === "aborted") {
+        childClient.cancel()
+        await settleCancelledUiStream(reader)
+        return
+      }
+      const { done, value } = next
       if (done) break
       if (!value) continue
       const chunk = value as UIMessageChunk
@@ -942,6 +996,7 @@ async function runAcpChild(turn: ChildTurn): Promise<void> {
     if (success) await stopHooks.stop({ subagent: true })
     if (!success) throw new Error(childFailureText(providerError, "Subagent provider returned an execution error with no message."))
   } finally {
+    stopWaiting()
     childClient?.release()
     clearPendingApprovals("Subagent ended", childQuestionScope(turn.input.runId))
     try { provider.cleanup() } catch { /* ignore */ }

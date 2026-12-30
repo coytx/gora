@@ -7,7 +7,7 @@ import { Switch } from "../../../components/ui/switch"
 import { getProfileKey, useRuntimeTarget } from "../../../lib/runtime-target"
 import { IconAction } from "../../../components/ui/icon-action"
 import { X } from "../../../icons/gora"
-import { SettingsDisclosure } from "../settings-layout"
+import { SettingsDisclosure, SettingsSection } from "../settings-layout"
 import { appStore } from "../../../lib/jotai-store"
 import { ModelRow, Note } from "./model-row"
 import { SubagentRouting } from "../routing-policy"
@@ -117,10 +117,15 @@ export function ModelsSettingsPane({ open }: { open?: boolean } = {}) {
               />
             })}
           </div>
+        </div>
+      </SettingsDisclosure>
+
+      <SettingsSection id="helpers" title={t("settings.content.panes.helpers.title")} description={t("settings.content.panes.helpers.description")}>
+        <div className="models-pane">
           <SubagentDefaults key={profileKey ?? getProfileKey()} profileKey={profileKey ?? getProfileKey()} />
           <SubagentRouting key={`routing:${profileKey ?? getProfileKey()}`} />
         </div>
-      </SettingsDisclosure>
+      </SettingsSection>
     </div>
   )
 }

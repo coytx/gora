@@ -3,6 +3,7 @@ import {
   workspaceTransaction,
   type WorkspaceIntelligenceDatabase,
 } from "./workspace-intelligence/activity"
+import { transcriptsSync } from "./transcripts/store"
 
 export interface ReconcileHubChatInput {
   canonicalChatId: string
@@ -49,23 +50,14 @@ export function reconcileHubChatRows(
     const archivedDuplicateIds: string[] = []
     for (const duplicateId of new Set(input.emptyDuplicateHubIds)) {
       if (duplicateId === input.canonicalChatId) continue
+      // Read and archived inside this transaction: a chat that holds messages is never hidden.
+      if (transcriptsSync(database).chatHasMessages(duplicateId)) continue
       const archived = workspaceStatement(
         database,
         `UPDATE chats
          SET kind = 'workspace', archived_at = ?, updated_at = ?
-         WHERE id = ? AND kind = 'hub' AND archived_at IS NULL
-           AND NOT EXISTS (
-             SELECT 1
-             FROM sub_chats
-             WHERE chat_id = ?
-               AND CASE
-                 WHEN json_valid(messages) = 0 THEN 1
-                 WHEN json_type(messages) <> 'array' THEN 1
-                 WHEN json_array_length(messages) <> 0 THEN 1
-                 ELSE 0
-               END = 1
-           )`,
-      ).run(now, now, duplicateId, duplicateId)
+         WHERE id = ? AND kind = 'hub' AND archived_at IS NULL`,
+      ).run(now, now, duplicateId)
       if (Number(archived.changes) === 1) {
         archivedDuplicateIds.push(duplicateId)
       }

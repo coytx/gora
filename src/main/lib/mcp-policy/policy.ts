@@ -100,7 +100,7 @@ export function applyProjectCredential<T extends Record<string, unknown>>(config
   return next as T
 }
 
-export type McpSkipReason = "scope" | "no-credential"
+export type McpSkipReason = "off" | "scope" | "no-credential"
 
 /** Decide one server for a run in `projectPath`: skip it, or the config to launch it with. */
 export function decideMcpServer<T extends Record<string, unknown>>(params: {
@@ -110,6 +110,8 @@ export function decideMcpServer<T extends Record<string, unknown>>(params: {
   policies: McpPolicyFile | null | undefined
   credentials: McpCredentialFile | null | undefined
 }): { include: true; config: T; credential: McpProjectCredential | null } | { include: false; reason: McpSkipReason } {
+  // The switch in Расширения → MCP-серверы writes `disabled` into the server's own config.
+  if (params.config.disabled === true) return { include: false, reason: "off" }
   const policy = effectiveMcpPolicy(params.policies, params.ref)
   if (!isMcpServerInScope(policy, params.projectPath)) return { include: false, reason: "scope" }
   const auth = resolveMcpAuth(policy, params.credentials, params.ref, params.projectPath)

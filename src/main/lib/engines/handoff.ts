@@ -217,6 +217,19 @@ export function spillHandoffFile(dir: string, text: string): string | null {
 }
 
 /**
+ * One line that says where the whole conversation is, for a session that was handed only its last exchanges
+ * (`before`: what was said earlier); null when there is nothing earlier or the file cannot be written.
+ */
+export function olderHistoryPointer(messages: readonly Message[], before: readonly Message[], spill: (text: string) => string | null): string | null {
+  const older = handoffTranscript(before, Number.MAX_SAFE_INTEGER).inline
+  if (!older) return null
+  const all = messages.map((message) => renderMessage(message, FILE_MESSAGE_CHARS)).filter(Boolean).join("\n\n")
+  const path = spill(all)
+  // i18n-ignore: text sent to the AI model
+  return path ? `[Older messages are not shown here; the whole conversation is in ${path}. Read it when you need what was said earlier.]` : null
+}
+
+/**
  * The handoff block for a session that did not see `messages` (oldest first), or null when there is nothing to
  * hand over. `spill` writes the full transcript when it is longer than the inline part and returns its path.
  */

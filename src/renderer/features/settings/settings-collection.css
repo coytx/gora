@@ -63,12 +63,14 @@ button.settings-collection-item:hover { background:var(--set-fill-1); color:hsl(
 .settings-collection-chips>span { display:inline-flex; align-items:center; height:20px; padding:0 8px; border-radius:999px; background:var(--set-fill-2); color:hsl(var(--muted-foreground)); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
 .settings-collection-chips>span[data-tone=error] { background:hsl(var(--negative)/.1); color:hsl(var(--negative)); }
 /* Links in a group: a row that navigates (plugin components). */
+/* A list with nothing in it: the caption under it says so, an empty strip says nothing. */
+.settings-group:empty { display:none; }
 .settings-group>button.settings-row,.settings-group>a.settings-row { width:100%; text-align:left; cursor:pointer; transition:background-color var(--duration) var(--ease-out); }
 .settings-group>button.settings-row:hover,.settings-group>a.settings-row:hover { background:var(--set-fill-1); }
 .settings-row-chevron { width:16px; height:16px; color:hsl(var(--muted-foreground)); }
 /* The hotkey recorder is a control in a row. */
 .settings-hotkey-recorder { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-width:96px; height:28px; padding:0 8px; border-radius:10px; background:transparent; color:hsl(var(--muted-foreground)); font-size:13px; transition:background-color var(--duration) var(--ease-out); }
-.settings-hotkey-recorder:hover { background:var(--set-fill-2); }
+.settings-hotkey-recorder:not([data-fixed]):hover { background:var(--set-fill-2); }
 .settings-hotkey-recorder[data-recording] { background:var(--set-fill-2); outline:2px solid hsl(var(--ring)/.7); }
 .settings-hotkey-recorder[data-conflict] { background:hsl(var(--destructive)/.12); }
 .settings-hotkey-keys { display:inline-flex; align-items:center; gap:4px; }

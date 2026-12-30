@@ -1,0 +1,30 @@
+[package]
+name = "gora-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+gora-jsval.workspace = true
+# Bundled SQLite with FTS5 (trigram, contentless_delete); 3.50+ like the one better-sqlite3 carries.
+rusqlite = { version = "0.37", features = ["bundled"] }
+ring = "0.17"
+uuid = { version = "1", features = ["v4"] }
+hashbrown = "0.15"
+# Intl.Collator("ru", { numeric: true, sensitivity: "base" })
+icu_collator = "2"
+icu_locale_core = "2"
+# zlib-rs: Node deflates with Chromium's zlib, so the bytes of a crop differ whatever we use; the pixels do not.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+crc32fast = "1"
+notify = "8"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+libc = "0.2"
+nix = { version = "0.30", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"

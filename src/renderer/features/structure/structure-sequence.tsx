@@ -4,7 +4,8 @@ import { useT } from "../../lib/i18n"
 import { cn } from "../../lib/utils"
 import type { OwnerStatus, ProcessView } from "../../../shared/structure"
 import { FlowStepIcon, seqIconKey } from "./structure-flow-panel"
-import { layoutSequence, SEQ_GEO, type SeqExitRow, type SeqMsgRow } from "./sequence-layout"
+import { sequenceLayout } from "./native-layouts"
+import { SEQ_GEO, type SeqExitRow, type SeqMsgRow } from "./sequence-layout"
 import { useMeasuredWidth } from "./use-measured-width"
 
 export interface StructureSequenceProps {
@@ -125,7 +126,7 @@ function Exit({ row, onSelect }: { row: SeqExitRow; onSelect: (key: string) => v
 export const StructureSequence = memo(function StructureSequence({ process, onSelectEndpoint }: StructureSequenceProps) {
   const t = useT()
   const [ref, width] = useMeasuredWidth<HTMLDivElement>()
-  const layout = useMemo(() => layoutSequence(process.actors, process.items, Math.max(width, 0)), [process.actors, process.items, width])
+  const layout = useMemo(() => sequenceLayout(process.actors, process.items, Math.max(width, 0)), [process.actors, process.items, width])
   const laneW = layout.lanes.length > 1 ? layout.lanes[1]!.x - layout.lanes[0]!.x : 160
 
   if (process.items.length === 0) return <p className="py-4 text-meta text-muted-foreground" data-testid="seq-empty">{t("structure.seq.empty")}</p>

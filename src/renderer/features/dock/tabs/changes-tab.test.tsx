@@ -106,6 +106,9 @@ vi.mock("../../../lib/trpc", () => ({
   },
 }))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+const publish = vi.hoisted(() => ({ open: vi.fn(), owner: true }))
+vi.mock("../../structure/design/build/use-owner", () => ({ useIsOwner: () => publish.owner }))
+vi.mock("../../project-publish/publish-state", () => ({ openProjectPublish: publish.open }))
 
 import { ChangesTab, type ChangesTabProps } from "./changes-tab"
 
@@ -118,6 +121,8 @@ beforeEach(() => {
   openPanel.mockReset()
   commitMock.mockReset().mockResolvedValue(true)
   pushMock.mockReset()
+  publish.open.mockReset()
+  publish.owner = true
   commitOptions = {}
   for (const fn of Object.values(discardMocks)) fn.mockClear()
 })
@@ -422,5 +427,30 @@ describe("discard, «просмотрен» and the keyboard in the list", () =>
     expect(rows()[0]!.dataset.viewed).toBe("true")
     await act(async () => rows()[0]!.querySelector<HTMLButtonElement>("[data-viewed-toggle]")!.click())
     expect(rows()[0]!.dataset.viewed).toBe("false")
+  })
+})
+
+describe("a project that is not on GitHub yet", () => {
+  const plain = { pushCount: 0, pullCount: 0, hasUpstream: false, notARepo: true }
+
+  it("a plain folder: says why there is no history and opens the publish window", async () => {
+    await render(makeProps({ projectId: "p1", gitStatus: plain }))
+    await act(async () => button("Опубликовать на GitHub").click())
+    expect(publish.open).toHaveBeenCalledWith("p1")
+  })
+
+  it("offers nothing to publish to anyone but the owner", async () => {
+    publish.owner = false
+    await render(makeProps({ projectId: "p1", gitStatus: plain }))
+    expect(text()).toContain("Истории изменений пока нет")
+    expect(button("Опубликовать на GitHub")).toBeUndefined()
+  })
+
+  it("«Сохранить и отправить» saves the version and goes on in the window, no push without an address", async () => {
+    await render(makeProps({ projectId: "p1", gitStatus: { pushCount: 0, pullCount: 0, hasUpstream: false, remoteHost: null } }))
+    await act(async () => button("Сохранить и отправить").click())
+    expect(commitMock).toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(publish.open).toHaveBeenCalledWith("p1")
   })
 })

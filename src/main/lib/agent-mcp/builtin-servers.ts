@@ -223,7 +223,7 @@ You have a headless Blender (CPU only) through the \`blender\` MCP: build and in
 
 /** Name of the in-process Task tool exposed to ACP agents. */
 export const TASK_TOOL_NAME = "Task"
-export const TASK_TOOL_DESCRIPTION =
+const TASK_TOOL_BASE =
   "Create one managed coding subagent for a focused subtask. Call Task several times in ONE message to run independent subtasks at the same time " +
   "(one call per message runs them one after another). Omit provider/model to use " +
   "the runtime profile's Settings default; set either field to override it for this child. " +
@@ -234,9 +234,16 @@ export const TASK_TOOL_DESCRIPTION =
   "(a GitHub URL) goes to \"bash\" or another type that can run commands (an explore Task whose prompt names such a repository is refused at once). " +
   "This never creates a top-level Gora workspace, never calls chats.create, and never " +
   "adds an item to Gora's workspace list. Use the workspaces tool—not Task—when the " +
-  "user asks to create a workspace. With wait (the default except on ACP agents such as Codex and Kimi) the child execution's " +
+  "user asks to create a workspace. "
+export const TASK_TOOL_DESCRIPTION = TASK_TOOL_BASE +
+  "With wait (the default except on ACP agents such as Codex and Kimi) the child execution's " +
   "final text is returned here; otherwise Task returns {runId, status} at once while the child " +
   "keeps running: follow it with subagent_status and stop it with subagent_stop."
+/** The same tool in a turn of the main chat, where it does not wait (subagents/managed-tools.ts). */
+export const HUB_TASK_TOOL_DESCRIPTION = TASK_TOOL_BASE +
+  "In this main chat Task returns {runId, status} at once (wait is false unless you set it) while the child keeps running after your turn: " +
+  "end your turn, its result comes back to this chat by itself as a new turn. Set wait: true only for a quick child whose answer this very reply needs. " +
+  "Follow it with subagent_status and stop it with subagent_stop."
 
 /** Input the ACP agent sends when calling the Task tool. */
 export interface TaskToolInput {
@@ -291,6 +298,14 @@ export const taskToolInputShape = {
 
 const taskToolInputSchema = z.object(taskToolInputShape)
 
+export const hubTaskToolInputShape = {
+  ...taskToolInputShape,
+  wait: z.boolean().optional().describe(
+    "false (the default in this main chat): return {runId, status} at once; the result comes back by itself. " +
+    "true: keep this turn open until the child ends and return its final text.",
+  ),
+}
+
 /**
  * Spawn function invoked when an ACP agent calls the Task tool. Must return
  * the subagent's final text result after durable managed admission.
@@ -318,10 +333,10 @@ export async function executeTaskMcpTool(input: unknown, spawn: TaskToolSpawnFn)
  * `acpTools()` so the ACP agent can discover and invoke it; its `execute`
  * runs in the Gora main process and delegates to the provided spawn fn.
  */
-export function createTaskMcpTool(spawn: TaskToolSpawnFn) {
+export function createTaskMcpTool(spawn: TaskToolSpawnFn, hub = false) {
   return tool({
-    description: TASK_TOOL_DESCRIPTION,
-    inputSchema: taskToolInputSchema,
+    description: hub ? HUB_TASK_TOOL_DESCRIPTION : TASK_TOOL_DESCRIPTION,
+    inputSchema: hub ? z.object(hubTaskToolInputShape) : taskToolInputSchema,
     execute: (input) => executeTaskMcpTool(input, spawn),
   })
 }

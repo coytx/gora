@@ -68,7 +68,7 @@ const normPath = (p: string): string => p.trim().replace(/\\/g, "/").replace(/^(
 const slugOf = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, "")
 
 // ---- default seams (loaded on demand: the planner and the tool stay importable without the task database) ----
-async function defaultCreateTask(projectId: string, spec: DesignTaskSpec): Promise<MadeTask> {
+export async function defaultCreateTask(projectId: string, spec: DesignTaskSpec): Promise<MadeTask> {
   const { createProjectTask, ensureProjectChat } = await import("../../project-orchestrator/repository")
   const { engineFor } = await import("../../structure/plan-build-default")
   const { chat } = ensureProjectChat(projectId)

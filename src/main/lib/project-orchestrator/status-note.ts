@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { getDatabase, getSqlite } from "../db"
-import { appendSubChatMessages } from "../workspace-intelligence/sub-chat-messages"
+import { transcriptsSync } from "../transcripts/store"
 import { getOrchestratorSubChat } from "./repository"
 
 /**
@@ -12,7 +12,7 @@ export function postOrchestratorStatus(orchestratorChatId: string, text: string)
   try {
     const subChat = getOrchestratorSubChat(orchestratorChatId, getDatabase())
     if (!subChat) return false
-    appendSubChatMessages(getSqlite(), {
+    transcriptsSync(getSqlite()).append({
       subChatId: subChat.id,
       // added inside SQLite: a main chat of tens of megabytes is not parsed and written back for one line
       returnMessages: false,

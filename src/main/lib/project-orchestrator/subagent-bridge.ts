@@ -16,9 +16,9 @@ import { isChildRun, isDraining, isServerStopping } from "./drain"
 import { hubChatOfSubChat, hubNotices } from "./hub-link"
 import { isEngineAccessRefusal } from "../usage-limits/errors"
 import { parentWake, withParentWake } from "../subagents/parent-wake"
+import { hubOwnerWaitingSignal, hubStopSignal, isHubStopPending, SUPERSEDED_REASON } from "../subagents/hub-helpers"
 
 /** The run registry's reason for cancelling a run that the owner's next message replaced. */
-const SUPERSEDED_REASON = "Superseded by a newer message"
 import { createHeadlessContext } from "../trpc"
 
 type SelectionResolver = (input: ManagedSubagentSelectionInput) => Promise<ManagedSubagentSelection>
@@ -173,7 +173,7 @@ export async function startWithinChildLimit<T>(
 }
 
 /**
- * `startWithinChildLimit` for a caller that gets its answer at once (an ACP or
+ * `startWithinChildLimit` for a caller that gets its answer at once (the main chat, an ACP or
  * Codex parent: {runId, status} while the child keeps running). When the child
  * does not fit now it is queued instead of refused: it starts, in order, as
  * soon as a place frees, and the caller is told so. A queued child outlives
@@ -182,13 +182,18 @@ export async function startWithinChildLimit<T>(
 export async function startWithinChildLimitOrQueue<T>(
   registry: Parameters<typeof startWithinChildLimit>[0],
   parentRunId: string,
-  options: Parameters<typeof startWithinChildLimit<T>>[2],
+  /**
+   * `queuedSignal`: what drops a queued child, when that is not the parent's own signal. `ownerWaiting`: the owner wrote
+   * to the main chat, a call that may wait stops waiting and queues the child instead.
+   */
+  options: Parameters<typeof startWithinChildLimit<T>>[2] & { queuedSignal?: AbortSignal; ownerWaiting?: AbortSignal },
   start: () => T,
   /** What becomes of a queued child: it started later, or it never will. */
   onQueued: { started?(value: Awaited<T>): void; failed?(error: unknown): void } = {},
 ): Promise<{ started: Awaited<T> } | { queued: true; reason: string }> {
   const queue = (reason: string) => {
-    const queuedOptions = { ...options, mayWait: true, assertParent: () => { if (options.signal?.aborted) throw new Error("Subagent cancelled") } }
+    const signal = options.queuedSignal ?? options.signal
+    const queuedOptions = { ...options, signal, mayWait: true, assertParent: () => { if (signal?.aborted) throw new Error("Subagent cancelled") } }
     void startWithinChildLimit<T>(registry, parentRunId, queuedOptions, start).then((value) => onQueued.started?.(value as Awaited<T>), (error) => {
       console.warn("[subagents] queued child did not start:", error instanceof Error ? error.message : error)
       onQueued.failed?.(error)
@@ -197,18 +202,21 @@ export async function startWithinChildLimitOrQueue<T>(
   }
   // Children of this parent already wait for a place: this one takes its turn behind them, and the caller is told at once.
   if (!options.mayWait && (waitingChildren.get(parentRunId) ?? 0) > 0) return queue("other children of this execution are already waiting for a place")
+  const signal = options.ownerWaiting ? AbortSignal.any([options.ownerWaiting, ...(options.signal ? [options.signal] : [])]) : options.signal
   try {
-    return { started: await startWithinChildLimit<T>(registry, parentRunId, options, start) as Awaited<T> }
+    return { started: await startWithinChildLimit<T>(registry, parentRunId, { ...options, signal }, start) as Awaited<T> }
   } catch (error) {
+    if (options.mayWait && options.ownerWaiting?.aborted && !options.signal?.aborted) return queue("the owner wrote meanwhile")
     if (!(error instanceof SubagentLimitError) || options.mayWait) throw error
     return queue(error.message.replace(/^Subagent limit: /, "").replace(/\. Wait for some.*$/, ""))
   }
 }
 
 /**
- * The parent turn is ending because the owner sent a newer message to the project's main chat (the run registry's
- * supersede), not because they pressed stop: its children are not killed with it. Only a project chat's turn:
- * a task's redirect continues in one session and its children belong to it.
+ * The parent turn is ending because the owner sent a newer message to the project's main chat or to the Hub (the run
+ * registry's supersede), not because they pressed stop: its children are not killed with it. Only those two chats:
+ * a task's redirect continues in one session and its children belong to it. A Stop in the Hub that may still prove to
+ * be «прервать и отправить» leaves them too; a real Stop stops them itself (subagents/hub-helpers.ts).
  */
 export function detachesFromParent(
   registry: Pick<ReturnType<typeof getRunRegistry>, "cancelReasonOf">,
@@ -216,8 +224,9 @@ export function detachesFromParent(
   isProjectChat: (chatId: string) => boolean = (chatId) => Boolean(getProjectChat(chatId)),
 ): boolean {
   try {
-    if (registry.cancelReasonOf(context.parent.runId) !== SUPERSEDED_REASON) return false
-    return isProjectChat(context.parent.chatId)
+    const reason = registry.cancelReasonOf(context.parent.runId)
+    if (reason !== SUPERSEDED_REASON) return reason !== null && isHubStopPending(context.parent.subChatId)
+    return isProjectChat(context.parent.chatId) || Boolean(hubChatOfSubChat(context.parent.subChatId))
   } catch {
     return false
   }
@@ -252,13 +261,16 @@ async function hubReportOf(record: { id: string; status: string; errorText?: str
   return `${prefix}Subagent "${title}" (${record.id}) FAILED: ${record.errorText?.trim().slice(0, 600) || record.status}. Tell the owner now and offer the next step.`
 }
 
-/** A background child of a Hub chat reports how it ended to the Hub, success and failure alike (a stopped one stays silent). */
+/**
+ * Tells the Hub how a child ended (a stopped one stays silent), for what parent-wake.ts does not follow: a child of a
+ * child, and a retry that could not start.
+ */
 async function notifyHubOfChild(context: ManagedSubagentToolContext, record: { id: string; status: string; errorText?: string | null }, description: string | undefined, note?: string): Promise<boolean> {
   if (record.status === "cancelled" || !hubChatOfSubChat(context.parent.subChatId)) return false
   const failed = record.status !== "completed"
   hubNotices.notify({
     text: await hubReportOf(record, description, note), from: description ?? "subagent", status: failed ? "failed" : "done",
-    subChatId: context.parent.subChatId, dedupeKey: `subagent:${record.id}`,
+    subChatId: context.parent.subChatId, dedupeKey: `subagent:${record.id}`, ...telegramOf(context),
   })
   return true
 }
@@ -293,12 +305,22 @@ function reportsToChat(registry: Pick<RunRegistry, "get">, context: Pick<Managed
 }
 
 const openChildOf = (task: TaskToolInput, context: ManagedSubagentToolContext, id: string) =>
-  ({ id, chatId: context.parent.chatId, subChatId: context.parent.subChatId, description: task.description })
+  ({ id, chatId: context.parent.chatId, subChatId: context.parent.subChatId, description: task.description, ...telegramOf(context) })
+
+/**
+ * The Telegram chat (and topic) a turn was asked in, or that the report turn it is answers: the key is in the run's
+ * client id (`tg:<chat key>:<message>`, `hub-notice:tg:<chat key>/...`). Empty for anything else.
+ */
+function telegramOf(context: ManagedSubagentToolContext): { telegram?: string } {
+  const [, asked, reported] = /^(?:tg:(.+):\d+$|hub-notice:tg:([^/]+)\/)/.exec(getRunRegistry().get(context.parent.runId)?.clientMessageId ?? "") ?? []
+  const telegram = asked ?? reported
+  return telegram ? { telegram } : {}
+}
 
 /**
  * A background (wait:false) child: when it ends it is retried once on another engine if its engine refused the account,
- * and the parent hears how it ended even when its turn is over by then: the Hub through its notices, a chat through a turn
- * of its own (parent-wake.ts). It stops with a stopped parent, as a waited-for child does; a parent that was only replaced
+ * and the parent hears how it ended even when its turn is over by then (parent-wake.ts: a chat through a turn of its
+ * own, the Hub through its notices). It stops with a stopped parent, as a waited-for child does; a parent that was only replaced
  * by the owner's next message does not take it along.
  */
 function followBackgroundChild(registry: ReturnType<typeof getRunRegistry>, task: TaskToolInput, context: ManagedSubagentToolContext, childId: string, note?: string, wasOver = false): void {
@@ -310,31 +332,41 @@ function followBackgroundChild(registry: ReturnType<typeof getRunRegistry>, task
     signal.addEventListener("abort", onAbort, { once: true })
     registry.whenFinished(childId).then(() => signal.removeEventListener("abort", onAbort), () => {})
   }
+  const hub = Boolean(hubChatOfSubChat(context.parent.subChatId))
   // A repeated call for a helper that was over by then is no news.
-  if (!wasOver && reportsToChat(registry, context)) withParentWake((wake) => wake.follow(openChildOf(task, context, childId)))
+  const followed = reportsToChat(registry, context)
+  if (!wasOver && followed) withParentWake((wake) => wake.follow({ ...openChildOf(task, context, childId), ...(hub && note ? { note } : {}) }))
   void registry.whenFinished(childId).then(async (record) => {
     const retry = engineRetryOf(task, record)
     if (retry) {
+      // The Hub hears of a helper within a second: the refused attempt is struck before the retry, not after it.
+      if (hub) withParentWake((wake) => wake.seen(context.parent.subChatId, [childId]))
       await markEngineRefused(record.provider)
       try {
         // The parent turn is usually over: the retry starts detached from it, without its abort signal.
         await runManagedSubagentToText({ ...retry.task, wait: false }, { ...context, signal: undefined }, { detached: true, retryNote: retry.note })
         // The retry is followed instead. One that could not start leaves the note of this child, so its failure is told.
-        withParentWake((wake) => wake.seen(context.parent.subChatId, [childId]))
+        if (!hub) withParentWake((wake) => wake.seen(context.parent.subChatId, [childId]))
         return
       } catch (error) {
         await notifyHubOfChild(context, record, task.description, `${retry.note} The retry could not start: ${error instanceof Error ? error.message : String(error)}.`)
         return
       }
     }
-    await notifyHubOfChild(context, record, task.description, note)
+    if (!followed && !wasOver) await notifyHubOfChild(context, record, task.description, note)
   }).catch((error) => console.warn("[subagents] background child follow-up failed:", error instanceof Error ? error.message : error))
+}
+
+/** A queued child of the Hub waits on through the owner's next message; only a Stop drops it. */
+function hubQueuedSignal(registry: ReturnType<typeof getRunRegistry>, context: ManagedSubagentToolContext): AbortSignal {
+  const parent = new AbortController()
+  context.signal?.addEventListener("abort", () => { if (!detachesFromParent(registry, context)) parent.abort() }, { once: true })
+  return AbortSignal.any([parent.signal, hubStopSignal(context.parent.subChatId)])
 }
 
 /** A child that outlived its parent turn tells the project's main agent how it ended (the parent's Task call is gone). */
 function announceDetachedChild(registry: ReturnType<typeof getRunRegistry>, context: ManagedSubagentToolContext, childId: string, description: string | undefined): void {
   void registry.whenFinished(childId).then(async (record) => {
-    if (await notifyHubOfChild(context, record, description)) return
     const { projectTaskRunner } = await import("./runner")
     const how = record.status === "completed" ? "finished" : record.status === "cancelled" ? "was stopped" : "failed"
     // i18n-ignore: text for the main agent
@@ -381,6 +413,8 @@ export async function runManagedSubagentToText(
   let runId = previous?.id
   // When the default provider could not take the child, the line that says what ran instead.
   let movedNote: string | undefined = options.retryNote
+  // A turn of the main chat waits for a child only as long as the owner does not write.
+  const ownerWaiting = hubChatOfSubChat(context.parent.subChatId) && reportsToChat(registry, context) ? hubOwnerWaitingSignal(context.parent.runId) : undefined
   if (!runId) {
     const acceptedParent = registry.getInput(context.parent.runId)
     const legacySubagentSelection = acceptedParent?.legacySubagentSelection as LegacySubagentSnapshot | undefined
@@ -421,8 +455,9 @@ export async function runManagedSubagentToText(
       : definition ? agentTypes.agentBrief(definition) : null
     const { startSubagentRun } = await import("../trpc/routers/subagents")
     assertParent()
+    const queuedSignal = hubChatOfSubChat(context.parent.subChatId) && reportsToChat(registry, context) ? hubQueuedSignal(registry, context) : undefined
     const placed = await startWithinChildLimitOrQueue(registry, context.parent.runId, {
-      mayWait: task.wait !== false, signal: context.signal, assertParent,
+      mayWait: task.wait !== false, signal: context.signal, assertParent, queuedSignal, ownerWaiting,
       engine: { provider: selection.provider, key: slotKeyOf(selection.provider) },
       childId: value => ("runId" in value ? value.runId : value.id),
     }, () => registry.findByClientMessageId(context.parent.subChatId, clientMessageId) ?? startSubagentRun({
@@ -443,7 +478,7 @@ export async function runManagedSubagentToText(
         if (!reportsToChat(registry, context)) return
         // Somebody stopped the parent, or the server did, with the parent, for an update or a shutdown.
         const cut = isDraining() || isServerStopping()
-        withParentWake((wake) => context.signal?.aborted && !cut
+        withParentWake((wake) => (queuedSignal ?? context.signal)?.aborted && !cut
           ? wake.unqueued(context.parent.subChatId, clientMessageId)
           : wake.notStarted(openChildOf(task, context, clientMessageId), key, cut ? "the server was updated or restarted" : error instanceof Error ? error.message : String(error)))
       },
@@ -479,6 +514,7 @@ export async function runManagedSubagentToText(
       if (settled) return
       settled = true
       context.signal?.removeEventListener("abort", onAbort)
+      ownerWaiting?.removeEventListener("abort", onOwner)
       attachment?.detach()
       const text = formatChildResult(collected, runId!)
       if (error) reject(error); else resolve(movedNote ? `[${movedNote}]\n\n${text}` : text)
@@ -486,10 +522,25 @@ export async function runManagedSubagentToText(
     const onAbort = () => {
       // The owner's next message replaced the parent's turn: the child goes on and reports to the main agent when it ends.
       if (detachesFromParent(registry, context)) {
-        withParentWake((wake) => wake.seen(context.parent.subChatId, [runId!]))
-        announceDetachedChild(registry, context, runId!, task.description)
+        if (hubChatOfSubChat(context.parent.subChatId)) {
+          if (reportsToChat(registry, context)) withParentWake((wake) => wake.follow(openChildOf(task, context, runId!)))
+        } else {
+          withParentWake((wake) => wake.seen(context.parent.subChatId, [runId!]))
+          announceDetachedChild(registry, context, runId!, task.description)
+        }
       } else registry.cancel(runId!, "Parent Task cancelled")
       finish(new Error("Subagent cancelled"))
+    }
+    // The owner wrote: the child goes on in the background and reports like one started there, so the turn can end.
+    const onOwner = () => {
+      if (settled) return
+      settled = true
+      context.signal?.removeEventListener("abort", onAbort)
+      attachment?.detach()
+      followBackgroundChild(registry, task, context, runId!, options.retryNote)
+      // i18n-ignore: text for the parent model
+      const hint = "The owner wrote meanwhile: this child goes on in the background and its report will come separately, as a turn of its own. Do not wait for it: end your turn now."
+      resolve(JSON.stringify({ runId, status: "running", hint, ...(movedNote ? { note: movedNote } : {}) }))
     }
     if (context.signal?.aborted) { onAbort(); return }
     context.signal?.addEventListener("abort", onAbort, { once: true })
@@ -507,6 +558,7 @@ export async function runManagedSubagentToText(
             // The engine refused the account: it is marked unavailable and the same Task runs once on the next usable engine.
             settled = true
             context.signal?.removeEventListener("abort", onAbort)
+            ownerWaiting?.removeEventListener("abort", onOwner)
             attachment?.detach()
             void markEngineRefused(record.provider)
               .then(() => runManagedSubagentToText(retry.task, context, { ...options, retryNote: retry.note }))
@@ -517,6 +569,8 @@ export async function runManagedSubagentToText(
         },
       })
       if (settled) attachment.detach()
+      else if (ownerWaiting?.aborted) onOwner()
+      else ownerWaiting?.addEventListener("abort", onOwner, { once: true })
     } catch (error) { finish(error instanceof Error ? error : new Error(String(error))) }
   })
 }

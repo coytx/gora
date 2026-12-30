@@ -2,6 +2,8 @@ import { currentIntlLocale, translate } from "../../lib/i18n"
 import { isLinux, isWebBuild, isWindows } from "../../lib/utils/platform"
 
 export type SettingsGroupId = "general" | "ai" | "tools" | "server" | "about"
+/** A caption of the sidebar. A page keeps its id (`server:devices`) wherever it is shown, so links never break when it moves under another caption. */
+export type SettingsCaptionId = SettingsGroupId | "people"
 export type SettingsRoute = {
   group: SettingsGroupId
   /** The page inside the group. */
@@ -16,55 +18,59 @@ export type SettingsRoute = {
 /** A titled section of a page; search lands on it. */
 export type SettingsAnchor = { id: string; label: string; keywords: string }
 /** One sidebar item = one page: a single vertical scroll of titled sections. */
-export type SettingsSection = Omit<SettingsRoute, "anchor"> & { id: string; label: string; description: string; keywords: string; debug?: boolean; /** Exists on the Mac only (the Mac executor): left out on Windows and Linux. */ macOnly?: boolean; collection?: boolean; /** Tabs of a collection page where only some tabs are lists. */ collectionTabs?: string[]; anchors: SettingsAnchor[] }
+export type SettingsSection = Omit<SettingsRoute, "anchor"> & { id: string; /** The sidebar caption the page stands under; its own group unless said otherwise. */ caption: SettingsCaptionId; label: string; description: string; keywords: string; debug?: boolean; /** Exists on the Mac only (the Mac executor): left out on Windows and Linux. */ macOnly?: boolean; collection?: boolean; /** Tabs of a collection page where only some tabs are lists. */ collectionTabs?: string[]; anchors: SettingsAnchor[] }
 export type SettingsSearchResult = { id: string; group: SettingsGroupId; section: string; anchor?: string; label: string; trail: string }
 
 /** Labels read their text at access time, so they follow the interface language. */
 const camel = (id: string) => id.replace(/-(\w)/g, (_, c: string) => c.toUpperCase())
 const text = (key: string) => translate(`settings.model.${key}`)
-const group = (id: SettingsGroupId) => ({ id, get label() { return text(`groups.${id}`) } })
+const group = (id: SettingsCaptionId) => ({ id, get label() { return text(`groups.${id}`) } })
 /** Sidebar captions (not clickable). */
-export const SETTINGS_GROUPS: Array<{ id: SettingsGroupId; label: string }> = [
-  group("general"), group("ai"), group("tools"), group("server"), group("about"),
+export const SETTINGS_GROUPS: Array<{ id: SettingsCaptionId; label: string }> = [
+  group("general"), group("ai"), group("tools"), group("server"), group("people"), group("about"),
 ]
 const page = (groupId: SettingsGroupId, name: string, anchorIds: string[] = [], extra: Partial<SettingsSection> = {}): SettingsSection => {
   const key = `pages.${groupId}.${name}`
   const anchors = anchorIds.map((id): SettingsAnchor => ({ id, get label() { return text(`${key}.anchors.${camel(id)}.label`) }, get keywords() { return text(`${key}.anchors.${camel(id)}.keywords`) } }))
   // In the browser «Сервер и файлы» holds the owner's servers only, so it is described as that.
   const descriptionKey = groupId === "server" && name === "connection" && isWebBuild() ? "webDescription" : "description"
-  return { group: groupId, section: name, id: `${groupId}:${name}`, get label() { return text(`${key}.label`) }, get description() { return text(`${key}.${descriptionKey}`) }, get keywords() { return text(`${key}.keywords`) }, anchors, ...extra }
+  return { group: groupId, caption: groupId, section: name, id: `${groupId}:${name}`, get label() { return text(`${key}.label`) }, get description() { return text(`${key}.${descriptionKey}`) }, get keywords() { return text(`${key}.keywords`) }, anchors, ...extra }
 }
 /** The Mac executor (AI access to this Mac, Keychain quick access, mirror) is a macOS-only feature: its pages are not drawn elsewhere. */
 export const showsMacOnlySettings = (): boolean => !isWindows() && !isLinux()
 const ALL_SETTINGS_SECTIONS: SettingsSection[] = [
-  page("general", "general", ["notifications", "navigation", "profile"]),
+  page("general", "general", isWebBuild() ? ["notifications", "navigation", "profile"] : ["notifications", "navigation", "startup", "profile"]),
+  page("general", "appearance", ["chat-view"]),
   page("general", "modules"),
-  page("general", "appearance"),
   page("general", "keyboard"),
 
-  page("ai", "providers", ["connections", "accounts", "limits", "advanced"]),
-  page("ai", "models", ["defaults", "visibility"]),
+  page("ai", "providers", ["connections", "accounts", "limits", "agent-spend", "advanced"]),
+  page("ai", "models", ["defaults", "exceptions", "helpers", "visibility"]),
   page("ai", "local-models"),
-  page("ai", "phone-emulator", ["android", "iphone"]),
   page("ai", "behavior", ["behavior"]),
-  page("ai", "mac", ["setup", "permissions", "mode", "activity"], { macOnly: true }),
   page("ai", "voice", ["voice-recognition", "voice-synthesis", "voice-dictionary", "voice-keys"]),
+  page("ai", "mac", ["setup", "permissions", "mode", "activity"], { macOnly: true }),
 
-  page("tools", "extensions", ["skills", "agents", "plugins", "mcp", "agent-tools", "agent-spend"], { collectionTabs: ["skills", "agents", "plugins"] }),
-  page("tools", "secrets"),
-  page("tools", "integrations", ["figma"]),
   page("tools", "projects", ["project", "git", "worktree", "servers", "secrets", "structure"]),
+  page("tools", "integrations", ["github", "figma"]),
+  page("tools", "extensions", ["skills", "agents", "plugins", "mcp", "agent-tools"], { collectionTabs: ["skills", "agents", "plugins"] }),
+  page("tools", "secrets"),
+  page("ai", "phone-emulator", ["android", "iphone"], { caption: "tools" }),
 
   // The tunnel and Finder parts manage this Mac's link to a server, so a browser gets the servers alone.
-  page("server", "connection", isWebBuild() ? ["servers"] : ["connection", "finder", "vault", "servers"], { collectionTabs: ["servers"] }),
-  page("server", "team", ["members", "invites", "access"]),
-  page("server", "devices", showsMacOnlySettings() ? ["phone-pairing", "trusted-devices", "mac-access"] : ["phone-pairing", "trusted-devices"]),
+  page("server", "connection", isWebBuild() ? ["servers"] : ["connection", "finder", "servers"], { collectionTabs: ["servers"] }),
+  page("server", "storage", ["cleanup", "previews"]),
   page("server", "proxy", ["proxy", "status"]),
-  page("server", "telegram", ["bot", "access", "chats", "business", "journal"]),
+
+  page("server", "team", ["members", "invites", "access"], { caption: "people" }),
+  page("server", "devices", showsMacOnlySettings() ? ["phone-pairing", "trusted-devices", "web-access", "mac-access"] : ["phone-pairing", "trusted-devices", "web-access"], { caption: "people" }),
+  page("server", "api", ["model-api"], { caption: "people" }),
+  page("server", "telegram", ["bot", "access", "chats", "business", "whatsapp", "journal"], { caption: "people" }),
 
   page("about", "version"),
   page("about", "diagnostics", [], { debug: true }),
 ]
+/** Every page, in the order of the sidebar and of the phone list. */
 export const SETTINGS_SECTIONS: SettingsSection[] = ALL_SETTINGS_SECTIONS.filter(section => !section.macOnly || showsMacOnlySettings())
 
 /** Pages made of tabs. A tab is picked by the route anchor; deep anchors inside a tab name that tab too. */
@@ -72,7 +78,7 @@ export type SettingsTabDef = { id: string; label: string; anchors: string[] }
 const tab = (pageKey: string, id: string, anchors: string[] = []): SettingsTabDef => ({ id, anchors: [id, ...anchors], get label() { return text(`tabs.${pageKey}.${camel(id)}`) } })
 /** «Плагины» holds the MCP servers too (a bare server is a plugin with one server): the `mcp` anchor of older links opens that tab. */
 export const SETTINGS_TABS: Record<string, SettingsTabDef[]> = {
-  "tools:extensions": [tab("extensions", "skills"), tab("extensions", "agents"), tab("extensions", "plugins", ["mcp"]), tab("extensions", "agent-tools", ["agent-spend"])],
+  "tools:extensions": [tab("extensions", "skills"), tab("extensions", "agents"), tab("extensions", "plugins", ["mcp"]), tab("extensions", "agent-tools")],
   "server:connection": [...(isWebBuild() ? [] : [tab("connection", "connection"), tab("connection", "files", ["finder", "vault"])]), tab("connection", "servers")],
 }
 /** The tab a route shows: the one that owns the anchor, otherwise the first. */
@@ -95,15 +101,17 @@ const MOVED: Record<string, string> = {
   "tools:skills": "tools:extensions#skills", "tools:agents": "tools:extensions#agents", "tools:mcp": "tools:extensions#mcp", "tools:plugins": "tools:extensions#plugins",
   "projects:projects": "tools:projects", "projects:project": "tools:projects#project", "projects:git": "tools:projects#git", "projects:worktree": "tools:projects#worktree", "projects:servers": "tools:projects#servers",
   "server:runtime": "server:connection", "server:files": "server:connection#files", "server:servers": "server:connection#servers", "server:vault": "server:connection#vault",
-  "server:devices": "server:devices#trusted-devices", "server:mac-access": "server:devices#mac-access", "server:companion": "server:devices#trusted-devices",
+  "server:devices": "server:devices#trusted-devices", "server:model-api": "server:api", "server:cleanup": "server:storage#cleanup", "ai:helpers": "ai:models#helpers", "server:mac-access": "server:devices#mac-access", "server:companion": "server:devices#trusted-devices",
 }
+/** Sections that moved to another page and kept their name. */
+const MOVED_ANCHORS: Record<string, string> = { "tools:extensions#agent-spend": "ai:providers" }
 export const LEGACY_SETTINGS_ALIASES: Record<string, string> = {
   profile: "general:general#profile", appearance: "general:appearance", preferences: "general:general", keyboard: "general:keyboard",
   providers: "ai:providers", models: "ai:models", "acp-agents": "ai:providers#advanced", skills: "tools:extensions#skills", agents: "tools:extensions#agents", mcp: "tools:extensions#mcp", plugins: "tools:extensions#plugins",
   projects: "tools:projects", worktrees: "tools:projects#worktree", "server-runtime": "server:connection", "remote-control": "server:devices#trusted-devices", beta: "about:version", debug: "about:diagnostics",
 }
 export function resolveSettingsRoute(id: string, context?: SettingsRoute | null): SettingsRoute {
-  let current = LEGACY_SETTINGS_ALIASES[id] ?? (id === "github" ? "tools:projects#git" : id)
+  let current = LEGACY_SETTINGS_ALIASES[id] ?? (id === "github" ? "tools:integrations#github" : id)
   let anchorId: string | undefined
   // Follow moves until the page exists; the first anchor named wins (the most specific one).
   for (let step = 0; step < 4; step++) {
@@ -116,6 +124,9 @@ export function resolveSettingsRoute(id: string, context?: SettingsRoute | null)
     if (target === base) { current = target; break }
     current = target
   }
+  // A section that moved to another page: old links name the page it was on.
+  const elsewhere = MOVED_ANCHORS[`${current}#${anchorId ?? ""}`]
+  if (elsewhere) current = elsewhere
   const found = SETTINGS_SECTIONS.find(x => x.id === current) ?? SETTINGS_SECTIONS.find(x => x.group === current) ?? SETTINGS_SECTIONS[0]!
   // Identity (item, provider, project) travels only within the same page and, on tabbed pages, the same tab.
   const same = context?.group === found.group && context.section === found.section && settingsTabForRoute(found.id, context.anchor) === settingsTabForRoute(found.id, anchorId)
@@ -137,7 +148,7 @@ export function searchSettings(query: string, options: { showDebug?: boolean } =
   let order = 0
   for (const item of SETTINGS_SECTIONS) {
     if (item.debug && !options.showDebug) continue
-    const groupLabel = SETTINGS_GROUPS.find(g => g.id === item.group)!.label
+    const groupLabel = SETTINGS_GROUPS.find(g => g.id === item.caption)!.label
     const pageText = lower(`${item.label} ${item.description} ${item.keywords} ${groupLabel}`)
     let anchored = false
     for (const a of item.anchors) {

@@ -79,6 +79,7 @@ import { downloadServerFile } from "../../../lib/download-server-file"
 
 
 import { useBackgroundTasks } from "../../background-tasks/use-background-tasks"
+import { showGitError } from "../../project-publish/show-git-error"
 import { backgroundCounts } from "../../background-tasks/model"
 import { FileSearchDialog } from "../../file-viewer/components/file-search-dialog"
 import { getTerminalScopeKey } from "../../terminal/utils"
@@ -120,6 +121,7 @@ import { useDesktopNotifications } from "../hooks/use-desktop-notifications"
 import { createTransport, transportProvider } from "../lib/transports/create-transport"
 import { bindChatStop } from "../lib/transports/chat-stop"
 
+import { isHubReportTurn } from "../lib/hub-report-turn"
 import { isOpenAICompatibleProviderId } from "../../../../shared/openai-compatible"
 import { isChatProviderId, resolveChatProviderForNewWork, type ChatProviderId } from "../lib/chat-provider"
 import { latestOpenAICompatibleModel, openAICompatibleModelIdsAtom, openAICompatibleModelKey } from "../lib/openai-compatible-model"
@@ -548,7 +550,9 @@ export function ChatView({
       refetchGitStatus()
     },
     onError: (error) => {
-      toast.error(error.message || translate("chat.active.prCreateFailed"), { position: "top-center" })
+      // The server's own sentence (keys in the versions to send) is shown as it is, git's words are explained
+      if (error.data?.code === "PRECONDITION_FAILED") toast.error(error.message, { position: "top-center" })
+      else showGitError(error.message, { projectId: structureProjectId, remoteHost: gitStatus?.remoteHost })
     },
   })
 
@@ -560,7 +564,7 @@ export function ChatView({
       trpcUtils.chats.getPrStatus.invalidate({ chatId })
     },
     onError: (error) => {
-      toast.error(error.message || translate("chat.active.syncFailed"), { position: "top-center" })
+      showGitError(error.message, { projectId: structureProjectId, remoteHost: gitStatus?.remoteHost })
     },
   })
 
@@ -1363,12 +1367,13 @@ Make sure to preserve all functionality from both branches when resolving confli
           syncFinishedMessagesToChatCache(subChatId, newChat)
           pruneIfDetachedAndIdle(subChatId, chatId)
         },
-        onFinish: () => {
+        onFinish: ({ isError }) => {
           syncFinishedMessagesToChatCache(subChatId, newChat)
 
           // Check if this was a manual abort (ESC/Ctrl+C) - skip sound if so
           const wasManuallyAborted =
             agentChatStore.wasManuallyAborted(subChatId)
+          const quiet = wasManuallyAborted || (isError && isHubReportTurn(newChat.messages))
           agentChatStore.clearManuallyAborted(subChatId)
 
           // Get CURRENT values at runtime (not stale closure values)
@@ -1401,7 +1406,7 @@ Make sure to preserve all functionality from both branches when resolving confli
             })
 
             // Play completion sound only if NOT manually aborted and sound is enabled
-            if (!wasManuallyAborted) {
+            if (!quiet) {
               const isSoundEnabled = appStore.get(soundNotificationsEnabledAtom)
               if (isSoundEnabled) {
                 try {
@@ -1417,7 +1422,7 @@ Make sure to preserve all functionality from both branches when resolving confli
 
           // Show native notification if not manually aborted
           // (the hook handles focus/preference checks internally)
-          if (!wasManuallyAborted) {
+          if (!quiet) {
             notifyAgentComplete(agentChat?.name || translate("chat.active.agentName"))
           }
 
@@ -1620,11 +1625,12 @@ Make sure to preserve all functionality from both branches when resolving confli
           syncFinishedMessagesToChatCache(newId, newChat)
           pruneIfDetachedAndIdle(newId, chatId)
         },
-        onFinish: () => {
+        onFinish: ({ isError }) => {
           syncFinishedMessagesToChatCache(newId, newChat)
 
           // Check if this was a manual abort (ESC/Ctrl+C) - skip sound if so
           const wasManuallyAborted = agentChatStore.wasManuallyAborted(newId)
+          const quiet = wasManuallyAborted || (isError && isHubReportTurn(newChat.messages))
           agentChatStore.clearManuallyAborted(newId)
 
           // Get CURRENT values at runtime (not stale closure values)
@@ -1657,7 +1663,7 @@ Make sure to preserve all functionality from both branches when resolving confli
             })
 
             // Play completion sound only if NOT manually aborted and sound is enabled
-            if (!wasManuallyAborted) {
+            if (!quiet) {
               const isSoundEnabled = appStore.get(soundNotificationsEnabledAtom)
               if (isSoundEnabled) {
                 try {
@@ -1673,7 +1679,7 @@ Make sure to preserve all functionality from both branches when resolving confli
 
           // Show native notification if not manually aborted
           // (the hook handles focus/preference checks internally)
-          if (!wasManuallyAborted) {
+          if (!quiet) {
             notifyAgentComplete(agentChat?.name || translate("chat.active.agentName"))
           }
 
@@ -2055,6 +2061,7 @@ Make sure to preserve all functionality from both branches when resolving confli
   const changesTabData = useMemo<DockTabContext["changes"]>(
     () => ({
       currentBranch: branchData?.current,
+      projectId: structureProjectId,
       repository,
       diffStats,
       setDiffStats,
@@ -2085,6 +2092,7 @@ Make sure to preserve all functionality from both branches when resolving confli
     }),
     [
       branchData?.current,
+      structureProjectId,
       repository,
       diffStats,
       setDiffStats,

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import { Button } from "../../components/ui/button"
+import { confirmDialog } from "../../components/ui/confirm-dialog"
 import { IconAction } from "../../components/ui/icon-action"
 import { Input } from "../../components/ui/input"
 import { NumberInput } from "../../components/ui/number-input"
@@ -186,8 +187,8 @@ function ConnectionCard({ connection, agents, models, onChanged }: {
       })}
     </SettingsGroup>}
     <SettingsActions>
-      <Button size="sm" variant="secondary" disabled={purge.isPending} onClick={() => purge.mutate({ connectionId: connection.id })}>{t("tgBiz.ui.purge")}</Button>
-      <IconAction label={t("tgBiz.ui.forget")} onClick={() => forget.mutate({ connectionId: connection.id })}><Trash2 size={16} /></IconAction>
+      <Button size="sm" variant="secondary" disabled={purge.isPending} onClick={() => void confirmDialog({ title: t("tgBiz.ui.purgeAsk"), description: t("tgBiz.ui.purgeAskText"), confirmText: t("tgBiz.ui.purge"), destructive: true }).then((ok) => { if (ok) purge.mutate({ connectionId: connection.id }) })}>{t("tgBiz.ui.purge")}</Button>
+      <IconAction label={t("tgBiz.ui.forget")} onClick={() => void confirmDialog({ title: t("tgBiz.ui.forgetAsk", { name: connection.ownerName }), description: t("tgBiz.ui.forgetAskText"), confirmText: t("tgBiz.ui.forget"), destructive: true }).then((ok) => { if (ok) forget.mutate({ connectionId: connection.id }) })}><Trash2 size={16} /></IconAction>
     </SettingsActions>
   </>
 }

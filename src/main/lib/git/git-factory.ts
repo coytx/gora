@@ -71,18 +71,14 @@ export async function withGitLock<T>(
 	worktreePath: string,
 	operation: () => Promise<T>
 ): Promise<T> {
-	// Wait for any existing operation to complete
+	// Take the place in the queue before waiting: with three callers, two waiting on the same lock would start together
 	const existing = operationLocks.get(worktreePath);
-	if (existing) {
-		await existing.catch(() => {}); // Ignore errors from previous operation
-	}
-
-	// Create a new lock for this operation
 	let resolveLock: () => void;
 	const lock = new Promise<void>((resolve) => {
 		resolveLock = resolve;
 	});
 	operationLocks.set(worktreePath, lock);
+	await existing;
 
 	try {
 		return await operation();

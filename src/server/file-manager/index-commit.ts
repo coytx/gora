@@ -16,6 +16,7 @@ import { createReadStream } from "node:fs"
 import { lstat, readdir, realpath, unlink } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import type { SharedFileIndex } from "../finder/shared-files"
+import type { SharedIndex } from "../finder/shared-files-native"
 
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex")
 /** The name part posix-commit.py keeps in a retained copy's name: the first 120 UTF-8 bytes, whole characters only. */
@@ -30,7 +31,7 @@ async function sha256OfFile(path: string): Promise<string | null> {
 }
 
 export function createIndexNoteCommit(options: {
-  index: Pick<SharedFileIndex, "readVersion" | "writeIfVersion"> & Partial<Pick<SharedFileIndex, "snapshot" | "getByPath" | "refresh">>
+  index: Pick<SharedIndex, "readVersion" | "writeIfVersion"> & Partial<Pick<SharedIndex, "getByPath" | "refresh"> & Pick<SharedFileIndex, "snapshot">>
   rootPath: (rootId: string) => string | null
   graceMs?: number
   log?: (message: string) => void
@@ -74,7 +75,7 @@ export function createIndexNoteCommit(options: {
   }
 
   async function commitExisting(input: { rootId: string; relativePath: string; expectedSha256: string; data: Buffer }): Promise<"written" | "conflict" | "unindexed"> {
-    const record = recordOf(input.rootId, input.relativePath)
+    const record = await recordOf(input.rootId, input.relativePath)
     const root = options.rootPath(input.rootId)
     if (!record || !root) return "unindexed"
     const absolute = join(root, input.relativePath)
@@ -101,7 +102,7 @@ export function createIndexNoteCommit(options: {
     try {
       // The index's version of the file as it is now (its record may lag behind a recent write, or not exist yet).
       await options.index.refresh?.([{ rootId: input.rootId, relativePath: input.relativePath }])
-      const record = recordOf(input.rootId, input.relativePath)
+      const record = await recordOf(input.rootId, input.relativePath)
       if (!record) return "unindexed"
       if (!(await input.isBase())) return "conflict"
       const before = await lstat(absolute)

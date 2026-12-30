@@ -6,7 +6,7 @@
  */
 import Database from "better-sqlite3"
 import { drizzle } from "drizzle-orm/better-sqlite3"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { migrateDatabase, REPO_MIGRATIONS_DIR } from "../../../../db/migrate"
 import * as schema from "../../../../db/schema"
 import type { TgUpdate } from "../../../../telegram/api"
@@ -419,6 +419,20 @@ describe.skipIf(SKIP)("WhatsApp Business", () => {
       await r.answer()
       expect(r.graph.sent).toHaveLength(0)
       expect(r.llm.inputs).toHaveLength(0)
+    })
+
+    it("an owner's message that arrives while the model writes stops the answer", async () => {
+      r.configure()
+      let release!: (raw: string) => void
+      r.llm.generate = () => new Promise((resolve) => { release = resolve })
+      await r.customer("hello")
+      for (const entry of r.timers.waiting.splice(0)) entry.fn()
+      await vi.waitFor(() => expect(release).toBeDefined())
+      const echoed = r.echo("491701234567")
+      await vi.waitFor(() => expect(r.store.getChat("491701234567")!.pausedUntil).not.toBeNull())
+      release(JSON.stringify({ reply: "Too late", handover: false, handover_reason: "", lead: null }))
+      await echoed
+      expect(r.graph.sent).toEqual([])
     })
 
     it("an echo of the agent's own message is not the owner", async () => {

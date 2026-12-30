@@ -43,16 +43,16 @@ describe("run sink: fewer stored events", () => {
     const meta = (n: number) => ({ type: "message-metadata", messageMetadata: { n } }) as UIMessageChunk
     sink.emit({ type: "start" })
     sink.emit(meta(1))
-    sink.emit({ type: "text-delta", id: "t", delta: "a" })
+    sink.emit({ type: "reasoning-delta", id: "t", delta: "a" })
     sink.emit(meta(1))
-    sink.emit({ type: "text-delta", id: "t", delta: "b" })
+    sink.emit({ type: "reasoning-delta", id: "t", delta: "b" })
     sink.emit(meta(2))
     sink.emit({ type: "start" })
     sink.emit(meta(2))
     sink.flush()
     expect(durable.filter((c) => c.type === "message-metadata")).toHaveLength(3)
     // the identical metadata between the two deltas no longer splits them
-    expect(durable.filter((c) => c.type === "text-delta")).toEqual([{ type: "text-delta", id: "t", delta: "ab" }])
+    expect(durable.filter((c) => c.type === "reasoning-delta")).toEqual([{ type: "reasoning-delta", id: "t", delta: "ab" }])
   })
 })
 

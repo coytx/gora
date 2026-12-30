@@ -25,7 +25,7 @@ export function SettingsGroupNavigation({ onNavigate }: { onNavigate?: () => voi
   }
   return <nav className="settings-group-navigation" aria-label={t("settings.sidebar.navLabel")}>
     {SETTINGS_GROUPS.map(group => {
-      const pages = SETTINGS_SECTIONS.filter(page => page.group === group.id && (!page.debug || showDebug))
+      const pages = SETTINGS_SECTIONS.filter(page => page.caption === group.id && (!page.debug || showDebug))
       return <div key={group.id} className="settings-nav-group" role="group" aria-label={group.label}>
         <div className="settings-nav-caption" aria-hidden="true">{group.label}</div>
         {pages.map(page => <button key={page.id} type="button" aria-current={route.group === page.group && route.section === page.section ? "page" : undefined} onClick={() => navigate(page)}>{page.label}</button>)}

@@ -64,7 +64,7 @@ export async function runVerifyCommand(argv: string[], io: VerifyCliIo = realIo,
     else { io.err(`gora-verify: unknown option ${a}\n${VERIFY_USAGE}`); return 64 }
   }
   if (!id && !command.length) { io.err(`gora-verify: no command after --\n${VERIFY_USAGE}`); return 64 }
-  const made = createEnv(scope)
+  const made = await createEnv(scope)
   if ("error" in made) { io.err(`gora-verify: ${made.error}; running the command directly`); return command.length ? runDirect(command) : 2 }
   const env: VerifyEnv = { ...made.env, onData: (chunk, stream) => (stream === "stdout" ? io.stdout(chunk) : io.stderr(chunk)) }
   const defs = made.checks?.file.checks ?? []
@@ -79,7 +79,7 @@ export async function runVerifyCommand(argv: string[], io: VerifyCliIo = realIo,
     planned.command = command.map((part) => (/^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replace(/'/g, `'\\''`)}'`)).join(" ")
     if (planned.adhoc) planned = { ...planned, def: { ...planned.def, ...(mem ? { heavy: { mem: String(mem) } } : {}), ...(timeout ? { timeout } : {}) } }
   }
-  const [result] = await runChecks(env, [planned], { force, snapshot: snapshotTree(env.root, env.fp) })
+  const [result] = await runChecks(env, [planned], { force, snapshot: await snapshotTree(env.root, env.fp) })
   if (!result) return 1
   if (result.decision === "cached") {
     io.err(`[verify] cached pass ${result.ageMinutes} min ago (run ${result.runId}), nothing was run. log: ${result.evidence}${result.reasonCode === "cached-untouched" ? "" : ""}`)

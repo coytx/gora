@@ -4,12 +4,20 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { afterAll, describe, expect, it } from "vitest"
+import { afterAll, describe, expect, it, vi } from "vitest"
+import { createRedactor } from "../../../../shared/secrets/redact"
 import { findDanglingToolCalls } from "../recovery"
 import {
   ACCUMULATED_TEXT_CAP_BYTES, ACCUMULATED_TEXT_MARKER, capAccumulatedToolPart, createTextBudget, EVENT_PAYLOAD_CAP_BYTES,
   maxRunEventBytes, persistedEventPayload, pushBoundedLine, STDERR_KEEP_LINES, takeText,
 } from "../run-memory"
+
+// An open database and a vault with one value.
+vi.mock("../../db", async (original) => ({ ...(await original<typeof import("../../db")>()), isDatabaseOpen: () => true, getSqlite: () => ({}) }))
+vi.mock("../../secrets/transcript", () => ({
+  redactMessagesForSubChat: (_database: unknown, _subChatId: string, messages: unknown[]) =>
+    messages.map((message) => createRedactor([{ name: "KEY", value: "vault-value-0123456789" }]).redactDeep(message)),
+}))
 
 const root = mkdtempSync(join(tmpdir(), "gora-run-memory-"))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -57,6 +65,16 @@ describe("tool output kept in memory", () => {
     const first = parts[1]
     capAccumulatedToolPart(parts, 1, "sub-1", { root })
     expect(parts[1]).toBe(first)
+  })
+
+  it("masks vault values before the cut: neither the spill file nor the kept head holds one, whole or split", () => {
+    // The value straddles the end of the kept head.
+    const output = `${"a".repeat(24 * 1024 - 10)}vault-value-0123456789${"b".repeat(200_000)}`
+    const parts: any[] = [{ type: "tool-Bash", toolCallId: "env", state: "result", output, result: output }]
+    capAccumulatedToolPart(parts, 0, "sub-secret", { root })
+    expect(parts[0].truncated).toBe(true)
+    expect(String(parts[0].output)).not.toContain("vault-val")
+    expect(readFileSync(join(root, "sub-secret", "env.txt"), "utf8")).not.toContain("vault-value")
   })
 
   it("leaves a small output and a non-tool part alone", () => {

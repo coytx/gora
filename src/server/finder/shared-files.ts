@@ -20,6 +20,17 @@ export function isOrdinarySharedPath(path: string): boolean {
     !/^(?:vault(?:-staging)?|backups?|secrets?|profile|data|runtime|\.ssh|\.gnupg|\.gora|\.env(?:\..*)?|\.gora-write-.*)$/i.test(part) &&
     !/\.(?:db(?:-(?:wal|shm|journal))?|sqlite(?:3)?(?:-(?:wal|shm|journal))?|sock|key|pem|p12|pfx)$/i.test(part))
 }
+/** True when `path` is the name a save keeps the old inode of the document at `of` under (`posix-commit.py`). */
+function isRetainedCopy(path: string, of: string): boolean {
+  if (!path.includes("Gora-conflict-")) return false
+  const folder = of.lastIndexOf("/") + 1
+  const kept = /^Gora-conflict-[0-9a-f]{32}--([^/]*)$/i.exec(path.slice(folder))
+  if (!kept || path.slice(0, folder) !== of.slice(0, folder)) return false
+  const name = Buffer.from(of.slice(folder))
+  let end = Math.min(name.length, 120)
+  while (end < name.length && (name[end]! & 0xc0) === 0x80) end--
+  return kept[1] === name.toString("utf8", 0, end)
+}
 function inside(root: string, path: string): boolean { const rel = relative(root, path); return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`)) }
 function conflict(): never { throw new SharedFileError("FILE_CONFLICT", "The file changed since it was read; reload and retain both edits") }
 const absent = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")
@@ -155,6 +166,11 @@ export function createSharedFileIndex(options: {
    * held stay unchanged, new files are not added until the budget allows. Default 2 500 000.
    */
   maxScannedFiles?: number
+  /**
+   * Records of vanished files held in memory, so that a later pass recognises a move. After a full pass the oldest
+   * beyond this leave memory (their stored rows are not touched). Default: all of them.
+   */
+  maxMissingRecords?: number
   /** A bound above stopped a scan from looking at a path (called once per path per pass). */
   onLimit?: (info: { kind: "directory-entries" | "depth" | "scanned-files"; path: string }) => void
   /** The initial records array is handed over (not copied): the caller will not touch it again. */
@@ -177,7 +193,13 @@ export function createSharedFileIndex(options: {
   const maxDepth = Math.max(1, options.maxDepth ?? 64)
   const maxScannedFiles = Math.max(1, options.maxScannedFiles ?? 2_500_000)
   let records: SharedFileRecord[] = options.ownInitialRecords && options.initialRecords ? options.initialRecords : (options.initialRecords ?? []).map((record) => ({ ...record }))
+  const maxMissingRecords = options.maxMissingRecords ?? Infinity
+  // `chain` is held by whatever changes `records`: one-file reads and saves, scoped refreshes and the last step of a
+  // full pass. Full passes queue among themselves, so a read or a save does not wait for a walk of the whole tree.
   let chain: Promise<unknown> = Promise.resolve()
+  /** While a full pass walks: the ids and paths reads and saves changed meanwhile, newer than what the pass saw. */
+  let touched: { ids: Set<string>; paths: Set<string> } | null = null
+  const note = (record: SharedFileRecord) => { if (touched) { touched.ids.add(record.id); touched.paths.add(`${record.rootId}\0${record.relativePath}`) } }
   const serial = <T>(operation: () => Promise<T>): Promise<T> => { const next = chain.then(operation, operation); chain = next.catch(() => {}); return next }
   async function confined(root: SharedRoot, rel: string): Promise<string> {
     if (!isOrdinarySharedPath(rel)) throw new SharedFileError("PATH_OUTSIDE_ROOT", "Path is reserved or outside the ordinary share")
@@ -203,7 +225,9 @@ export function createSharedFileIndex(options: {
    * reuses the record object of every file that did not change. Nothing is
    * copied per record, so the extra heap of a pass is a few pointers per record.
    */
-  async function reconcileImpl(scopes?: ReadonlyArray<{ rootId: string; prefix: string }>): Promise<SharedFileRecord[]> {
+  async function reconcileImpl(scopes?: ReadonlyArray<{ rootId: string; prefix: string }>): Promise<void> {
+    // What this pass compares the disk with; `records` may move on while a full pass walks.
+    const base = records
     const key = (rootId: string, value: string) => `${rootId}\0${value}`
     const yieldToLoop = () => new Promise<void>((done) => setImmediate(done))
     let work = 0
@@ -231,7 +255,7 @@ export function createSharedFileIndex(options: {
     // pass only observes paths inside its scope, so only those records are tabled.
     const presentByPath = new Keyed<SharedFileRecord>()
     const morePresentAtPath = new Keyed<SharedFileRecord[]>()
-    for (const record of records) {
+    for (const record of base) {
       if (++work % 512 === 0) await yieldToLoop()
       if (record.state !== "present" || (scopes && !inScope(record))) continue
       const first = presentByPath.get(record.rootId, record.relativePath)
@@ -360,7 +384,7 @@ export function createSharedFileIndex(options: {
     // Identity -> records, only for identities this pass saw (a file is only ever looked up by its own identity).
     // A retained-handle replacement may have rebound an established ID to a new inode, so this is rebuilt every pass.
     const identities = new Keyed<RecordBucket>()
-    for (const record of records) {
+    for (const record of base) {
       if (++work % 512 === 0) await yieldToLoop()
       if (scannedIdentities.get(record.rootId, record.identity) !== undefined) bucketAdd(identities, record.rootId, record.identity, record)
     }
@@ -369,7 +393,7 @@ export function createSharedFileIndex(options: {
     const eligibleAtPath = (record: SharedFileRecord, used: Set<string>): boolean => {
       if (record.state !== "present" || used.has(record.id)) return false
       const seenAt = scannedIdentities.get(record.rootId, record.identity)
-      return !(seenAt !== undefined && (seenAt === null || seenAt !== record.relativePath))
+      return !(seenAt !== undefined && (seenAt === null || (seenAt !== record.relativePath && !isRetainedCopy(seenAt, record.relativePath))))
     }
     const firstCandidateAtPath = (rootId: string, path: string, used: Set<string>): SharedFileRecord | undefined => {
       const first = presentByPath.get(rootId, path)
@@ -385,7 +409,10 @@ export function createSharedFileIndex(options: {
       const identityMatches = identities.get(file.rootId, file.identity)
       let previous: SharedFileRecord | undefined
       if (bucketSize(identityMatches) === 1) previous = Array.isArray(identityMatches) ? identityMatches[0] : identityMatches
-      else previous = firstCandidateAtPath(file.rootId, file.relativePath, used)
+      // The old inode a save kept is not the document moved: its id stays at its path, also when the process died
+      // before the index learnt of the new inode there.
+      if (previous && isRetainedCopy(file.relativePath, previous.relativePath)) previous = undefined
+      previous ??= firstCandidateAtPath(file.rootId, file.relativePath, used)
       if (previous) {
         used.add(previous.id)
         bucketRemove(identities, previous.rootId, previous.identity, previous)
@@ -396,36 +423,84 @@ export function createSharedFileIndex(options: {
       next.push(after)
       if (!previous || previous.state === "missing" || previous.version !== after.version || previous.relativePath !== after.relativePath) changes.push({ before: previous ?? null, after, kind: !previous ? "added" : previous.relativePath !== after.relativePath ? "renamed" : "changed" })
     }
-    for (const record of records) {
+    // Newly vanished files go last: the missing records stay ordered oldest first.
+    const vanished: SharedFileRecord[] = []
+    for (const record of base) {
       if (++work % 512 === 0) await yieldToLoop()
       if (used.has(record.id)) continue
       if (!inScope(record)) { next.push(record); continue }
       if (record.state === "present" && skipped(record)) { next.push(record); continue }
       if (record.state === "missing") { next.push(record); continue }
-      const after = { ...record, state: "missing" as const }; next.push(after); changes.push({ before: record, after, kind: "missing" })
+      const after = { ...record, state: "missing" as const }; vanished.push(after); changes.push({ before: record, after, kind: "missing" })
     }
-    if (changes.length) await options.onChange?.(changes, next)
-    records = next
-    return records
+    for (const record of vanished) next.push(record)
+    const apply = async () => {
+      let result = next, applied = changes
+      // Reads and saves ran while a full pass walked: keep what they recorded and add only what else the pass found.
+      if (!scopes && touched?.ids.size) {
+        const { ids, paths } = touched
+        const newer = (record: SharedFileRecord) => ids.has(record.id) || paths.has(key(record.rootId, record.relativePath))
+        applied = changes.filter((change) => !newer(change.after) && !(change.before && newer(change.before)))
+        const found = new Map(applied.map((change) => [change.after.id, change.after] as const))
+        const gone: SharedFileRecord[] = []
+        result = []
+        for (const record of records) {
+          if (++work % 512 === 0) await yieldToLoop()
+          const after = found.get(record.id)
+          if (!after) { result.push(record); continue }
+          found.delete(record.id)
+          ;(after.state === "missing" ? gone : result).push(after)
+        }
+        for (const record of found.values()) result.push(record)
+        for (const record of gone) result.push(record)
+      }
+      if (applied.length) await options.onChange?.(applied, result)
+      if (scopes) for (const change of applied) { if (change.before) note(change.before); note(change.after) }
+      records = scopes ? result : withoutOldMissing(result)
+    }
+    // A scoped pass already runs inside the chain.
+    if (scopes) await apply()
+    else await serial(apply)
+  }
+  function withoutOldMissing(list: SharedFileRecord[]): SharedFileRecord[] {
+    let excess = -maxMissingRecords
+    for (const record of list) if (record.state === "missing") excess++
+    return excess > 0 ? list.filter((record) => record.state !== "missing" || excess-- <= 0) : list
+  }
+  let passes: Promise<unknown> = Promise.resolve()
+  let queuedPass: Promise<void> | null = null
+  /** A full pass that starts after this call; callers that arrive before it starts share it. */
+  function fullPass(): Promise<void> {
+    if (queuedPass) return queuedPass
+    const run = async () => {
+      queuedPass = null
+      touched = { ids: new Set(), paths: new Set() }
+      try { await reconcileImpl() } finally { touched = null }
+    }
+    const next = passes.then(run, run)
+    passes = next.catch(() => {})
+    return (queuedPass = next)
   }
   const copy = (list: SharedFileRecord[]) => list.map((record) => ({ ...record }))
-  /** Bring one record up to date without walking the whole tree. Falls back to a
-   * full reconciliation when the record's path no longer holds its inode (an
-   * external rename or replacement) so identity tracking stays exact. */
-  async function refreshOne(id: string): Promise<void> {
+  /** Bring one record up to date without walking the whole tree. False when the
+   * record's path no longer holds its inode (an external rename or replacement):
+   * only a full reconciliation keeps identity tracking exact then. */
+  async function refreshOne(id: string): Promise<boolean> {
     const position = records.findIndex((record) => record.id === id && record.state === "present")
     const record = records[position], root = roots.find((root) => root.id === record?.rootId)
-    if (!record || !root) { await reconcileImpl(); return }
+    if (!record || !root) return false
     let observed: Fingerprint
     try { observed = await fingerprint(await confined(root, record.relativePath), record) }
-    catch { await reconcileImpl(); return }
-    if (observed.identity !== record.identity) { await reconcileImpl(); return }
-    if (observed.version === record.version) return
+    catch { return false }
+    if (observed.identity !== record.identity) return false
+    if (observed.version === record.version) return true
     const after: SharedFileRecord = { ...record, ...observed }
     // Replaced in place (a copy of the whole array per file read is megabytes on a big index); undone if the save fails.
     records[position] = after
+    note(after)
     try { await options.onChange?.([{ before: record, after, kind: "changed" }], records) }
     catch (error) { if (records[position] === after) records[position] = record; throw error }
+    return true
   }
   const matchesPresent = (rootId: string, relativePath: string) => (record: SharedFileRecord) =>
     record.state === "present" && record.rootId === rootId && record.relativePath === relativePath
@@ -453,11 +528,13 @@ export function createSharedFileIndex(options: {
       }
       return { records: out, total: matched, truncated: matched > (input.offset ?? 0) + out.length }
     },
+    /** Done when no pass, read or save is running or queued. */
+    settled: async (): Promise<void> => { let seen: unknown[]; do { seen = [passes, chain]; await passes; await chain } while (seen[0] !== passes || seen[1] !== chain) },
     /** A full pass that returns nothing (no copy of the index). */
-    reconcileQuiet: (): Promise<void> => serial(async () => { await reconcileImpl() }),
+    reconcileQuiet: (): Promise<void> => fullPass(),
     /** Counts for the memory watchdog. */
     stats: () => ({ records: records.length }),
-    reconcile: () => serial(async () => copy(await reconcileImpl())),
+    reconcile: async () => { await fullPass(); return copy(records) },
     /**
      * Bring only these paths up to date (each a file, or a folder with
      * everything under it): what the file manager just changed. An empty
@@ -472,13 +549,20 @@ export function createSharedFileIndex(options: {
         (other.prefix === "" ? scope.prefix !== "" : scope.prefix.startsWith(`${other.prefix}/`))))
       if (scopes.length) await reconcileImpl(scopes)
     }),
-    readVersion: (id: string) => serial(async () => {
-      await refreshOne(id); const current = await source(id); const before = await fingerprint(current.path)
-      if (before.size > (options.maxReadBytes ?? 20 * 1024 * 1024)) throw new SharedFileError("FILE_TOO_LARGE", "Use the streaming asset endpoint for large shared files")
-      const data = await import("node:fs/promises").then((fs) => fs.readFile(current.path))
-      if (createHash("sha256").update(data).digest("hex") !== before.sha256 || (await fingerprint(current.path)).version !== before.version) conflict()
-      return { record: { ...current.record }, version: before.version, data }
-    }),
+    readVersion: async (id: string) => {
+      const read = async () => {
+        const current = await source(id); const before = await fingerprint(current.path)
+        if (before.size > (options.maxReadBytes ?? 20 * 1024 * 1024)) throw new SharedFileError("FILE_TOO_LARGE", "Use the streaming asset endpoint for large shared files")
+        const data = await import("node:fs/promises").then((fs) => fs.readFile(current.path))
+        if (createHash("sha256").update(data).digest("hex") !== before.sha256 || (await fingerprint(current.path)).version !== before.version) conflict()
+        return { record: { ...current.record }, version: before.version, data }
+      }
+      const quick = await serial(async () => await refreshOne(id) ? read() : null)
+      if (quick) return quick
+      // Waited for outside the chain: reads and saves of other files do not queue behind this pass.
+      await fullPass()
+      return serial(read)
+    },
     writeIfVersion: (id: string, expectedVersion: string, content: Uint8Array | AsyncIterable<Uint8Array>) => serial(async () => {
       const current = await source(id)
       if (!current.root.writable) throw new SharedFileError("READ_ONLY", "Managed attachments are read-only through Finder")
@@ -499,7 +583,7 @@ export function createSharedFileIndex(options: {
           // The document stays at its requested path/new inode. The retained
           // old inode is a distinct conflict source, not a document rename.
           const published = await fingerprint(current.path)
-          records = records.map(record => record.id === id ? { ...record, identity: published.identity } : record)
+          records = records.map(record => { if (record.id !== id) return record; const rebound = { ...record, identity: published.identity }; note(rebound); return rebound })
         }
         // Only the document and its retained copy (same folder) changed: no full pass per save.
         const relativePath = current.record.relativePath
@@ -542,7 +626,7 @@ export function createSharedFileIndex(options: {
         } catch { /* advisory */ }
         running = true; const started = Date.now()
         // A full pass: never hand the previous operation's result over as scopes.
-        try { await serial(() => reconcileImpl()) } catch (error) { options.onError(error) }
+        try { await fullPass() } catch (error) { options.onError(error) }
         finally { running = false; lastFinishedAt = Date.now(); lastDurationMs = lastFinishedAt - started; schedulePeriodic() }
       }
       // A watcher event triggers a pass after the debounce, but never sooner

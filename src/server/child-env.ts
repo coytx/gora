@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync } from "node:fs"
+import { dirname } from "node:path"
+
 /**
  * The environment of everything the server starts: agent engines (Claude,
  * ACP agents, Codex) and their shells, project checks of an integration,
@@ -12,4 +15,20 @@
  */
 export function releaseOwnNodeEnv(env: NodeJS.ProcessEnv = process.env): void {
   delete env.NODE_ENV
+}
+
+/** Where the Agent SDK's own debug lines go: memory, not the profile's disk. */
+export const SDK_DEBUG_FILE = "/dev/shm/gora-sdk/debug.txt"
+
+/**
+ * The Agent SDK appends a debug line per message with a synchronous write from this process, whether asked to or not
+ * (`~/.claude/debug/<id>.txt`). On a busy hard disk each of them can hold the event loop for seconds, so the file goes to
+ * shared memory. Agents do not inherit the setting (`buildClaudeEnv` drops it).
+ */
+export function keepSdkDebugOffDisk(env: NodeJS.ProcessEnv = process.env, file: string = SDK_DEBUG_FILE): void {
+  if (env.CLAUDE_CODE_DEBUG_LOGS_DIR || !existsSync(dirname(dirname(file)))) return
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    env.CLAUDE_CODE_DEBUG_LOGS_DIR = file
+  } catch { /* the SDK keeps its own place */ }
 }

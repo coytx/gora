@@ -42,11 +42,11 @@ describe.skipIf(SKIP)("ReplyMirror", () => {
   afterEach(async () => { await h.close() })
 
   /** A finished turn of the Gora chat as the desktop (or the phone) sends it. */
-  async function turn(options: { clientMessageId?: string; target?: string; parentRunId?: string | null; prompt?: string } = {}): Promise<string> {
+  async function turn(options: { clientMessageId?: string; target?: string; parentRunId?: string | null; prompt?: string; subChatId?: string } = {}): Promise<string> {
     const target = await h.port.resolveTarget({ kind: "project", targetId: "p-catalog" })
     const started = await h.port.start(target, { prompt: options.prompt ?? "что нового", clientMessageId: options.clientMessageId ?? `web-${runs.size}` })
     await new Promise((resolve) => { const t = setInterval(() => { if (!h.port.isActive(target.subChatId)) { clearInterval(t); resolve(null) } }, 5) })
-    runs.set(started.runId!, { id: started.runId!, chatId: CHAT, clientMessageId: options.clientMessageId ?? `web-${runs.size}`, target: options.target ?? "workspace", parentRunId: options.parentRunId ?? null })
+    runs.set(started.runId!, { id: started.runId!, subChatId: options.subChatId ?? target.subChatId, chatId: CHAT, clientMessageId: options.clientMessageId ?? `web-${runs.size}`, target: options.target ?? "workspace", parentRunId: options.parentRunId ?? null })
     return started.runId!
   }
   const ownerMessages = () => h.mock.sent(OWNER).length
@@ -65,6 +65,72 @@ describe.skipIf(SKIP)("ReplyMirror", () => {
   it("sends nothing while the switch is off", async () => {
     const before = ownerMessages()
     await mirror.onRunStatus({ runId: await turn(), status: "completed" })
+    expect(ownerMessages()).toBe(before)
+  })
+
+  it("the report of work asked in Telegram goes back with the switch off", async () => {
+    const before = ownerMessages()
+    await mirror.onRunStatus({ runId: await turn({ clientMessageId: "hub-notice:tg:n1:1" }), status: "completed" })
+    await mirror.onRunStatus({ runId: await turn({ clientMessageId: "hub-notice:n2:1" }), status: "completed" })
+    await h.gateway.bot.sender.idle()
+    expect(ownerMessages()).toBe(before + 1)
+  })
+
+  /** A forum group the owner allowed, one topic of which talks to the Hub in the conversation of the next turn. */
+  async function hubTopic(): Promise<{ key: string; subChatId: string }> {
+    const key = `${GROUP}:7`
+    const { subChatId } = await h.port.resolveTarget({ kind: "project", targetId: "p-catalog" })
+    for (const topicId of [null, 7]) h.store.upsertChat({ chatId: GROUP, topicId, title: "Команда", kind: "supergroup", now: 1 })
+    h.store.setChatAllowed(String(GROUP), true)
+    h.store.setBinding({ chatKey: key, kind: "hub", targetId: "hub", subChatId, projectId: null, updatedBy: String(OWNER), now: 1 })
+    return { key, subChatId }
+  }
+  const report = async (from: string, subChatId?: string) => {
+    await mirror.onRunStatus({ runId: await turn({ clientMessageId: `hub-notice:tg:${from}/n1:1`, ...(subChatId ? { subChatId } : {}) }), status: "completed" })
+    await h.gateway.bot.sender.idle()
+  }
+
+  it("the report of work asked in a group goes to that chat and thread, not to the owner", async () => {
+    const { key } = await hubTopic()
+    const before = ownerMessages()
+    await report(key)
+    expect(h.mock.sent(GROUP)).toHaveLength(1)
+    expect(h.mock.sent(GROUP)[0]).toMatchObject({ threadId: 7 })
+    expect(ownerMessages()).toBe(before)
+  })
+
+  it("goes to the owner when the group is no longer allowed, is unknown, or the report ran in another conversation", async () => {
+    const { key, subChatId } = await hubTopic()
+    let before = ownerMessages()
+    await report(key, "the-owners-own-conversation")
+    await report("-100999")
+    h.store.setChatAllowed(String(GROUP), false)
+    await report(key, subChatId)
+    expect(h.mock.sent(GROUP)).toHaveLength(0)
+    expect(ownerMessages()).toBe(before + 3)
+  })
+
+  it("the owner's own request never reaches a group, and a member's private chat gets no Hub report", async () => {
+    await hubTopic()
+    mirror.set(CHAT, true)
+    h.store.upsertChat({ chatId: MEMBER, topicId: null, title: "Анна", kind: "private", now: 1 })
+    const before = ownerMessages()
+    const member = h.mock.sent(MEMBER).length
+    await mirror.onRunStatus({ runId: await turn(), status: "completed" })
+    await report(String(MEMBER))
+    await h.gateway.bot.sender.idle()
+    expect(h.mock.sent(GROUP)).toHaveLength(0)
+    expect(h.mock.sent(MEMBER)).toHaveLength(member)
+    expect(ownerMessages()).toBe(before + 2)
+  })
+
+  it("an owner who asked in their private chat gets the report there, whoever was paired first", async () => {
+    await h.pair(3003, "owner", "Второй")
+    h.store.upsertChat({ chatId: 3003, topicId: null, title: "Второй", kind: "private", now: 1 })
+    const other = h.mock.sent(3003).length
+    const before = ownerMessages()
+    await report("3003")
+    expect(h.mock.sent(3003)).toHaveLength(other + 1)
     expect(ownerMessages()).toBe(before)
   })
 
@@ -218,7 +284,7 @@ describe.skipIf(SKIP)("the service and its run subscription", () => {
     service.setMirror(CHAT, true)
     const target = await port.resolveTarget({ kind: "project", targetId: "p-catalog" })
     const started = await port.start(target, { prompt: "привет", clientMessageId: "web-1" })
-    runs.set(started.runId!, { id: started.runId!, chatId: CHAT, clientMessageId: "web-1", target: "workspace", parentRunId: null })
+    runs.set(started.runId!, { id: started.runId!, subChatId: target.subChatId, chatId: CHAT, clientMessageId: "web-1", target: "workspace", parentRunId: null })
     await new Promise((resolve) => setTimeout(resolve, 80))
     listener!({ runId: started.runId!, status: "completed" })
     await mock.waitFor(() => mock.sent(OWNER).length === 2, 15000, "mirrored")

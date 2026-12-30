@@ -80,7 +80,7 @@ export interface UsageLimitsDeps {
   now: () => number
   publish: (channel: string, payload: unknown) => void
   describe: () => Promise<LimitsDescriptor[]>
-  estimate: (now: number) => Map<string, LimitEstimate>
+  estimate: (now: number) => Map<string, LimitEstimate> | Promise<Map<string, LimitEstimate>>
   /** JSON file for state and fired alerts; null keeps everything in memory. */
   statePath: string | null
   log?: (line: string) => void
@@ -251,16 +251,21 @@ export class UsageLimitsService {
     return windows.find((w) => w.kind === kind && !w.scope) ?? windows.find((w) => w.kind === kind) ?? null
   }
 
-  /** Every configured provider with its latest state, estimate and freshness. */
-  async overview(): Promise<LimitsOverview> {
-    const now = this.deps.now()
+  /**
+   * Every configured provider with its latest state, estimate and freshness.
+   * `estimate: false` for readers of the limits alone (the task scheduler): counting tokens reads run events.
+   */
+  async overview(options: { estimate?: boolean } = {}): Promise<LimitsOverview> {
     const descriptors = await this.refreshDescriptors()
     let estimates = new Map<string, LimitEstimate>()
-    try {
-      estimates = this.deps.estimate(now)
-    } catch (error) {
-      this.deps.log?.(`[limits] estimate failed: ${error instanceof Error ? error.message : String(error)}`)
+    if (options.estimate !== false) {
+      try {
+        estimates = await this.deps.estimate(this.deps.now())
+      } catch (error) {
+        this.deps.log?.(`[limits] estimate failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
     }
+    const now = this.deps.now()
     const providers: ProviderLimits[] = descriptors.map((descriptor) => {
       const stored = this.state.get(descriptor.key) ?? EMPTY()
       const windows = stored.windows

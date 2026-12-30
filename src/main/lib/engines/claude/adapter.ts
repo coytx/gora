@@ -29,10 +29,16 @@ import { getDatabase, getSqlite, subChats } from "../../db"
 import { isDemoMode, runDemoChild, runDemoEngineTurn } from "../../demo"
 import { resolveProjectPathFromWorktree } from "../../claude-config"
 import { isPrivateSession } from "../acp/codex-docker-mode"
-import { isLockedTurn } from "../../life/locked-turn"
+import { isLockedTurn, LOCKED_PROMPT_BLOCK } from "../../life/locked-turn"
+import { clearAcpTurnState, planAcpHubTurn, readAcpTurnState, unconfirmedTurnState, writeAcpTurnState } from "../../life/hub-acp-turn-state"
+import { buildHubSystemPrompt } from "../../life/hub-prompt"
+import { isHubChat } from "../../life/mcp-server"
+import { homeDefaultReasoning } from "../../models/turn-routing"
+import { HUB_HANDOFF_INLINE_CHARS } from "../../life/hub-session-rotation"
+import type { DeviceContext } from "../../../../shared/device-context"
 import { prepareClaudeMcpOptions } from "../../mcp-stdio-availability"
 import { assertProviderAvailable, getProviderRuntimeSecrets } from "../../provider-availability"
-import { engineTurnInputSchema, startEngineRun, type ChildTurn, type EngineAdapter, type EngineTurn } from "../../runs/engine"
+import { engineTurnInputSchema, startEngineRun, type ChildTurn, type EngineAdapter, type EngineTurn, type HubTurnContext } from "../../runs/engine"
 import { getRunRegistry, SubChatBusyError, type RunOutcome, type RunTarget } from "../../runs/registry"
 import {
   createManagedClaudeMcpServer,
@@ -48,13 +54,13 @@ import { loadEnabledHooks } from "../../gora-plugins/hooks/load"
 import { buildAgentsOptionWithBuiltins } from "../../trpc/routers/agent-utils"
 import { isLessonSubChat } from "../../voice/english-lesson"
 import { waitForAttempt } from "../../voice/pronunciation-log"
-import { replaceSubChatMessagesCas } from "../../workspace-intelligence/sub-chat-messages"
+import { transcripts } from "../../transcripts/store"
 import { childQuestionScope, clearPendingApprovals, createCanUseTool, createChildCanUseTool } from "./approvals"
 import { createChildDesignMcpServer, getProjectToolRole, PROJECT_MCP_SERVER_NAME, taskReportedInRun, taskWaitsForBackgroundJob } from "../../project-orchestrator/tools"
 import { awaitClaudeTailWake, backgroundFollowUpPrompt, hasAnyLiveClaudeTail, hasLiveClaudeTail, notifyBackgroundFollowUpStarted, noteBackgroundExit, taskTailWaitMs, watchClaudeTail, type BackgroundTaskNotice, type ClaudeStreamTail } from "./background-tail"
 import { closeOpenBackground, forgetOpenBackground, noteOpenBackground, restartFollowUpPrompt, takeOpenBackgrounds } from "./background-open"
 import { claudeThinkingOptions, prepareIsolatedConfigDir } from "./config"
-import { resolveClaudeTurnMcpServers } from "./mcp"
+import { hubHelperMcpServers, resolveClaudeTurnMcpServers } from "./mcp"
 import { buildClaudePrompt } from "./prompt"
 import { routingGuideForChat } from "../../subagents/policy-guide"
 import { buildDockerGuide } from "../../server-runtime/docker-guide"
@@ -105,6 +111,10 @@ export const claudeAdapter: EngineAdapter<ClaudeTurnInput, PreparedClaudeTurn> =
   cwdSource: "client",
   supportsLockedTurns: true,
   workspaceEngine: "claude",
+  // A turn about background work of the session resumes it, and nothing is started over while such work still
+  // runs. Nor on a lock-screen turn: it gets no tools to read the earlier conversation with.
+  hubRotation: (input) => input.backgroundWake || input.backgroundTasks?.length || hasAnyLiveClaudeTail(input.subChatId)
+    || isLockedTurn(input.deviceContext) ? null : "message",
   // Provider availability + runtime secrets are checked before the run is accepted.
   async prepare() {
     await assertProviderAvailable(CLAUDE_PROVIDER)
@@ -120,6 +130,43 @@ function sessionFileExists(cwd: string, owners: string[], sessionId: string): bo
   return owners.some((owner) => existsSync(path.join(getRuntime().host.paths.claudeSessions, owner, "projects", sanitizedCwd, `${sessionId}.jsonl`)))
 }
 
+/**
+ * What this Home turn has to say in its message: the CLI sends the system prompt of the session's start on every
+ * resume, so the digest, the recall, the personality, the phone rules and the lock rules go with the turn
+ * (hub-acp-turn-state.ts). Null when it cannot be planned: the full system prompt is used then.
+ */
+function planHubTurnSafely(subChatId: string, hub: HubTurnContext, session: { resume?: string; resumeSessionAt?: string }, deviceContext: DeviceContext | undefined, log: Logger) {
+  try {
+    // A session cut back to an earlier message (rollback) no longer holds what was told after it.
+    const prior = session.resume && !session.resumeSessionAt ? readAcpTurnState(subChatId) : null
+    const plan = planAcpHubTurn({
+      hub, sessionId: session.resume, fresh: !session.resume, deviceContext, prior, inMessage: true,
+      lockedRules: isLockedTurn(deviceContext) ? LOCKED_PROMPT_BLOCK : null,
+    })
+    if (plan.block && prior && prior.sessionId === session.resume) writeAcpTurnState(subChatId, unconfirmedTurnState(prior, plan.next))
+    return plan
+  } catch (error) {
+    log.warn("hub turn context unavailable:", error)
+    return null
+  }
+}
+
+/** The model answered, so its session holds what the turn told it. */
+function rememberHubTurn(subChatId: string, plan: ReturnType<typeof planHubTurnSafely>, sessionId: string | undefined, parts: any[], log: Logger): void {
+  if (!plan || !sessionId) return
+  try {
+    // A compaction summarised the earlier blocks away: the next turn says everything again.
+    if (parts.some((part) => part.type === "tool-Compact")) clearAcpTurnState(subChatId)
+    else writeAcpTurnState(subChatId, { ...plan.next, sessionId })
+  } catch (error) {
+    log.warn("failed to remember the hub turn context:", error)
+  }
+}
+
+/** A part only the model produces (not Gora's note of a background task or of a compaction). */
+const isModelPart = (part: { type?: string }) =>
+  part.type === "text" || part.type === "reasoning" || (part.type?.startsWith("tool-") === true && part.type !== "tool-BackgroundTask" && part.type !== "tool-Compact")
+
 async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTurn>): Promise<RunOutcome> {
   if (isDemoMode()) return runDemoEngineTurn(turn)
   const { input, run, scope, documentPrompt, hub, log } = turn
@@ -130,7 +177,12 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
   // The sink only refuses chunks once the run is closed, which cannot happen while the engine runs.
   // Where the first seconds of a turn go, in one line (spoken turns only: there every second is heard as silence).
   const stage = { voice: false, query: 0, ready: 0, word: 0 }
+  // Home's MCP servers that its helpers hold: still listed for the chat, so `@` can name one.
+  let helperServers: string[] = []
   const emit = (chunk: UIMessageChunk) => {
+    if (chunk.type === "session-init" && helperServers.length) {
+      chunk = { ...chunk, mcpServers: [...chunk.mcpServers, ...helperServers.map((name) => ({ name, status: "connected" as const }))] }
+    }
     mark(chunk)
     if (stage.voice && !stage.word) {
       const type = (chunk as { type?: string }).type
@@ -144,6 +196,7 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
   }
   const failed = (errorText: string): RunOutcome => ({ status: "failed", errorText })
   const hubChat = scope.hub || scope.document
+  const homeChat = scope.hub && !scope.document
   const historyEnabled = input.historyEnabled === true
   log.debug(`start mode=${input.mode} hub=${hubChat} document=${scope.document}`)
   // The CLI process has its own switch: cancelling the run ends it, and so can the turn itself
@@ -170,6 +223,7 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
       forceNewSession: input.forceNewSession,
       spill: handoffSpillFor(input.subChatId),
       note: transcript.historyNote,
+      ...(homeChat && { inlineChars: HUB_HANDOFF_INLINE_CHARS }),
       isSessionAvailable: (sessionId) => {
         const available = sessionFileExists(scope.cwd, [input.subChatId, input.chatId], sessionId)
         if (!available) log.info(`session ${sessionId} is not on this runtime; starting a new session with the chat history`)
@@ -191,7 +245,7 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
       for (const message of transcript.history) {
         if (message.metadata?.shouldForkResume) delete message.metadata.shouldForkResume
       }
-      replaceSubChatMessagesCas(getSqlite(), { subChatId: input.subChatId, expectedRevision: transcript.revision, messages: transcript.messages })
+      await transcripts().replaceCas({ subChatId: input.subChatId, expectedRevision: transcript.revision, messages: transcript.messages })
     }
 
     // ── Environment / config ───────────────────────────────────────────────
@@ -218,17 +272,21 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
 
     // ── MCP ────────────────────────────────────────────────────────────────
     const mcp = await resolveClaudeTurnMcpServers(turn, launch.model)
+    helperServers = mcp.helperServers
 
     // ── Prompt ─────────────────────────────────────────────────────────────
+    const hubTurn = hub && !documentPrompt ? planHubTurnSafely(input.subChatId, hub, sessionTurn.sessionOptions, input.deviceContext, log) : null
     const prompt = await buildClaudePrompt({
       prompt: input.prompt,
       cwd: scope.cwd,
       images: input.images,
       deviceContext: input.deviceContext,
       subChatId: input.subChatId,
-      history: sessionTurn.history,
+      // A session started over carries only the last exchanges (`forceNewSession` hands over no history).
+      history: sessionTurn.history || hub?.carryOver || "",
       hubChat,
-      hubSystemPrompt: documentPrompt ?? hub?.systemPrompt ?? null,
+      hubSystemPrompt: documentPrompt ?? (hubTurn ? buildHubSystemPrompt({ partsInTurn: true }) : hub?.systemPrompt ?? null),
+      hubTurnBlock: hubTurn?.block,
       documentPrompt,
       workspaceContext: await turn.workspaceContext(),
       blenderEnabled: "blender" in mcp.mcpServers,
@@ -245,9 +303,13 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
     // One path: a project task's own effort wins, else the chat's selection — one `--effort` at most.
     // A turn typed into a task chat with no selection of its own runs at the task's stored effort too.
     const custom = Boolean(turn.prepared.runtimeSecrets.customModel)
+    const capability = custom ? null : claudeModelReasoning(input.model)
+    // A typed Home turn nobody chose a level for starts lighter than the model's own default (turn-routing.ts).
+    const typedHome = homeChat && !isLockedTurn(input.deviceContext) && !prompt.voiceHubTurn
     const selection = taskEffortSelection(input.effort) ?? input.reasoning ?? taskChatReasoning(input.chatId, input.subChatId, CLAUDE_PROVIDER)
+      ?? (typedHome && input.maxThinkingTokens === undefined ? homeDefaultReasoning(capability) : undefined)
     const effort = claudeEffortOptions(custom ? null : selection, {
-      capability: custom ? null : claudeModelReasoning(input.model),
+      capability,
       quick: prompt.voiceHubTurn || isLockedTurn(input.deviceContext),
     })
     // The fan-out guide asks for helpers, so it goes with them.
@@ -280,7 +342,12 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
         // Final query cwd/env, after approved project > global > plugin and builtin/SDK merges.
         // Strict mode prevents CLI settings auto-reload.
         ...prepareClaudeMcpOptions(mcp.mcpServers, { cwd: scope.cwd, env: launch.env }),
-        env: prompt.voiceHubTurn ? { ...launch.env, ENABLE_TOOL_SEARCH: "false" } : launch.env,
+        env: {
+          ...launch.env,
+          ...(prompt.voiceHubTurn && { ENABLE_TOOL_SEARCH: "false" }),
+          // The CLI names every new session by sending its first message to the chat's model once more; Gora never reads it.
+          ...(homeChat && { CLAUDE_CODE_DISABLE_TERMINAL_TITLE: "1" }),
+        },
         // Load skills from project and user directories
         settingSources: ["project" as const, "user" as const],
         // Deny the naive secret reads of built-in tools, redact MCP tool output (secrets/hooks.ts).
@@ -342,7 +409,6 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
       turnStopped: () => stoppedForQuestion,
     })
     if (questionStopTimer) clearTimeout(questionStopTimer)
-    if (streamed.kind === "sdk-error") return failed(streamed.errorText)
     if (streamed.kind === "completed") tail = streamed.tail
     // A project task whose background job still runs is not finished: its run stays open (silent,
     // which both stall watchdogs allow for a live background task) until the job reports back. Any
@@ -381,13 +447,28 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
     // ── Persistence ────────────────────────────────────────────────────────
     const aborted = abortController.signal.aborted
     const checkpoint = historyEnabled && state.metadata.sdkMessageUuid ? String(state.metadata.sdkMessageUuid) : null
+    // Read before an error text is appended: it is not the model's.
+    const answered = state.currentText.trim() !== "" || state.parts.some(isModelPart)
     const savePartial = async (successful: boolean) => {
       flushAccumulatedText(state)
       if (state.parts.length === 0) return { persisted: false, interrupted: false }
-      return turn.saveAssistantMessage(
+      const saved = await turn.saveAssistantMessage(
         { id: crypto.randomUUID(), role: "assistant", parts: state.parts, metadata: state.metadata },
         { sessionId: state.metadata.sessionId ?? null, successful, aborted, checkpoint },
       )
+      if (saved.persisted && (answered || successful)) rememberHubTurn(input.subChatId, hubTurn, state.metadata.sessionId, state.parts, log)
+      return saved
+    }
+    if (streamed.kind === "sdk-error") {
+      flushAccumulatedText(state)
+      // Nothing was done: the run keeps the error in the chat by itself.
+      if (state.parts.length === 0) return failed(streamed.errorText)
+      // A usage limit or server error in the middle of a turn keeps the work and its session; the error follows the work.
+      state.parts.push({ type: "text", text: streamed.errorText })
+      state.metadata.resultSubtype = "error"
+      const saved = await savePartial(false)
+      if (saved.interrupted) return { status: "interrupted", errorText: "Database closed before the partial response could be saved" }
+      return { status: "failed", errorText: streamed.errorText, providerSessionId: state.metadata.sessionId ?? null }
     }
     if (streamed.kind === "stream-error") {
       // ALWAYS save accumulated parts (even on abort/error).
@@ -404,6 +485,7 @@ async function runClaudeTurn(turn: EngineTurn<ClaudeTurnInput, PreparedClaudeTur
     if (state.parts.length === 0) {
       // No assistant response: still record the session id of the turn.
       getDatabase().update(subChats).set({ sessionId: state.metadata.sessionId ?? null, updatedAt: new Date() }).where(eq(subChats.id, input.subChatId)).run()
+      if (streamed.completedSuccessfully && !aborted) rememberHubTurn(input.subChatId, hubTurn, state.metadata.sessionId, state.parts, log)
     }
     log.debug(`end reason=ok n=${state.chunkCount} last=${state.lastChunkType} t=${((Date.now() - startedAt) / 1000).toFixed(1)}s`)
     if (tail && !aborted) {
@@ -553,6 +635,10 @@ async function runClaudeChild(turn: ChildTurn): Promise<void> {
     const designMcp = input.managedParent && input.mode !== "plan"
       ? await createChildDesignMcpServer({ chatId: input.managedParent.chatId, subChatId: input.managedParent.subChatId, runId: input.runId })
       : null
+    // Home does not load external MCP servers itself (mcp.ts): its helpers do.
+    const homeServers = input.managedParent && isHubChat(input.managedParent.chatId)
+      ? await hubHelperMcpServers(input.cwd, input.runId, input.managedParent.chatId)
+      : {}
     const queryOptions = {
       prompt: input.prompt,
       options: {
@@ -565,6 +651,7 @@ async function runClaudeChild(turn: ChildTurn): Promise<void> {
         disallowedTools: claudeTurnDisallowedTools(input.managedParent ? getProjectToolRole(input.managedParent.chatId) : null),
         ...(input.managedParent && {
           mcpServers: {
+            ...prepareClaudeMcpOptions(homeServers, { cwd: input.cwd, env: launch.env }).mcpServers,
             [MANAGED_SUBAGENT_MCP_SERVER_NAME]: await createManagedClaudeMcpServer({
               parent: input.managedParent, provider: input.provider, model: input.model, cwd: input.cwd, mode: input.mode, signal,
             }),

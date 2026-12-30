@@ -780,7 +780,7 @@ describe.skipIf(!process.versions.electron)("RunRegistry (durable runs, fake eng
           sqlite.exec(`CREATE TEMP TRIGGER reject_all_run_appends BEFORE INSERT ON run_events
             WHEN NEW.run_id = '${run.runId}'
             BEGIN SELECT RAISE(ABORT, 'private SQL /fixture/path and CHUNK_CANARY'); END`)
-          run.sink.emit({ type: "text-delta", id: "never-durable", delta: "CHUNK_CANARY" })
+          run.sink.emit({ type: "reasoning-delta", id: "never-durable", delta: "CHUNK_CANARY" })
           await new Promise<void>(resolve => run.signal.addEventListener("abort", () => resolve(), { once: true }))
           return { status: "completed" }
         } finally { cleanupRan = true }
@@ -875,9 +875,9 @@ describe.skipIf(!process.versions.electron)("RunRegistry (durable runs, fake eng
         run.sink.emit({ type: "start" })
         await begin.opened
         sqlite.exec(`CREATE TEMP TRIGGER reject_parent_append BEFORE INSERT ON run_events
-          WHEN NEW.run_id = '${run.runId}' AND NEW.type = 'text-delta'
+          WHEN NEW.run_id = '${run.runId}' AND NEW.type = 'reasoning-delta'
           BEGIN SELECT RAISE(ABORT, 'injected parent append failure'); END`)
-        run.sink.emit({ type: "text-delta", id: "parent", delta: "not delivered" })
+        run.sink.emit({ type: "reasoning-delta", id: "parent", delta: "not delivered" })
         await new Promise<void>(resolve => run.signal.addEventListener("abort", () => resolve(), { once: true }))
         return { status: "completed" }
       } finally { parentCleaned = true }
@@ -944,14 +944,14 @@ describe.skipIf(!process.versions.electron)("RunRegistry (durable runs, fake eng
 
     const events = readEvents(started.runId)
     const textDeltas = events.filter((e) => e.type === "text-delta" && (e.chunk as { id: string }).id === "t")
-    expect(textDeltas).toHaveLength(10) // 1000 bytes / 100-byte flush bound
+    expect(textDeltas).toHaveLength(11) // the first piece at once, then 999 bytes / 100-byte flush bound
     expect(textDeltas.map((e) => (e.chunk as { delta: string }).delta).join("")).toBe("x".repeat(1000))
     const reasoning = events.filter((e) => e.type === "reasoning-delta")
     expect(reasoning).toHaveLength(1)
     expect((reasoning[0].chunk as { delta: string }).delta).toBe("think more")
     expect(events.map((e) => e.type)).toEqual([
       "text-start",
-      ...Array(10).fill("text-delta"),
+      ...Array(11).fill("text-delta"),
       "reasoning-delta",
       "text-delta",
       "text-end",
@@ -971,6 +971,7 @@ describe.skipIf(!process.versions.electron)("RunRegistry (durable runs, fake eng
       const engine = async (run: RunEngineContext): Promise<RunOutcome> => {
         run.sink.emit({ type: "text-delta", id: "t", delta: "a" })
         run.sink.emit({ type: "text-delta", id: "t", delta: "b" })
+        run.sink.emit({ type: "text-delta", id: "t", delta: "b2" })
         await g.opened
         run.sink.emit({ type: "text-delta", id: "t", delta: "c" })
         run.sink.emit({ type: "text-end", id: "t" }) // forces the flush of "c"
@@ -978,15 +979,16 @@ describe.skipIf(!process.versions.electron)("RunRegistry (durable runs, fake eng
       }
       const started = timed.start(spec({ engine }))
       await vi.advanceTimersByTimeAsync(0)
-      expect(readEvents(started.runId)).toEqual([])
+      // The first piece of the answer does not wait for the timer.
+      expect(readEvents(started.runId).map((e) => (e.chunk as { delta?: string }).delta)).toEqual(["a"])
       await vi.advanceTimersByTimeAsync(250)
-      expect(readEvents(started.runId).map((e) => (e.chunk as { delta?: string }).delta)).toEqual(["ab"])
+      expect(readEvents(started.runId).map((e) => (e.chunk as { delta?: string }).delta)).toEqual(["a", "bb2"])
       g.open()
       await vi.advanceTimersByTimeAsync(0)
       const finished = await timed.whenFinished(started.runId)
       expect(finished.status).toBe("completed")
-      expect(readEvents(started.runId).map((e) => e.type)).toEqual(["text-delta", "text-delta", "text-end", "finish"])
-      expect(readEvents(started.runId).map((e) => (e.chunk as { delta?: string }).delta)).toEqual(["ab", "c", undefined, undefined])
+      expect(readEvents(started.runId).map((e) => e.type)).toEqual(["text-delta", "text-delta", "text-delta", "text-end", "finish"])
+      expect(readEvents(started.runId).map((e) => (e.chunk as { delta?: string }).delta)).toEqual(["a", "bb2", "c", undefined, undefined])
     } finally {
       vi.useRealTimers()
     }

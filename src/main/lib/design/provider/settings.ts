@@ -9,7 +9,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { dataDir } from "../../gora-plugins/singletons"
 import { join } from "node:path"
 import { providerFileSchema, type ProviderFile } from "../../../../shared/plugin-ext"
-import { plainEntry, realRootOf, writeDesignAtomic } from "../store"
+import { plainEntry, realRootOf, withDesignLock, writeDesignAtomic } from "../store"
 
 /** Reads a small file under `.gora/design/` without following a link: null when it is not there. */
 export async function readDesignFile(root: string, rel: string, maxBytes = 2 * 1024 * 1024): Promise<Buffer | null> {
@@ -63,9 +63,9 @@ export async function readProvider(root: string): Promise<ProviderFile | null> {
 }
 
 export async function writeProvider(root: string, file: ProviderFile | null): Promise<void> {
-  if (file === null) { await rm(join(await realRootOf(root), ".gora", "design", "provider.json"), { force: true }); return }
+  if (file === null) { await withDesignLock(root, async () => rm(join(await realRootOf(root), ".gora", "design", "provider.json"), { force: true })); return }
   const valid = providerFileSchema.parse(file)
-  await writeDesignAtomic(root, "provider.json", `${JSON.stringify({ plugin: valid.plugin }, null, 2)}\n`, 4096)
+  await withDesignLock(root, () => writeDesignAtomic(root, "provider.json", `${JSON.stringify({ plugin: valid.plugin }, null, 2)}\n`, 4096))
   const key = await policyKey(root, valid.plugin)
   await locked(async () => {
     const all = await loadPolicies()

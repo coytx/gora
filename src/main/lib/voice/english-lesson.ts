@@ -20,6 +20,7 @@ import type { AttemptDecision } from "./pronunciation-attempt"
 import type { PronunciationResult } from "./pronunciation"
 import { recordLessonSummary } from "./pronunciation-log"
 import { DEFAULT_LESSON_LANGUAGE, LESSON_LANGUAGES, lessonLanguage, lessonLanguageLabel, lessonTag, type LessonLanguage } from "../../../shared/lesson-languages"
+import { transcriptsSync } from "../transcripts/store"
 
 export const ENGLISH_LESSON_NAME = "English"
 /** The owner's lesson sub-chat per language (English keeps its original key). */
@@ -116,7 +117,7 @@ export function openLesson(sqlite: Database.Database, input: { subChatId?: strin
     if (!hub) throw new Error(tm("srvVoice.errors.noHubChat"))
     subChatId = createId()
     const seconds = Math.floor(now / 1000)
-    sqlite.prepare(`INSERT INTO sub_chats (id, name, chat_id, mode, messages, created_at, updated_at) VALUES (?, ?, ?, 'agent', '[]', ?, ?)`)
+    sqlite.prepare(`INSERT INTO sub_chats (id, name, chat_id, mode, created_at, updated_at) VALUES (?, ?, ?, 'agent', ?, ?)`)
       .run(subChatId, lang.native, hub.id, seconds, seconds)
     row = { id: subChatId, chatId: hub.id, name: lang.native, kind: "hub" }
     created = true
@@ -163,15 +164,7 @@ export function repeatPhrases(messages: unknown[]): string[] {
 
 /** The current and previous phrase to repeat in a lesson sub-chat. */
 export function lessonTargets(sqlite: Database.Database, subChatId: string): { target: string | null; previous: string | null } {
-  const row = sqlite.prepare(`SELECT messages FROM sub_chats WHERE id = ?`).get(subChatId) as { messages?: string } | undefined
-  let messages: unknown[] = []
-  try {
-    const parsed = JSON.parse(row?.messages ?? "[]")
-    if (Array.isArray(parsed)) messages = parsed.slice(-40)
-  } catch {
-    // unreadable transcript: no targets
-  }
-  const phrases = repeatPhrases(messages)
+  const phrases = repeatPhrases(transcriptsSync(sqlite).tail(subChatId, 40))
   return { target: phrases.at(-1) ?? null, previous: phrases.at(-2) ?? null }
 }
 

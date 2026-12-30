@@ -13,8 +13,8 @@ import { createDockerOps, type DockerOps } from "./docker-ops"
 import { allocatePort, canBind, parsePortRange, portsInDockerPs } from "../../local-models/ports"
 import { kvRegistryStore as kvLocalModelsStore } from "../../local-models/registry"
 import { asFailure, StudioFailure } from "../errors"
-import { SERVER_ENGINE_SPECS, VOICE_SERVER_SPEC, SPEACHES_SPEC, SDCPP_SPEC, ENGINE_VOICE_SERVER } from "./catalog-data"
-import { AttachOpenAiAudioDriver } from "./drivers/attach-openai-audio"
+import { SERVER_ENGINE_SPECS, TINYASR_SPEC, VOICE_SERVER_SPEC, SPEACHES_SPEC, SDCPP_SPEC, ENGINE_TINYASR, ENGINE_VOICE_SERVER } from "./catalog-data"
+import { AttachOpenAiAudioDriver, attachBaseUrl } from "./drivers/attach-openai-audio"
 import { SdcppDriver } from "./drivers/docker-sdcpp"
 import { SpeachesDriver } from "./drivers/docker-speaches"
 import type { DriverDeps, EngineDriverExt, HostProbe } from "./drivers/types"
@@ -146,6 +146,7 @@ export function createStudioEngines(deps: StudioEnginesDeps): StudioEnginesLocal
         healthTimeoutMs: deps.healthTimeoutMs, healthPollMs: deps.healthPollMs, tmpDir: deps.tmpDir, fetchRelease: deps.fetchRelease, diskBudgetBytes: diskBudget, hfToken: deps.hfToken, reservedBytes,
       }
       const map = new Map<string, EngineDriverExt>()
+      if (attachBaseUrl(env, ENGINE_TINYASR)) map.set(TINYASR_SPEC.id, new AttachOpenAiAudioDriver(TINYASR_SPEC, { env, fetch, origins, registry }))
       map.set(VOICE_SERVER_SPEC.id, new AttachOpenAiAudioDriver(VOICE_SERVER_SPEC, { env, fetch, origins, registry }))
       map.set(SPEACHES_SPEC.id, new SpeachesDriver(SPEACHES_SPEC, common))
       map.set(SDCPP_SPEC.id, new SdcppDriver(SDCPP_SPEC, common))
@@ -337,7 +338,7 @@ export function createStudioEngines(deps: StudioEnginesDeps): StudioEnginesLocal
       for (const driver of all.values()) {
         if (!driver.spec.kinds.includes(kind)) continue
         if (driver.spec.runtime === "attach") {
-          if (registry.settings().voiceServerHidden) continue
+          if (driver.spec.id === ENGINE_VOICE_SERVER && registry.settings().voiceServerHidden) continue
           for (const m of await driver.discover().catch(() => [])) if (m.kind === kind) result.push(toStudioModel(driver.spec, m))
           continue
         }

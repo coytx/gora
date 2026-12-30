@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { LIMITS_ALERT_CHANNEL, LIMITS_CHANGED_CHANNEL, type LimitAlert, type LimitEstimate, type LimitsOverview } from "../../../../shared/usage-limits"
-import { estimateUsageByProvider } from "../estimate"
+import { createUsageEstimator, ESTIMATE_TTL_MS, estimateUsageByProvider } from "../estimate"
 import { UsageLimitsService, type LimitsDescriptor } from "../service"
 
 const NOW = Date.UTC(2026, 10, 9, 9, 0)
@@ -177,15 +177,30 @@ describe("token estimate", () => {
       { id: "r3", payload: "not json" },
     ]
     const sqlite = {
-      prepare: (sql: string) => ({
-        all: () => sql.includes("COUNT(*)")
-          ? [{ provider: "claude-code", n: 2 }, { provider: "codex", n: 1 }]
-          : events.map((e) => ({ ...e, provider: runs.find((r) => r.id === e.id)!.provider, createdAt: runs.find((r) => r.id === e.id)!.createdAt })),
+      prepare: () => ({
+        all: () => runs.map((run) => ({ ...run, status: "completed" })),
+        // Newest first, as the query asks.
+        iterate: (runId?: unknown) => events.filter((e) => e.id === runId).reverse(),
       }),
     }
     const estimate = estimateUsageByProvider(sqlite, NOW)
     expect(estimate.get("claude-code")).toMatchObject({ tokens5h: 1200, tokensWeek: 4200, costUsdWeek: 1.75, runsWeek: 2 })
     expect(estimate.get("codex")).toMatchObject({ tokens5h: 500, tokensWeek: 500, costUsdWeek: null, runsWeek: 1 })
+  })
+
+  it("is kept for a few minutes, reads a finished run once, and is not computed for the limits alone", async () => {
+    const reads: unknown[] = []
+    const runs = [{ id: "done", provider: "codex", status: "completed", createdAt: NOW }, { id: "live", provider: "codex", status: "running", createdAt: NOW }]
+    const estimate = createUsageEstimator(() => ({ prepare: () => ({ all: () => runs, iterate: (runId?: unknown) => { reads.push(runId); return [] } }) }))
+    await estimate(NOW)
+    await estimate(NOW + ESTIMATE_TTL_MS - 1)
+    expect(reads).toEqual(["done", "live"])
+    await estimate(NOW + ESTIMATE_TTL_MS)
+    expect(reads).toEqual(["done", "live", "live"])
+
+    const service = new UsageLimitsService({ now: () => NOW, publish: () => {}, describe: async () => [], estimate: () => { throw new Error("not asked") }, statePath: null, log: (line) => reads.push(line) })
+    await service.overview({ estimate: false })
+    expect(reads).toHaveLength(3)
   })
 })
 

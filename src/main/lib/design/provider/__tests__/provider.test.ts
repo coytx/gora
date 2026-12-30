@@ -225,6 +225,13 @@ describe("jobs: the server polls, not a chat turn", () => {
     const id = newGenId(); await writeMeta(root, id, meta()); jobs.ensure(root, id, "juice"); await jobs.idle(root, id)
     expect((await readMeta(root, id))!.state).toBe("ready")
   })
+  it("a status call that keeps failing times out as well", async () => {
+    const provider = fakeProvider()
+    provider.status = async () => { throw new Error("unknown generation") }
+    const jobs = jobsWith(provider)
+    const id = newGenId(); await writeMeta(root, id, meta({ createdAt: clock - 16 * 60_000 })); jobs.ensure(root, id, "juice"); await jobs.idle(root, id)
+    expect(await readMeta(root, id)).toMatchObject({ state: "failed", error: "timed out" })
+  })
   it("a plugin that is off for now stops the poller but leaves the paid result recoverable", async () => {
     const jobs = createDesignJobs({ provider: async () => null, capture, intervalMs: 5, now: () => clock })
     const id = newGenId(); await writeMeta(root, id, meta()); jobs.ensure(root, id, "juice"); await jobs.idle(root, id)

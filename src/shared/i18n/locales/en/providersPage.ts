@@ -164,7 +164,7 @@ export const providersPage: Messages<typeof ru> = {
   },
   onboarding: {
     title: "Connect your AI",
-    subtitle: "Sign in or add a key for any provider. You can connect more later in Settings → Providers.",
+    subtitle: "Sign in or add a key for any provider. You can connect more later in Settings → Providers and limits.",
     needProvider: "Connect a provider to continue",
     continueWith: "Continue with {providers}",
     orServer: "Or work through your own Gora server: the providers live there.",
@@ -172,7 +172,7 @@ export const providersPage: Messages<typeof ru> = {
     serverTitle: "Connect to a server",
     close: "Close",
     skip: "Skip for now",
-    skipHint: "Without a provider chats do not answer. You can connect one at any time in Settings → Providers.",
+    skipHint: "Without a provider chats do not answer. You can connect one at any time in Settings → Providers and limits.",
   },
   secretStorage: {
     title: "No system key storage",

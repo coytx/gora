@@ -56,6 +56,14 @@ describe("reminders service", () => {
     expect(() => service.create({ title: "x", dueAt: clock, recurrence: "FREQ=HOURLY" })).toThrow()
   })
 
+  it("keeps the day of the month after a short month, until the owner moves the date", () => {
+    const rent = service.create({ title: "Аренда", dueAt: at("2027-01-31T10:00:00Z"), timeZone: "UTC", recurrence: "monthly" })
+    expect(service.complete(rent.id).dueAt.toISOString()).toBe("2027-02-28T10:00:00.000Z")
+    expect(service.complete(rent.id).dueAt.toISOString()).toBe("2027-03-31T10:00:00.000Z")
+    service.update({ id: rent.id, dueAt: at("2027-04-15T10:00:00Z") })
+    expect(service.complete(rent.id).dueAt.toISOString()).toBe("2027-05-15T10:00:00.000Z")
+  })
+
   it("feeds upcoming notifications from reminders, snoozes and calendar alerts", () => {
     const once = service.create({ title: "Врач", dueAt: at("2026-10-23T12:00:00Z") })
     const daily = service.create({ title: "Вода", dueAt: at("2026-10-23T10:00:00Z"), recurrence: "daily", timeZone: "UTC" })

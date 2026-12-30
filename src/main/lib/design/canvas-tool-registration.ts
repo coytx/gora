@@ -4,7 +4,8 @@ import { tool as aiTool } from "ai"
 import { z } from "zod"
 import type { ProjectToolContextLike } from "../structure/tool-run"
 import { CANVAS_TOOL_NAME, canvasDescriptionFor, canvasShapeFor } from "./canvas-tool-definitions"
-import { runCanvasTool, type CanvasToolDeps } from "./canvas-tool-run"
+import { runCanvasAnswer, type CanvasToolDeps } from "./canvas-tool-run"
+import { ReadyAnswer } from "./canvas-native"
 import { designToolEnabledForChat } from "./tool-registration"
 import type { DesignRole } from "./tool-definitions"
 import { designPluginAcpTools, designPluginMcpTools } from "./provider/design-plugin-tool"
@@ -20,7 +21,8 @@ type Block = { type: "text"; text: string } | { type: "image"; data: string; mim
  * (Codex, Kimi) take image blocks in a tool result; an OpenAI-compatible API agent would get the base64 as text, so it gets the path and a
  * note instead (`images: false`). The path is in the answer in every case: the fallback for a model that cannot see.
  */
-export async function canvasContent(result: Record<string, unknown>, images: boolean) {
+export async function canvasContent(result: Record<string, unknown> | ReadyAnswer, images: boolean) {
+  if (result instanceof ReadyAnswer) return { content: [{ type: "text" as const, text: result.text }] as Block[], ...(result.ok ? {} : { isError: true }) }
   const shots = (result.shots ?? []) as Array<{ path?: string }>
   const blocks: Block[] = []
   let total = 0
@@ -51,7 +53,7 @@ export function canvasMcpTools(tool: (...args: any[]) => unknown, context: Proje
   if (!active(context, role, deps)) return []
   const lite = deps?.short === true
   // The design plugin's tool rides with the canvas: it exists only where a plugin is attached to the project.
-  return [tool(CANVAS_TOOL_NAME, canvasDescriptionFor(lite), canvasShapeFor(lite), async (args: unknown) => canvasContent(await runCanvasTool(args, context, role, deps), true)), ...designPluginMcpTools(tool, context, role, deps)]
+  return [tool(CANVAS_TOOL_NAME, canvasDescriptionFor(lite), canvasShapeFor(lite), async (args: unknown) => canvasContent(await runCanvasAnswer(args, context, role, deps), true)), ...designPluginMcpTools(tool, context, role, deps)]
 }
 
 /** AI SDK tools for ACP engines, Codex and API agents; empty when there is no role or the toggle is off. */
@@ -62,7 +64,7 @@ export function canvasAcpTools(context: ProjectToolContextLike, role: DesignRole
     [CANVAS_TOOL_NAME]: aiTool({
       description: canvasDescriptionFor(lite),
       inputSchema: z.object(canvasShapeFor(lite)),
-      execute: async (args: unknown) => canvasContent(await runCanvasTool(args, context, role, deps), !lite),
+      execute: async (args: unknown) => canvasContent(await runCanvasAnswer(args, context, role, deps), !lite),
     }),
     ...designPluginAcpTools(context, role, deps),
   }

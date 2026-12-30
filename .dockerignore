@@ -1,0 +1,6 @@
+# The build context of deploy/server/Dockerfile. deploy.sh builds from a `git archive`; this is for a build in a
+# checkout, where the Rust build outputs of native/ are gigabytes and the image builds its own.
+native/target
+native/**/target
+native/crates/web/pkg
+native/**/._*

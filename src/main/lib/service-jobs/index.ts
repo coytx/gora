@@ -16,7 +16,7 @@ import { slotKeyOf } from "../project-orchestrator/slot-key"
 import { resolveChatRoot } from "../project-run-guide"
 import { getRunRegistry, hashRunRequest } from "../runs/registry"
 import { subagentActivityRegistry } from "../subagents/activity-registry"
-import { appendSubChatMessages, readSubChatMessageState, replaceSubChatMessagesCas, SubChatMessageRevisionConflictError } from "../workspace-intelligence/sub-chat-messages"
+import { SubChatMessageRevisionConflictError, transcriptsSync } from "../transcripts/store"
 import type { ServiceJobNote, StartServiceJobInput, StartServiceJobResult } from "../../../shared/service-jobs"
 import { createServiceJobs, replaceNoteInMessages, type ServiceJobDeps, type ServiceJobs } from "./service"
 
@@ -58,10 +58,10 @@ function patchNoteInTranscript(subChatId: string, noteId: string, note: ServiceJ
   const sqlite = getSqlite()
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      const state = readSubChatMessageState(sqlite, subChatId)
+      const state = transcriptsSync(sqlite).read(subChatId)
       const messages = replaceNoteInMessages(state.messages, noteId, note, text)
       if (!messages) return false
-      replaceSubChatMessagesCas(sqlite, { subChatId, expectedRevision: state.revision, messages })
+      transcriptsSync(sqlite).replaceCas({ subChatId, expectedRevision: state.revision, messages })
       return true
     } catch (error) {
       if (!(error instanceof SubChatMessageRevisionConflictError)) {
@@ -129,7 +129,7 @@ const deps: ServiceJobDeps = {
   },
   appendNote: (subChatId, message) => {
     try {
-      return appendSubChatMessages(getSqlite(), { subChatId, messages: [message], returnMessages: false }).appended > 0
+      return transcriptsSync(getSqlite()).append({ subChatId, messages: [message], returnMessages: false }).appended > 0
     } catch (error) {
       console.warn("[service-jobs] note not written:", error instanceof Error ? error.message : error)
       return false

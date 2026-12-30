@@ -1,7 +1,7 @@
 /**
  * «Настройки проекта»: a compact panel with the settings the owner changes most, opened in place from the sidebar's
  * project menu and from the header's «Проект ⌄» list, without a trip to Settings. Name and icon, pinned, finished work
- * straight into the site, «Структура бэкенда», private, and the project's automations. Every control is the one the full settings use (the same
+ * straight into the site, «Структура бэкенда», private, GitHub, and the project's automations. Every control is the one the full settings use (the same
  * queries and mutations); «Открыть все настройки» leads to the rest.
  */
 import { useAtom, useAtomValue, useSetAtom } from "jotai"
@@ -22,6 +22,9 @@ import { useMirrorProject } from "../mac-mirror/use-mirror-projects"
 import { isPrivateProject } from "../project-orchestrator/project-visibility"
 import { requestSettingsExit } from "../settings/settings-editing"
 import { openSettingsRouteAtom } from "../settings/settings-state"
+import { openProjectPublish } from "../project-publish/publish-state"
+import { useProjectRepo } from "../project-publish/use-project-repo"
+import { useIsOwner } from "../structure/design/build/use-owner"
 import { useProjectPins } from "./project-pins"
 import { projectQuickSettingsAtom } from "./project-quick-settings-state"
 import { useAutoApply, useChangeProjectVisibility, useStructureMode, useSystemAgentsMode } from "./project-settings-hooks"
@@ -77,6 +80,9 @@ function QuickSettingsBody({ projectId, onClose }: { projectId: string; onClose:
   const autoApply = useAutoApply(projectId)
   const agents = useSystemAgentsMode(projectId)
   const changeVisibility = useChangeProjectVisibility()
+  const isOwner = useIsOwner()
+  const record = project.data?.gitOwner && project.data.gitRepo ? `${project.data.gitOwner}/${project.data.gitRepo}` : null
+  const repo = useProjectRepo(projectId, { fullName: record, service: null, webUrl: null }, isOwner)
   const mirror = useMirrorProject(projectId)
   const rename = trpc.projects.rename.useMutation()
   const uploadIcon = trpc.projects.uploadIcon.useMutation()
@@ -184,6 +190,20 @@ function QuickSettingsBody({ projectId, onClose }: { projectId: string; onClose:
           <MacMirrorBadge projectId={projectId} />
         </div>
       ) : null}
+      {isOwner && project.data && (
+        <button
+          type="button"
+          data-testid="quick-github"
+          onClick={() => { onClose(); openProjectPublish(projectId) }}
+          className="mx-3 mt-2 flex min-h-[44px] items-center gap-3 rounded-[14px] bg-foreground/[.04] px-3 py-2 text-left transition-colors duration-150 hover:bg-foreground/[.07] focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-caption text-foreground">{t("githubAuth.title")}</span>
+            <span className="block truncate text-meta text-muted-foreground">{repo.fullName ?? t("publish.entry.notPublished")}</span>
+          </span>
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </button>
+      )}
       <ProjectAutomationsRow projectId={projectId} onOpen={onClose} />
       <div className="flex items-center gap-2 px-3 pb-3 pt-2.5">
         <button

@@ -37,7 +37,7 @@ describe("view data", () => {
     await executeVerify({ checks: ["typecheck"] }, scope)
     await executeVerify({ checks: ["typecheck"] }, scope)
     await executeVerify({ checks: ["e2e"] }, scope)
-    const ov = buildOverview(profileRoot, "p1", root)
+    const ov = await buildOverview(profileRoot, "p1", root)
     const by = Object.fromEntries(ov.rows.map((r) => [r.id, r]))
     expect(by.typecheck).toMatchObject({ status: "pass", hits: 1, defined: true })
     expect(by.e2e).toMatchObject({ status: "fail" })
@@ -46,10 +46,10 @@ describe("view data", () => {
     expect(ov.rows[0]!.id).toBe("e2e") // failures first
     expect(ov.stats.hits).toBe(1)
     expect(ov.hasChecksFile).toBe(true)
-    expect(readEvidenceTail(profileRoot, "p1", root, by.typecheck!.runId!)).toContain("tsc ok")
-    expect(readEvidenceTail(profileRoot, "p1", root, "../../etc/passwd")).toBeNull()
-    expect(buildOverview(profileRoot, "other-project", null).rows).toEqual([])
+    expect(await readEvidenceTail(profileRoot, "p1", root, by.typecheck!.runId!)).toContain("tsc ok")
+    expect(await readEvidenceTail(profileRoot, "p1", root, "../../etc/passwd")).toBeNull()
+    expect((await buildOverview(profileRoot, "other-project", null)).rows).toEqual([])
     put(root, "src/a.ts", "2\n")
-    expect(buildOverview(profileRoot, "p1", root).rows.find((r) => r.id === "typecheck")!.status).toBe("pass") // HEAD did not move; inputs are judged by `verify`, the view says so by commit
+    expect((await buildOverview(profileRoot, "p1", root)).rows.find((r) => r.id === "typecheck")!.status).toBe("pass") // HEAD did not move; inputs are judged by `verify`, the view says so by commit
   })
 })

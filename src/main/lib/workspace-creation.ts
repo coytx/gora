@@ -25,6 +25,7 @@ import { isCustomAcpProviderId } from "../../shared/custom-acp"
 import { isOpenAICompatibleProviderId } from "../../shared/openai-compatible"
 import { agentOriginSchema } from "../../shared/agent-origin"
 import { assertProviderAvailable } from "./provider-availability"
+import { transcripts, transcriptsSync } from "./transcripts/store"
 
 export const WORKSPACE_CHANGED_CHANNEL = "workspace:changed"
 export const CHAT_KIND_WORKSPACE = "workspace"
@@ -277,12 +278,7 @@ async function createWorkspaceChatInternal(
           "An archived chat already uses this creation key. Restore it or retry with a new idempotencyKey.",
         )
       }
-      const existingSubChats = db
-        .select()
-        .from(subChats)
-        .where(eq(subChats.chatId, existing.id))
-        .orderBy(subChats.createdAt)
-        .all()
+      const existingSubChats = await transcripts().rowsOfChat(existing.id, "created")
       const visible = db
         .select({ id: chats.id })
         .from(chats)
@@ -329,17 +325,13 @@ async function createWorkspaceChatInternal(
       })
       .returning()
       .get()
-    subChat = tx
-      .insert(subChats)
-      .values({
-        chatId: chat.id,
-        mode: input.mode,
-        provider: submittedProvider,
-        model: input.model ?? null,
-        messages: buildInitialMessages(input, submittedProvider),
-      })
-      .returning()
-      .get()
+    subChat = transcriptsSync().create({
+      chatId: chat.id,
+      mode: input.mode,
+      provider: submittedProvider,
+      model: input.model ?? null,
+      messages: buildInitialMessages(input, submittedProvider),
+    }, tx)
   })
 
   let worktreeResult: {

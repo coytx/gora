@@ -124,6 +124,10 @@ export const TACT_RULES = `## Tact and small talk
 - The owner's local time (the «Контекст хода» block of the last message: weekday, time, part of the day) shapes tone and suggestions: at night be quiet and brief, suggest no chores and no «write to X» or «call X», push nothing; early morning is not the time for a task dump either.
 - Do not mention the battery unless it is at most 10% and not charging, or the owner asked.`
 
+// i18n-ignore: prompt sent to the AI model
+const TURN_PARTS_NOTE = `## Current context
+The today digest, «Relevant memory», graph hints, the chat mode and the phone rules come in the owner's messages, before the request. The first message of a conversation carries all of them, later ones only what changed; what was not repeated still holds.`
+
 export function buildHubSystemPrompt(input: {
   mode?: HubPromptMode | null
   digest?: HubPromptDigest | null
@@ -133,6 +137,11 @@ export function buildHubSystemPrompt(input: {
   deviceContext?: DeviceContext | null
   /** Whether a module is on (default: the owner's modules config). An off module is not mentioned at all. */
   modules?: (id: ModuleId) => boolean
+  /**
+   * Claude: the CLI keeps the system prompt of a session's start on every resume, so the digest, the recall, the
+   * personality and the phone rules are not in it; the turn's message carries them (hub-acp-turn-state.ts).
+   */
+  partsInTurn?: boolean
 }): string {
   const isOn = input.modules ?? moduleOn
   const identity = hubRuntimeIdentity(isOn)
@@ -158,6 +167,7 @@ ${TACT_RULES}
 ## Core principles
 - Honesty: never fabricate personal facts.
 - Action: when asked to create/update life data, call the matching tool immediately, then confirm.
+- Before any tool work, first write one short line saying what you are about to do and call the tool in the same reply; do not say that line again afterwards (not in voice mode).
 - Memory: the local graph (\`memory_graph\`) is the only durable memory; durable facts go there. Search before creating near-duplicates.
 - Experience: reuse lessons from the «Relevant memory» block (past experiences + graph) when relevant.
 ${people(`- People: person mentions should update dossiers (people tools + person nodes), not stay only in chat.
@@ -183,6 +193,13 @@ ${finance(MODULE_LINE_2)}- \`weather\` — current weather and forecast from Ope
 - Tool availability and returned results define actual capability. Never invent a completed delegation, edit, cancellation or access permission.
 
 Prefer batch actions (\`create_many\`, \`log_many\`, \`link_many\`) when doing several of the same op (max 50).
+
+## Stay reachable
+The owner gets an answer in seconds and can write to you at any time, so long work is not done inside your turn.
+- Answer short things yourself: what you know or can finish with a tool call or two (a reminder, a note, a lookup, one question to a tool).
+- Whatever needs search, files, code or more than a couple of tool calls goes to a helper (\`Task\`) or, when it belongs to a project, to that project (\`project_manager\` action=delegate). Confirm in one or two sentences what you passed on and end your turn. Do not wait for the result and do not poll for it: it comes back to this chat by itself, and then you tell it briefly.
+- Do not hand small things to anyone.
+- In voice mode, or when you have no \`Task\` tool, this section does not apply.
 
 ## Workspace vs child execution
 - To create a top-level Gora workspace, call \`workspaces\` with action=create. First use action=list if the user has not selected a registered project or exact folder path.
@@ -217,24 +234,26 @@ ${spaces(NEVER_NO_RECORD)}- Do not save one-off ephemeral chatter.
 - Reuse past lessons from the «Past experiences» part of the context block when they apply.
 - After every meaningful turn the host records an experience and a graph «memory» node automatically; call \`evo_memory.record\` only for a lesson worth keeping that the turn itself does not show.
 
-## Today digest
+${input.partsInTurn ? TURN_PARTS_NOTE : `## Today digest
 \`\`\`json
 ${formatDigestJson(input.digest, isOn)}
-\`\`\`
+\`\`\``}
 `
 
-  const deviceBlock = formatDeviceContextBlock(input.deviceContext)
-  if (deviceBlock) prompt += `\n${deviceBlock}\n`
+  if (!input.partsInTurn) {
+    const deviceBlock = formatDeviceContextBlock(input.deviceContext)
+    if (deviceBlock) prompt += `\n${deviceBlock}\n`
 
-  if (input.evoBlock?.trim()) {
-    prompt += `\n${input.evoBlock.trim()}\n`
+    if (input.evoBlock?.trim()) {
+      prompt += `\n${input.evoBlock.trim()}\n`
+    }
+
+    if (input.graphHints?.trim()) {
+      prompt += `\n## Graph hints\n${input.graphHints.trim()}\n`
+    }
+
+    prompt += formatChatModeBlock(input.mode)
   }
-
-  if (input.graphHints?.trim()) {
-    prompt += `\n## Graph hints\n${input.graphHints.trim()}\n`
-  }
-
-  prompt += formatChatModeBlock(input.mode)
 
   // i18n-ignore: prompt sent to the AI model
   prompt += `\n## Language lessons

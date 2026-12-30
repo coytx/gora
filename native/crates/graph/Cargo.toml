@@ -1,0 +1,17 @@
+[package]
+name = "gora-graph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+# float_roundtrip: numbers must read as JSON.parse reads them, or coordinates come out a unit in the last place off
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+gora-jsval.workspace = true
+indexmap = { version = "2", features = ["serde"] }
+# pow and log as fdlibm computes them (what V8 uses), the same natively and in wasm
+libm = "0.2"
+# String.prototype.localeCompare
+icu_collator = "2"
+icu_locale_core = "2"

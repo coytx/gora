@@ -4,10 +4,13 @@ import { ChevronDown, ChevronRight, Database, Key, Link2 } from "../../icons/gor
 import { useT } from "../../lib/i18n"
 import { cn } from "../../lib/utils"
 import { buildErModel, groupTables, LARGE_DATA, shownEdges, type ErModel, type ErTable } from "./structure-er-model"
-import { absoluteRects, labelBox, layoutStructure, type LayoutResult, type LayoutSpecNode, type Pt } from "./canvas/layout"
-import { GRID_COL_GAP, GRID_ROW_GAP, layoutGrid } from "./canvas/grid"
+import { absoluteRects, labelBox, type LayoutSpecNode, type Pt } from "./canvas/layout"
+import { GRID_COL_GAP, GRID_ROW_GAP } from "./canvas/grid"
 import { aspectOf, CONTROLS_STRIP, framed, GraphCanvas, usePanelSize, type PlacedEdge, type PlacedNode } from "./canvas/graph-canvas"
-import { routeAround } from "./canvas/route"
+import { TS_LAYOUTS } from "./canvas/engines"
+import type { LayoutJob } from "./canvas/layout-job"
+import { useLayout } from "../../lib/native-core/use-layout"
+import { routeLines } from "./native-layouts"
 import { OWNER_STATUS_STYLE } from "./structure-style"
 
 const TABLE_W = 220
@@ -232,8 +235,9 @@ export function StructureData({ items, selectedKey, onSelect, search, units, res
   )
   // A new drawing is fitted (another schema, a filter, a panel of another size); a frame that opens or a table that shows its fields is not
   const fitSignature = useMemo(() => `${model.tables.map((t) => t.key).join("|")}#${model.edges.length}#${frames.length}@${size ? `${size.w}x${size.h}` : ""}`, [model, frames, size])
-  const laid = useMemo(() => {
-    if (!size) return null
+  // What the layout is made from: while a new one is on its way (see use-layout) the drawing on screen keeps all of it
+  const next = { model, frames, frameOf, groups, groupOf, shownOpen, open, lines, large, size, fitSignature }
+  const jobOf = ({ model, frames, frameOf, groups, groupOf, shownOpen, open, lines, large, size }: typeof next): LayoutJob & { nodes: LayoutSpecNode[] } => {
     const box = (t: ErTable): LayoutSpecNode => ({ id: t.key, w: TABLE_W, h: tableHeight(t, open.has(t.key)) })
     const byKey = new Map(model.tables.map((t) => [t.key, t]))
     const tile = (id: string): LayoutSpecNode => ({ id, w: TABLE_W, h: HEAD_H })
@@ -248,38 +252,39 @@ export function StructureData({ items, selectedKey, onSelect, search, units, res
           ...frames.map((f) => ({ id: unitFrameId(f.unit.key), w: 0, h: 0, children: f.tables.map((key) => box(byKey.get(key)!)) })),
           ...model.tables.filter((t) => !frameOf.has(t.key)).map(box),
         ]
-    const started = performance.now()
-    let result: LayoutResult
-    if (large) result = layoutGrid(nodes, { width: size.w - 32, height: size.h - CONTROLS_STRIP - 32 })
-    else {
-      // Every line gets room at its card for what it may say (a count, or the column of the key on hover)
-      const edges = lines.map((e) => {
-        const said = e.count !== undefined ? t("structure.summary.links", { count: e.count }) : (e.column ?? "")
-        const label = said ? labelBox(said) : null
-        return { id: e.id, from: e.from, to: e.to, ...(label ? { label: { w: label.w, h: label.h, text: label.text } } : {}) }
-      })
-      // Every schema is wrapped toward the panel's shape
-      result = layoutStructure(nodes, edges, { aspect: aspectOf(size) })
-    }
-    return { nodes, result, ms: performance.now() - started }
-    // model and open are folded into the signature
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature])
+    const room = { width: size!.w - 32, height: size!.h - CONTROLS_STRIP - 32 }
+    if (large) return { nodes, grid: nodes, room }
+    // Every line gets room at its card for what it may say (a count, or the column of the key on hover)
+    const edges = lines.map((e) => {
+      const said = e.count !== undefined ? t("structure.summary.links", { count: e.count }) : (e.column ?? "")
+      const label = said ? labelBox(said) : null
+      return { id: e.id, from: e.from, to: e.to, ...(label ? { label: { w: label.w, h: label.h, text: label.text } } : {}) }
+    })
+    // Every schema is wrapped toward the panel's shape
+    return { nodes, lines: { nodes, edges, aspect: aspectOf(size!) }, room }
+  }
+  // model and open are folded into the signature
+  const { laid, inputs: drawing } = useLayout(size ? signature : null, next, jobOf, TS_LAYOUTS)
   useEffect(() => { if (laid && frame.current) frame.current.dataset.layoutMs = laid.ms.toFixed(1) }, [laid])
   const ready = laid?.result ?? null
+  // the boxes of the big schema, to route around: once per layout
+  const boxes = useMemo(() => (laid && laid.inputs.large ? absoluteRects(jobOf(laid.inputs).nodes, laid.result) : null), [laid]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Everything from here on draws the layout on screen, so it reads what that layout was made from (the current values unless a new
+  // layout is still on its way)
+  const shown = drawing
 
   // A big schema: the references of what the pointer is on, else the few there are; routed around the tiles
-  const looked = large && hovered !== null ? lines.filter((e) => e.from === hovered || e.to === hovered).sort((a, b) => (b.count ?? 1) - (a.count ?? 1)).slice(0, MAX_CARD_LINES) : []
+  const looked = shown.large && hovered !== null ? shown.lines.filter((e) => e.from === hovered || e.to === hovered).sort((a, b) => (b.count ?? 1) - (a.count ?? 1)).slice(0, MAX_CARD_LINES) : []
   const lookedKey = looked.map((e) => e.id).join("|")
   const routed = useMemo(() => {
-    if (!laid || !large) return null
-    const drawn = looked.length ? looked : lines.length <= REST_LINES ? lines : []
+    if (!boxes) return null
+    const drawn = looked.length ? looked : shown.lines.length <= REST_LINES ? shown.lines : []
     if (!drawn.length) return { drawn, routes: new Map<string, Pt[]>() }
-    const { rects, containers } = absoluteRects(laid.nodes, laid.result)
-    return { drawn, routes: routeAround(rects, containers, drawn, { streetX: GRID_COL_GAP / 2, streetY: GRID_ROW_GAP / 2, apart: !looked.length }) }
+    return { drawn, routes: routeLines(boxes.rects, boxes.containers, drawn, { streetX: GRID_COL_GAP / 2, streetY: GRID_ROW_GAP / 2, apart: !looked.length }) }
     // `looked` follows its key
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laid, large, lookedKey, lines])
+  }, [boxes, lookedKey, shown.lines])
   const said = useMemo(() => {
     const out = new Map<string, string>()
     for (const e of looked) {
@@ -299,6 +304,7 @@ export function StructureData({ items, selectedKey, onSelect, search, units, res
 
   const nodes: PlacedNode[] = useMemo(() => {
     if (!ready) return []
+    const { model, frames, frameOf, groups, groupOf, shownOpen, open, large } = shown
     const out: PlacedNode[] = []
     const dimOf = new Map(model.tables.map((t) => [t.key, !!t.dim]))
     for (const f of frames) {
@@ -322,10 +328,11 @@ export function StructureData({ items, selectedKey, onSelect, search, units, res
       if (rect) out.push({ id: table.key, type: "table", rect, parent: group ?? frameOf.get(table.key), data: { table, open: open.has(table.key), selected: table.key === selectedKey, link: said.get(table.key), onClick, onHover: setHovered } satisfies TableData })
     }
     return out
-  }, [ready, model, frames, frameOf, groups, groupOf, shownOpen, searching, toggleGroup, open, selectedKey, onClick, said, large])
+  }, [ready, shown.model, shown.frames, shown.frameOf, shown.groups, shown.groupOf, shown.shownOpen, searching, toggleGroup, shown.open, selectedKey, onClick, said, shown.large])
 
   const edges: PlacedEdge[] = useMemo(() => {
     if (!ready) return []
+    const { lines, large } = shown
     const out: PlacedEdge[] = []
     if (large) {
       for (const e of routed?.drawn ?? []) {
@@ -353,11 +360,11 @@ export function StructureData({ items, selectedKey, onSelect, search, units, res
     return out
     // `looked` follows `routed`
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, lines, hovered, lineText, large, routed])
+  }, [ready, shown.lines, hovered, lineText, shown.large, routed])
 
   return (
-    <div ref={frame} className="relative h-full min-h-[260px] min-w-0 overflow-hidden bg-foreground/[0.025]" data-testid="structure-data" data-large={large ? "true" : "false"}>
-      <GraphCanvas nodes={nodes} edges={edges} nodeTypes={NODE_TYPES as never} signature={fitSignature} anchor={anchor} />
+    <div ref={frame} className="relative h-full min-h-[260px] min-w-0 overflow-hidden bg-foreground/[0.025]" data-testid="structure-data" data-large={shown.large ? "true" : "false"}>
+      <GraphCanvas nodes={nodes} edges={edges} nodeTypes={NODE_TYPES as never} signature={shown.fitSignature} anchor={anchor} />
     </div>
   )
 }

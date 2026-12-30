@@ -4,8 +4,9 @@ export const settings = {
     groups: {
       general: "Приложение",
       ai: "ИИ",
-      tools: "Расширения и проекты",
-      server: "Сервер и устройства",
+      tools: "Проекты и инструменты",
+      server: "Сервер",
+      people: "Люди и устройства",
       about: "Система",
     },
     tabs: {
@@ -17,24 +18,29 @@ export const settings = {
         general: { label: "Основные", description: "Уведомления, работа с проектами и профиль", keywords: "preferences general основные профиль имя почта", anchors: {
           notifications: { label: "Уведомления и звук", keywords: "notifications desktop sound focused уведомления звук" },
           navigation: { label: "Работа с проектами", keywords: "navigation editor cursor terminal quick switch ctrl tab archive todo icon переключение чатов редактор терминал значок проекта список задач" },
+          startup: { label: "Запускать при входе", keywords: "startup login autostart launch автозапуск автозагрузка запуск вместе с компьютером" },
           profile: { label: "Профиль", keywords: "account profile email имя почта владелец" },
         } },
         modules: { label: "Разделы и модули", description: "Что есть в Gora, в каком порядке и что скрыто с панели", keywords: "модули разделы панель сайдбар скрыть удалить порядок modules sections rail sidebar hide delete order", anchors: {
         } },
-        appearance: { label: "Внешний вид", description: "Тема, язык и фон чата", keywords: "appearance theme system light dark language backdrop sidebar icons тема язык фон иконки меню", anchors: {
+        appearance: { label: "Внешний вид", description: "Тема, язык, фон и вид чатов", keywords: "appearance theme system light dark language backdrop sidebar icons тема язык фон иконки меню", anchors: {
+          chatView: { label: "Чаты", keywords: "chat view project icon todo list вид чата значок проекта список дел раскрывать" },
         } },
         keyboard: { label: "Сочетания клавиш", description: "Сочетания можно менять прямо в списке", keywords: "keyboard shortcut hotkey клавиши", anchors: {
         } },
       },
       ai: {
-        providers: { label: "Провайдеры и лимиты", description: "Что подключено и сколько осталось", keywords: "providers провайдеры подключить добавить ключ api openai-compatible outrun openrouter openai ollama lm studio llama.cpp vllm deepseek groq together mistral gemini moonshot anthropic base url адрес", anchors: {
+        providers: { label: "Провайдеры и лимиты", description: "Что подключено, сколько осталось и сколько можно тратить", keywords: "providers провайдеры подключить добавить ключ api openai-compatible outrun openrouter openai ollama lm studio llama.cpp vllm deepseek groq together mistral gemini moonshot anthropic base url адрес", anchors: {
           connections: { label: "Подключения и ключи", keywords: "connections add provider claude codex chatgpt cursor kimi openrouter outrun openai ollama login api key ключ ключи вход подключения добавить провайдера проверить модели" },
           accounts: { label: "Аккаунты Anthropic", keywords: "anthropic accounts connect switch rename claude аккаунты" },
           limits: { label: "Лимиты", keywords: "limits usage quota rate лимиты квота подписка кредиты баланс остаток сброс" },
+          agentSpend: { label: "Расходы агентов", keywords: "spend budget limit approve cost money расходы лимит предел ограничить бюджет разрешение дороже в месяц потрачено деньги картинки видео" },
           advanced: { label: "Дополнительно", keywords: "acp agents command args env external custom endpoint base url token legacy anthropic claude code внешние помощники агенты эндпоинт дополнительно" },
         } },
-        models: { label: "Модели", description: "Модель по умолчанию и исключения", keywords: "models модели", anchors: {
+        models: { label: "Модели", description: "Модель по умолчанию, исключения и правила помощников", keywords: "models модели", anchors: {
           defaults: { label: "Модель по умолчанию", keywords: "default model subagent provider thinking effort глубина задачи аналитика ассистент для задач по умолчанию помощники" },
+          exceptions: { label: "Другая модель для отдельных дел", keywords: "purposes exceptions tasks analytics voice исключения задачи аналитика голос своя модель" },
+          helpers: { label: "Помощники и лимиты", keywords: "subagents helpers routing rules limit fallback ceiling помощники подагенты правила запретить движок лимит кончился запасной" },
           visibility: { label: "Модели в списке чата", keywords: "visibility hidden built-in claude codex видимость скрыть" },
         } },
         "local-models": { label: "Локальные модели", description: "Скачать и запустить модели на сервере", keywords: "local models llama.cpp gguf huggingface ollama qwen install локальные модели установить скачать удалить сервер", anchors: {
@@ -43,7 +49,7 @@ export const settings = {
           android: { label: "Android", keywords: "android emulator avd kvm sdk licence лицензия" },
           iphone: { label: "iPhone", keywords: "iphone ios simulator xcode mac симулятор" },
         } },
-        behavior: { label: "Поведение агентов", description: "Режим, помощники и очередь задач", keywords: "agent plan extended thinking task co-authored-by rollback поведение мышление помощники откат сообщений параллельных задач одновременно очередь лимит", anchors: {
+        behavior: { label: "Поведение агентов", description: "Режим, помощники и очередь задач", keywords: "agent plan task co-authored-by rollback поведение помощники откат сообщений параллельных задач одновременно очередь лимит", anchors: {
           behavior: { label: "Поведение агентов", keywords: "" },
         } },
         mac: { label: "Доступ ИИ к Mac", description: "Разрешить ИИ работать на этом Mac", keywords: "mac executor доступ ии к mac ноутбук терминал файлы управление постоянный разрешения стоп", anchors: {
@@ -54,21 +60,21 @@ export const settings = {
         } },
         voice: { label: "Голос", description: "Распознавание речи и голос ответов", keywords: "voice голос речь", anchors: {
           voiceRecognition: { label: "Распознавание речи", keywords: "asr whisper transcription микрофон распознавание deepgram groq scribe" },
-          voiceSynthesis: { label: "Синтез речи и голос", keywords: "tts elevenlabs yandex speechkit piper синтез голос ответов скорость клонирование свой голос clone живой" },
+          voiceSynthesis: { label: "Синтез речи и голос", keywords: "tts elevenlabs yandex speechkit piper синтез голос ответов скорость" },
           voiceDictionary: { label: "Словарь", keywords: "dictionary vocabulary словарь имена термины" },
           voiceKeys: { label: "Ключи голосовых сервисов", keywords: "keys openai elevenlabs yandex deepgram groq ключ ключи speaches сервер речи" },
         } },
       },
       tools: {
-        extensions: { label: "Расширения", description: "Навыки, агенты, плагины и MCP-серверы", keywords: "extensions расширения skills commands agents mcp plugins навыки команды агенты инструменты плагины", anchors: {
+        extensions: { label: "Расширения", description: "Навыки, агенты, плагины, MCP-серверы и инструменты агентов", keywords: "extensions расширения skills commands agents mcp plugins навыки команды агенты инструменты плагины", anchors: {
           skills: { label: "Навыки и команды", keywords: "skills commands slash user project plugin навыки команды" },
           agents: { label: "Агенты", keywords: "custom agents prompt model tools агенты" },
           mcp: { label: "MCP-серверы (в «Плагинах»)", keywords: "mcp servers tools stdio http codex claude серверы инструменты" },
           agentTools: { label: "Инструменты агентов", keywords: "agent tools toolsets generation image video photo ffmpeg blender browser decisions студия генерация фото видео обработка браузер инструменты агентов включить выключить главный чат проекты модель по умолчанию" },
-          agentSpend: { label: "Расходы агентов", keywords: "spend budget limit approve cost money расходы лимит бюджет разрешение дороже в месяц потрачено деньги" },
           plugins: { label: "Плагины", keywords: "plugins marketplace catalog installed mcp servers plugin плагины каталог установленные серверы" },
         } },
-        integrations: { label: "Интеграции", description: "Подключения к внешним сервисам: Figma", keywords: "integrations figma token api интеграции фигма токен", anchors: {
+        integrations: { label: "Интеграции", description: "Подключения к внешним сервисам: GitHub и Figma", keywords: "integrations github git figma token api интеграции гитхаб гит фигма токен", anchors: {
+          github: { label: "GitHub", keywords: "github git login sign in publish repository вход войти гитхаб гит репозиторий опубликовать аккаунт" },
           figma: { label: "Figma", keywords: "figma token fonts import фигма токен" },
         } },
         secrets: { label: "Секреты", description: "Ключи и токены для агентов", keywords: "secrets keys tokens api env password секреты ключи токены переменные пароль", anchors: {
@@ -86,7 +92,6 @@ export const settings = {
         connection: { label: "Сервер и файлы", description: "Подключение, диски и ваши серверы", webDescription: "Ваши серверы и доступ агентов к ним", keywords: "server runtime ssh host tunnel connect restart files storage сервер подключение исполнение файлы диски", anchors: {
           connection: { label: "Подключение", keywords: "status reconnect disconnect bootstrap статус переподключить отключить" },
           finder: { label: "Общий диск в Finder", keywords: "finder диск mount смонтировать webdav том файлы в finder" },
-          vault: { label: "Личное облако", keywords: "vault encrypted cloud recovery private хранилище шифрование облако личный том" },
           servers: { label: "Мои серверы", keywords: "servers ssh key серверы ssh-ключ доступ для агентов" },
         } },
         team: { label: "Команда", description: "Участники, приглашения и доступ к проектам", keywords: "team members invite people access roles license команда участники приглашение сотрудники доступ роли лицензия", anchors: {
@@ -94,20 +99,29 @@ export const settings = {
           invites: { label: "Приглашения", keywords: "invite link qr приглашение ссылка код" },
           access: { label: "Доступ к проектам", keywords: "project access shared projects доступ к проектам только я все участники" },
         } },
-        devices: { label: "Устройства и доступ", description: "Телефоны, роли и доступ ИИ к Mac", keywords: "devices access roles sessions tokens audit устройства доступ роли сеансы токены журнал владелец", anchors: {
+        storage: { label: "Уборка и место", description: "Что Gora убирает за агентами сама и сколько работают их предпросмотры", keywords: "cleanup storage disk space docker cache worktree janitor уборка место диск очистка кэш докер старое", anchors: {
+          cleanup: { label: "Уборка", keywords: "cleanup nightly docker caches worktrees ночью очистить сейчас кэш" },
+          previews: { label: "Предпросмотры агентов", keywords: "dev servers preview idle stop предпросмотр сервер разработки остановить простой" },
+        } },
+        api: { label: "API для своих сервисов", description: "Модели Gora для ваших программ: адрес, ключи и дневной предел", keywords: "model api openai compatible key token own service ключ токен апи модели адрес своя программа", anchors: {
+          modelApi: { label: "Ключи", keywords: "keys tokens daily limit ключи токены дневной предел запросов" },
+        } },
+        devices: { label: "Устройства и доступ", description: "Телефоны, браузеры, роли и доступ ИИ к Mac", keywords: "devices access roles sessions tokens audit устройства доступ роли сеансы токены журнал владелец", anchors: {
           phonePairing: { label: "Подключить телефон", keywords: "phone pairing qr телефон сопряжение мобильное приложение android" },
           trustedDevices: { label: "Устройства и роли", keywords: "server devices revoke trust roles owner sessions disconnect tokens audit отозвать роль владелец просмотр сеансы отключить токены журнал" },
+          webAccess: { label: "Браузеры", keywords: "browser web access link code браузер веб вход по ссылке код открыть в браузере" },
           macAccess: { label: "Доступ ИИ к Mac (кратко)", keywords: "mac executor grant approval stop control управление разрешения" },
         } },
         proxy: { label: "Прокси / VDS", description: "Исходящий трафик Gora и агентов через ваш VDS", keywords: "proxy vds vpn socks socks5 egress tunnel ip прокси впн сервер трафик внешний ip туннель", anchors: {
           proxy: { label: "Прокси и переключатель", keywords: "proxy vds socks http no_proxy прокси впн трафик переключатель исключения" },
           status: { label: "Внешний IP и ошибки", keywords: "external ip check error внешний ip проверка ошибка" },
         } },
-        telegram: { label: "Телеграм-бот", description: "Gora в Telegram: агенты, задачи и общий чат в группе", keywords: "telegram bot botfather телеграм бот токен группа чат агенты задачи сопряжение код", anchors: {
+        telegram: { label: "Телеграм и WhatsApp", description: "Бот Gora в Telegram и ответы клиентам в Telegram Business и WhatsApp", keywords: "whatsapp ватсап вотсап telegram bot botfather телеграм бот токен группа чат агенты задачи сопряжение код", anchors: {
           bot: { label: "Бот и токен", keywords: "telegram bot token botfather start stop бот токен запуск" },
           access: { label: "Доступ и роли", keywords: "telegram pairing code users roles доступ роли код сопряжения пользователи" },
           chats: { label: "Группы и привязки", keywords: "telegram groups allow bind mode группы привязка проект агент разрешить" },
           business: { label: "Чат-боты Business", keywords: "telegram business чат-бот клиенты заявки автоответ агент премиум автоматизация чатов" },
+          whatsapp: { label: "WhatsApp Business", keywords: "whatsapp business ватсап вотсап клиенты ответы" },
           journal: { label: "Журнал бота", keywords: "telegram audit log журнал действия" },
         } },
       },
@@ -170,10 +184,10 @@ export const settings = {
       noneHint: "агент выберет сам",
       clear: "Не выбрана — агент выберет сам",
     },
-    paid: "Платно: лимиты ниже",
+    paid: "Платно: предел расходов",
     spend: {
       title: "Расходы агентов",
-      description: "Генерация стоит денег: вы платите сервису напрямую. Здесь лимиты для агентов.",
+      description: "Картинки, видео и звук, которые агенты создают за деньги. Ответы моделей сюда не входят.",
       approveAbove: "Спрашивать разрешение, если запрос дороже",
       approveAboveHint: "Дешевле агент генерирует сам. Если цена неизвестна, тоже спросит. 0 — спрашивать всегда.",
       monthlyCap: "Не больше в месяц",
@@ -238,6 +252,11 @@ export const settings = {
       openConnection: "Открыть подключение к серверу",
     },
     panes: {
+      chatView: { title: "Чаты" },
+      helpers: { title: "Помощники и лимиты", description: "Кого агент может позвать на помощь и что делать, когда у модели кончился лимит" },
+      cleanup: { title: "Уборка", description: "Что Gora убирает за агентами сама" },
+      previews: { title: "Предпросмотры агентов", description: "Агент запускает сайт, чтобы его показать. Здесь настраивается, когда он остановится" },
+      modelApi: { needServer: "Ключи работают через сервер Gora. Сначала подключите его.", serverAway: "Сервер сейчас не отвечает. Ключи появятся, когда связь вернётся.", openServer: "Открыть подключение", ownerOnly: "Этими ключами управляет владелец сервера." },
       connections: {
         title: "Подключения и ключи",
       },

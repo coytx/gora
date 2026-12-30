@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import { Button } from "../../components/ui/button"
+import { confirmDialog } from "../../components/ui/confirm-dialog"
 import { IconAction } from "../../components/ui/icon-action"
 import { Input } from "../../components/ui/input"
 import { Ban, Check, Clock, MessageSquare, Play, Trash2, X } from "../../icons/gora"
@@ -13,7 +14,7 @@ import { SettingsActions, SettingsCaption, SettingsGroup, SettingsRow, SettingsS
 type SecretName = "access_token" | "app_secret" | "verify_token"
 const WA_IDS = /^[A-Za-z0-9._-]{1,160}$/
 
-/** Settings → Телеграм-бот → WhatsApp Business: the official WhatsApp Cloud API connection and the same automation settings as Telegram Business. */
+/** Settings → Телеграм и WhatsApp → WhatsApp Business: the official WhatsApp Cloud API connection and the same automation settings as Telegram Business. */
 export function WhatsAppBusinessSettings() {
   const t = useT()
   const overview = trpc.whatsappBusiness.overview.useQuery(undefined, { refetchInterval: 6000 })
@@ -60,7 +61,7 @@ export function WhatsAppBusinessSettings() {
             <Input type="password" autoComplete="off" aria-label={label} className="w-72" value={secretInput[name]} onChange={(event) => setSecretInput({ ...secretInput, [name]: event.target.value })} />
             <Button size="sm" variant="secondary" disabled={!secretInput[name].trim() || setSecret.isPending} onClick={() => setSecret.mutate({ name, value: secretInput[name] }, { onSuccess: () => setSecretInput((current) => ({ ...current, [name]: "" })) })}>{info.set ? t("waBiz.ui.replace") : t("waBiz.ui.save")}</Button>
           </>}
-        {info.set && <IconAction label={t("waBiz.ui.remove")} onClick={() => clearSecret.mutate({ name })}><Trash2 size={16} /></IconAction>}
+        {info.set && <IconAction label={t("waBiz.ui.remove")} onClick={() => void confirmDialog({ title: t("waBiz.ui.removeAsk", { name: label }), description: t("waBiz.ui.removeAskText"), confirmText: t("waBiz.ui.remove"), destructive: true }).then((ok) => { if (ok) clearSecret.mutate({ name }) })}><Trash2 size={16} /></IconAction>}
       </div>
       {name === "verify_token" && newToken && <code className="mt-1 block break-all text-meta" data-testid="wa-verify-token">{t("waBiz.ui.generated", { token: newToken })}</code>}
     </SettingsRow>
@@ -125,7 +126,7 @@ export function WhatsAppBusinessSettings() {
     </SettingsGroup>}
     <SettingsCaption>{t("waBiz.ui.privacy")}</SettingsCaption>
     <SettingsActions>
-      <Button size="sm" variant="secondary" disabled={purge.isPending} onClick={() => purge.mutate()}>{t("waBiz.ui.purge")}</Button>
+      <Button size="sm" variant="secondary" disabled={purge.isPending} onClick={() => void confirmDialog({ title: t("waBiz.ui.purgeAsk"), description: t("waBiz.ui.purgeAskText"), confirmText: t("waBiz.ui.purge"), destructive: true }).then((ok) => { if (ok) purge.mutate() })}>{t("waBiz.ui.purge")}</Button>
     </SettingsActions>
   </SettingsSection>
 }

@@ -35,6 +35,13 @@ import { encodeInviteLink, memberAreaSummary, type InviteLinkPayload } from "../
 import { MemberError, type MemberStore } from "./members"
 import type { WebAuthService } from "./web/web-auth"
 import { createWebAccessProcedures } from "./web/web-router"
+import { getModelCatalog } from "../main/lib/models/config"
+import { listApiModels } from "./model-api-engines"
+import { MODEL_API_MAX_DAILY, MODEL_API_SCOPE, readModelKey, writeModelKey } from "./model-api-keys"
+import { nativeTranscripts } from "../main/lib/transcripts/moved"
+import { getSqlite } from "../main/lib/db"
+import { nativeRunEvents } from "../main/lib/runs/event-log-native"
+import { nativeStatus, NATIVE_FEATURES, NATIVE_MODES, setNativeSwitches, warmNativeCore, type NativeFeature, type NativeMode } from "../main/lib/native"
 
 export interface RuntimeRouterDeps {
   registry: DeviceRegistry
@@ -47,6 +54,8 @@ export interface RuntimeRouterDeps {
   inviteConnection?: () => Pick<InviteLinkPayload, "host" | "sshPort" | "hostFingerprint"> | null
   /** Browser access (`runtime.webAccess.*`, ./web/); absent = the web module is off (`status` says so, the rest answer PRECONDITION_FAILED). */
   web?: WebAuthService
+  /** Public addresses of the model API, for Settings (`./model-api-http.ts`). */
+  modelApiUrls?: readonly string[]
   /** Scoped agent tokens (`runtime.agentTokens.*`); absent = the procedures answer NOT_IMPLEMENTED. */
   agentTokens?: AgentTokenRegistry
   /** A phone's lock-screen tokens (`runtime.lockedAssistant.*`); absent = NOT_IMPLEMENTED. */
@@ -91,9 +100,15 @@ function requireLockedTokens(deps: RuntimeRouterDeps): LockedAssistantTokenRegis
   return deps.lockedAssistantTokens
 }
 
+const modelKeyLimits = {
+  models: z.array(z.string().min(3).max(300)).min(1).max(50),
+  dailyLimit: z.number().int().min(1).max(MODEL_API_MAX_DAILY),
+}
+
 const callerDeviceId = (identity: CallerIdentity) => (identity.kind === "device" ? identity.deviceId : "")
 
 const areaLevel = z.enum(AREA_ACCESS_LEVELS)
+const nativeSwitch = z.enum(NATIVE_MODES as unknown as [NativeMode, ...NativeMode[]]).optional()
 const roleInput = z
   .object({
     preset: z.enum(DEVICE_ROLE_PRESETS),
@@ -436,6 +451,70 @@ export function createRuntimeRouter(deps: RuntimeRouterDeps) {
         }
         return { tokenId: input.tokenId, revoked, alreadyRevoked: !revoked }
       }),
+    }),
+
+    /** Keys of the model API (`./model-api-http.ts`): `/v1/chat/completions` for the owner's own services. Revoked like any agent token. */
+    modelApi: router({
+      overview: ownerDeviceProcedure.query(async () => {
+        const keys = requireAgentTokens(deps).list()
+          .filter((token) => token.revokedAt === null && token.scopes.includes(MODEL_API_SCOPE))
+          .map((token) => ({ id: token.id, name: token.name, createdAt: token.createdAt, lastSeenAt: token.lastSeenAt, ...(readModelKey(token.id) ?? { models: [], dailyLimit: 0, usedToday: 0 }) }))
+        return { urls: deps.modelApiUrls ?? [], models: listApiModels(await getModelCatalog()), keys }
+      }),
+      create: ownerDeviceProcedure
+        .input(z.object({ name: z.string().trim().min(1).max(120), ...modelKeyLimits }).strict())
+        .mutation(({ input, ctx }) => {
+          const createdBy = callerDeviceId(ctx.identity)
+          const { token, record } = requireAgentTokens(deps).create({ name: input.name, scopes: [MODEL_API_SCOPE], createdBy: createdBy || "unknown" })
+          writeModelKey(record.id, { models: input.models, dailyLimit: input.dailyLimit })
+          deps.registry.recordAudit({ actorDeviceId: createdBy || null, action: "token-created", targetKind: "agent-token", targetId: record.id, detail: { name: input.name, scopes: record.scopes } })
+          return { token, id: record.id }
+        }),
+      update: ownerDeviceProcedure
+        .input(z.object({ tokenId: z.string().min(1).max(200), ...modelKeyLimits }).strict())
+        .mutation(({ input }) => {
+          if (!readModelKey(input.tokenId)) throw new TRPCError({ code: "NOT_FOUND", message: "Unknown model API key" })
+          writeModelKey(input.tokenId, { models: input.models, dailyLimit: input.dailyLimit })
+          return { tokenId: input.tokenId }
+        }),
+    }),
+
+    /** Which features `gora-core` does and what it did (`../main/lib/native`). Owner only. */
+    native: router({
+      status: ownerDeviceProcedure.query(() => nativeStatus()),
+      set: ownerDeviceProcedure
+        .input(z.object(Object.fromEntries(NATIVE_FEATURES.map((feature) => [feature, nativeSwitch])) as Record<NativeFeature, typeof nativeSwitch>).strict())
+        .mutation(({ input }) => {
+          try {
+            setNativeSwitches(input)
+          } catch (error) {
+            throw new TRPCError({ code: "BAD_REQUEST", message: error instanceof Error ? error.message : String(error) })
+          }
+          void warmNativeCore()
+          return nativeStatus()
+        }),
+      /** The way back for run events: those of `events.db` into `run_events` again, and the file goes. */
+      restoreEvents: ownerDeviceProcedure.mutation(async () => {
+        const log = nativeRunEvents()
+        if (!log) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "This server runs no event log of gora-core" })
+        try {
+          return await log.restore(getSqlite())
+        } catch (error) {
+          throw new TRPCError({ code: "PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) })
+        }
+      }),
+      /** The way back: moved transcripts (all, or one sub-chat's) into their rows again. */
+      restoreTranscripts: ownerDeviceProcedure
+        .input(z.object({ subChatId: z.string().optional() }).strict())
+        .mutation(async ({ input }) => {
+          const store = nativeTranscripts()
+          if (!store) throw new TRPCError({ code: "PRECONDITION_FAILED", message: "This server runs no transcript store" })
+          try {
+            return await store.restore(input.subChatId)
+          } catch (error) {
+            throw new TRPCError({ code: "PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) })
+          }
+        }),
     }),
 
     /**

@@ -35,6 +35,12 @@ export type AcpOneShotInput = {
   system: string
   prompt: string
   timeoutMs: number
+  /** The caller left: stop and kill the agent. */
+  signal?: AbortSignal
+  /** Replaces the closing «text only» line of the instructions. */
+  note?: string
+  /** The prompt is untrusted: the first tool call ends the run (a read needs no permission, so refusing is not enough). */
+  stopOnToolCall?: boolean
 }
 
 export const ACP_ONE_SHOT_LABELS: Record<OneShotAcpEngine, string> = { kimi: "Kimi", codex: "Codex" }
@@ -101,11 +107,16 @@ export async function acpOneShot(input: AcpOneShotInput): Promise<string> {
   }
   const timer = setTimeout(() => fail("модель не ответила вовремя"), input.timeoutMs) // i18n-ignore: failure reason for logs and the fallback chain (tests and hub-llm read it)
   timer.unref?.()
+  const leave = () => fail("запрос прерван") // i18n-ignore: failure reason for logs and the fallback chain (tests and hub-llm read it)
+  if (input.signal?.aborted) leave()
+  input.signal?.addEventListener("abort", leave, { once: true })
   let provider: ReturnType<typeof createAcpProvider> | null = null
   let stopWatch: () => void = () => {}
   const why = () => failure ?? "запрос прерван" // i18n-ignore: failure reason for logs and the fallback chain (tests and hub-llm read it)
   try {
+    if (failure) throw new Error(failure)
     const launch = await oneShotLaunch(engine, dir, resolvedModel, secrets)
+    if (failure) throw new Error(failure)
     provider = createAcpProvider(launch, dir, { persistSession: false, engine })
     // The model id first: initSession would otherwise create the model without one.
     const model = provider.languageModel(engineModelId)
@@ -119,7 +130,7 @@ export async function acpOneShot(input: AcpOneShotInput): Promise<string> {
     }
     const result = streamText({
       model,
-      system: `${input.system}\n\n${NO_TOOLS}`,
+      system: `${input.system}\n\n${input.note ?? NO_TOOLS}`,
       messages: [{ role: "user", content: input.prompt }],
       tools: provider.tools ?? {},
       abortSignal: controller.signal,
@@ -128,6 +139,9 @@ export async function acpOneShot(input: AcpOneShotInput): Promise<string> {
       let text = ""
       for await (const part of result.fullStream) {
         if (part.type === "text-delta") text += part.text
+        else if (input.stopOnToolCall && (part.type === "tool-call" || part.type === "tool-input-start")) {
+          throw new Error("модель попыталась использовать инструмент") // i18n-ignore: failure reason for logs and the fallback chain (tests and hub-llm read it)
+        }
         else if (part.type === "error") throw new Error(engineHooks.describeError(definition, part.error))
       }
       return text
@@ -140,6 +154,7 @@ export async function acpOneShot(input: AcpOneShotInput): Promise<string> {
     throw new Error(error instanceof Error ? error.message : engineHooks.describeError(definition, error))
   } finally {
     clearTimeout(timer)
+    input.signal?.removeEventListener("abort", leave)
     stopWatch()
     try { provider?.cleanup() } catch { /* already gone */ }
     await rm(dir, { recursive: true, force: true }).catch(() => {})

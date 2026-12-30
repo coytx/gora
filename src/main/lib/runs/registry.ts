@@ -21,8 +21,9 @@
  *  - `cancel(runId)`: aborts the engine's AbortController; the engine saves its
  *    partial parts (today's save-on-abort path) and the run ends `cancelled`.
  *
- * Termination order: the engine saves message state → one transaction saves
- * terminal status, clears `stream_id` and appends the `finish` event → viewers
+ * Termination order: the engine saves message state (the save of the answer
+ * also releases `stream_id`, see engine.ts) → one transaction saves terminal
+ * status, clears `stream_id` if it is still set and appends the `finish` event → viewers
  * receive committed events and complete. A client that sees
  * `finish` can trust `sub_chats.messages`.
  *
@@ -30,6 +31,14 @@
  * (Claude, Codex, the ACP engines, OpenAI-compatible endpoints) reaches it
  * through the shared pipeline in engine.ts (`startEngineRun`); the project
  * orchestrator (target `project-task`) and subagent children (`startChildRun`) too.
+ *
+ * Events go through event-log.ts. By default they are rows of the same database, written in the same transactions as
+ * `runs`. With a log of its own (another process, another file) the order is: the `runs` change commits, then the
+ * events are handed over. So the two can differ after a crash, always with `runs` ahead or the log ahead by events
+ * no commit needed: start writes no events; `runs.last_seq` is refreshed every few seconds and at the end; before a
+ * run is finished the registry waits until the log has stored what the engine emitted (a loss makes it `uncertain`);
+ * startup recovery appends a missing `finish` to a finished run and closes unfinished ones beyond any lost `seq`.
+ * A viewer may then see an event a moment before it is stored (the weaker rule of a separate log).
  *
  * Child runs (S12): a run with target `subagent` is spawned by a parent turn's
  * Task tool and recorded with `parentRunId`. It lives under the parent's
@@ -52,9 +61,10 @@ import { getRuntime } from "../../runtime"
 import { RUN_STATUS_CHANGED_CHANNEL, type RunStatusChangedPayload } from "../../../shared/run-status-events"
 import type { UIMessageChunk } from "../claude/types"
 import { getSqlite, isDatabaseOpen } from "../db"
-import { appendSubChatMessages } from "../workspace-intelligence/sub-chat-messages"
+import { transcriptsSync } from "../transcripts/store"
 import { endPrivateDisclosureExecution } from "./private-tool-results"
-import { createReplayCompactor, REPLAY_PAGE_ROWS, type ReplayRow } from "./replay"
+import { createReplayCompactor, REPLAY_PAGE_ROWS } from "./replay"
+import { andThen, isPromise, runEventLog, type Awaitable, type RunEventLog } from "./event-log"
 import { createRunSink, type RunSink } from "./sink"
 import { maxRunEventBytes, persistedEventPayload } from "./run-memory"
 import { engineDisplayName, type FirstOutputHint, firstOutputTimeoutFor, firstOutputTimeoutMessage, lastLogLine } from "./first-output"
@@ -300,6 +310,8 @@ export interface RunRegistryOptions {
 }
 
 const DEFAULT_CANCEL_GRACE_MS = 10_000
+/** With a separate event log, how often a running run's `last_seq` and `updated_at` are refreshed (a write per run, not per event). */
+const WATERMARK_INTERVAL_MS = 5_000
 const DEFAULT_STALL_TIMEOUT_MS = 60 * 60_000
 const DEFAULT_WATCHDOG_INTERVAL_MS = 60_000
 const DEFAULT_BACKGROUND_WAIT_MAX_MS = 6 * 60 * 60_000
@@ -347,6 +359,8 @@ interface ActiveRun {
   persistenceFailed: boolean
   /** Bytes persisted for this run so far (run-memory.ts caps a run's total). */
   eventBytes: number
+  /** When `runs.last_seq` was last written (separate event log only). */
+  watermarkAt: number
   /** The run was stopped for writing more than the cap. */
   outputLimitHit: boolean
   /** False for child (subagent) runs: they never hold the sub-chat's active slot. */
@@ -637,18 +651,9 @@ export class RunRegistry {
         throw new TRPCError({ code: "PRECONDITION_FAILED", message: "An earlier run requires durable recovery before a new run can start" })
       }
 
-      // Only the last message is needed (resend check): SQLite extracts it, the transcript is not read into JS.
-      const subChat = sqlite
-        .prepare(
-          `SELECT id, CASE WHEN json_valid(messages) = 1 AND json_type(messages) = 'array'
-                          THEN json_extract(messages, '$[#-1]') END AS last,
-                 CASE WHEN json_valid(messages) = 1 AND json_type(messages) = 'array'
-                          THEN json_extract(messages, '$[#-2]') END AS prev,
-                 CASE WHEN json_valid(messages) = 1 AND json_type(messages) = 'array'
-                          THEN json_extract(messages, '$[#-3]') END AS prev2
-           FROM sub_chats WHERE id = ?`,
-        )
-        .get(spec.subChatId) as { id: string; last: string | null; prev: string | null; prev2: string | null } | undefined
+      // Only the last messages are needed (resend check); a run without a user message (a subagent child) only needs the
+      // sub-chat to exist.
+      const subChat = transcriptsSync(sqlite).lastStored(spec.subChatId, Boolean(spec.userMessage))
       if (!subChat) {
         throw new TRPCError({ code: "NOT_FOUND", message: `Sub-chat not found: ${spec.subChatId}` })
       }
@@ -698,13 +703,9 @@ export class RunRegistry {
         if (last && last.role === "user" && isResend(last)) {
           // Resend of an already persisted turn: no second user message.
           userMessage = last
-          if (claimsSubChat) {
-            sqlite
-              .prepare("UPDATE sub_chats SET stream_id = ? WHERE id = ?")
-              .run(runId, spec.subChatId)
-          }
+          if (claimsSubChat) transcriptsSync(sqlite).claimStream(spec.subChatId, runId)
         } else {
-          appendSubChatMessages(sqlite, {
+          transcriptsSync(sqlite).append({
             subChatId: spec.subChatId,
             messages: [spec.userMessage],
             returnMessages: false,
@@ -714,7 +715,7 @@ export class RunRegistry {
           userMessage = spec.userMessage
         }
       } else if (claimsSubChat) {
-        sqlite.prepare("UPDATE sub_chats SET stream_id = ? WHERE id = ?").run(runId, spec.subChatId)
+        transcriptsSync(sqlite).claimStream(spec.subChatId, runId)
       }
 
       const row = sqlite.prepare(`SELECT ${RUN_COLUMNS} FROM runs WHERE id = ?`).get(runId) as RunRow
@@ -791,6 +792,7 @@ export class RunRegistry {
       settled: false,
       persistenceFailed: false,
       eventBytes: 0,
+      watermarkAt: 0,
       outputLimitHit: false,
       claimsSubChat,
       done,
@@ -870,6 +872,12 @@ export class RunRegistry {
       if (!run.persistenceFailed) run.sink.emit({ type: "error", errorText })
       outcome = { status: run.controller.signal.aborted ? "cancelled" : "failed", errorText }
     }
+    // A separate log: what the engine emitted is stored before the run may be called completed.
+    const log = !run.settled && this.dbOpen() && !this.isFenced() ? runEventLog(this.sqlite()) : null
+    if (log && !log.shared) {
+      run.sink.close()
+      await log.flushed()
+    }
     this.finish(run, outcome)
   }
 
@@ -923,21 +931,18 @@ export class RunRegistry {
       // viewers. A new lease owner alone may reconcile the durable row.
       if (this.dbOpen() && !this.isFenced()) {
         const sqlite = this.sqlite()
-        sqlite.transaction(() => {
+        runEventLog(sqlite).write((append) => {
           const changed = sqlite.prepare(
             `UPDATE runs SET status = ?, error_text = ?, uncertainty = ?, provider_session_id = ?,
              finished_at = ?, updated_at = ?, last_seq = ? WHERE id = ?`,
           ).run(record.status, record.errorText, record.uncertainty, record.providerSessionId,
             at, at, record.lastSeq, record.id).changes
           if (changed !== 1) throw new Error(RUN_PERSISTENCE_ERROR)
-          if (run.claimsSubChat) sqlite.prepare(
-            "UPDATE sub_chats SET stream_id = NULL WHERE id = ? AND stream_id = ?",
-          ).run(record.subChatId, record.id)
-          const append = sqlite.prepare("INSERT INTO run_events (run_id, seq, type, payload, created_at) VALUES (?, ?, ?, ?, ?)")
+          if (run.claimsSubChat) transcriptsSync(sqlite).releaseStream(record.subChatId, record.id)
           for (const [index, chunk] of chunks.entries()) {
-            append.run(record.id, run.record.lastSeq + index + 1, chunk.type, JSON.stringify(chunk), at)
+            append({ runId: record.id, seq: run.record.lastSeq + index + 1, type: chunk.type, payload: JSON.stringify(chunk), at })
           }
-        })()
+        }, () => this.log(`[runs] the terminal event was not stored run=${record.id.slice(-8)}; startup recovery adds it`))
         committed = true
       }
       const previousSeq = run.record.lastSeq
@@ -1073,13 +1078,16 @@ export class RunRegistry {
         this.log(`[runs] output limit run=${runId.slice(-8)} persisted=${Math.round(run.eventBytes / 1048576)}MB`)
         setImmediate(() => { this.fail(runId, RUN_OUTPUT_LIMIT_ERROR) })
       }
-      sqlite.transaction(() => {
-        sqlite
-          .prepare("INSERT INTO run_events (run_id, seq, type, payload, created_at) VALUES (?, ?, ?, ?, ?)")
-          .run(run.record.id, seq, chunk.type, payload, now)
+      const log = runEventLog(sqlite)
+      log.write((append) => {
+        append({ runId: run.record.id, seq, type: chunk.type, payload, at: now })
+        if (!log.shared) {
+          if (now - run.watermarkAt < WATERMARK_INTERVAL_MS) return
+          run.watermarkAt = now
+        }
         const changed = sqlite.prepare("UPDATE runs SET last_seq = ?, updated_at = ? WHERE id = ?").run(seq, now, run.record.id).changes
         if (changed !== 1) throw new Error(RUN_PERSISTENCE_ERROR)
-      })()
+      }, () => this.markPersistenceFailure(run))
     }
     run.record = { ...run.record, lastSeq: seq }
     return seq
@@ -1154,16 +1162,16 @@ export class RunRegistry {
     const compactor = createReplayCompactor((seq, chunk) => this.deliverTo(run, entry, seq, chunk))
     let scannedSeq = entry.cursor
     /** Deliver the next page of persisted events; false when none are left. */
-    const replayPage = (): boolean => {
+    const replayPage = (): Awaitable<boolean> => {
       if (!this.dbOpen()) return false
-      const rows = this.sqlite()
-        .prepare("SELECT seq, type, payload FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?")
-        .all(runId, scannedSeq, REPLAY_PAGE_ROWS) as ReplayRow[]
-      for (const row of rows) {
-        scannedSeq = row.seq
-        compactor.push(row)
-      }
-      return rows.length === REPLAY_PAGE_ROWS
+      return andThen(runEventLog(this.sqlite()).replayPage(runId, scannedSeq, REPLAY_PAGE_ROWS), (page) => {
+        if (detached) return false
+        for (const row of page.rows) {
+          scannedSeq = row.seq
+          compactor.push(row)
+        }
+        return page.more
+      })
     }
     const endReplay = () => {
       entry.replaying = false
@@ -1186,28 +1194,42 @@ export class RunRegistry {
         viewer.complete()
       }
     }
+    const failReplay = (error: unknown) => {
+      if (detached) return
+      detached = true
+      run?.viewers.delete(entry)
+      endReplay()
+      try {
+        if (viewer.error) viewer.error(error)
+        else viewer.complete()
+      } catch {
+        // viewer already gone
+      }
+    }
+    const advance = (more: boolean) => {
+      if (more) setImmediate(continueReplay)
+      else finishReplay()
+    }
+    /** A page of the profile database is here at once; one of a separate log arrives later. */
+    const takePage = (page: Awaitable<boolean>) => {
+      if (!isPromise(page)) return advance(page)
+      page.then((more) => {
+        if (detached) return
+        try { advance(more) } catch (error) { failReplay(error) }
+      }, failReplay)
+    }
     const continueReplay = () => {
       if (detached) return
       try {
-        if (replayPage()) setImmediate(continueReplay)
-        else finishReplay()
+        takePage(replayPage())
       } catch (error) {
-        detached = true
-        run?.viewers.delete(entry)
-        endReplay()
-        try {
-          if (viewer.error) viewer.error(error)
-          else viewer.complete()
-        } catch {
-          // viewer already gone
-        }
+        failReplay(error)
       }
     }
 
     try {
       viewer.next({ type: "snapshot", run: record, messageRevision: this.readMessageRevision(record.subChatId) })
-      if (replayPage()) setImmediate(continueReplay)
-      else finishReplay()
+      takePage(replayPage())
     } catch (error) {
       detached = true
       run?.viewers.delete(entry)
@@ -1651,10 +1673,7 @@ export class RunRegistry {
   private readMessageRevision(subChatId: string): number {
     if (!this.dbOpen()) return 0
     try {
-      const row = this.sqlite()
-        .prepare("SELECT message_revision FROM sub_chats WHERE id = ?")
-        .get(subChatId) as { message_revision: number } | undefined
-      return row?.message_revision ?? 0
+      return transcriptsSync(this.sqlite()).revision(subChatId) ?? 0
     } catch {
       return 0
     }

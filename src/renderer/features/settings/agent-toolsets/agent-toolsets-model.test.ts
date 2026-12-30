@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { AGENT_TOOLSETS, AGENT_TOOLSET_IDS, DEFAULT_AGENT_SPEND_GUARD, DEFAULT_AGENT_TOOLSET_POLICY, type AgentToolsetsOverview } from "../../../../shared/agent-toolsets"
 import { createTranslator, catalogKeys, type Translate } from "../../../../shared/i18n"
 import { catalogs } from "../../../../shared/i18n/catalogs"
-import { SETTINGS_SECTIONS, SETTINGS_TABS, isCollectionPane, searchSettings, settingsTabForRoute } from "../settings-model"
+import { SETTINGS_SECTIONS, SETTINGS_TABS, isCollectionPane, searchSettings, settingsTabForRoute, resolveSettingsRoute, settingsRouteId } from "../settings-model"
 import { MONEY_MAX, TOOLSET_DEFAULTS, TOOLSET_ORDER, defaultOf, applyToolsetsPatch, orderedSets, parseUsd, pathName, policyPatch, capReached, unavailableKey, usdFieldText, whereSummary, worksNowhere } from "./agent-toolsets-model"
 
 const translate = createTranslator(catalogs)
@@ -101,15 +101,15 @@ describe("agent toolsets tab model", () => {
     expect(SETTINGS_TABS["tools:extensions"]!.map((tab) => tab.id)).toEqual(["skills", "agents", "plugins", "agent-tools"])
     expect(SETTINGS_TABS["tools:extensions"]!.find((tab) => tab.id === "agent-tools")!.label).toBe("Инструменты агентов")
     expect(settingsTabForRoute("tools:extensions", "agent-tools")).toBe("agent-tools")
-    expect(settingsTabForRoute("tools:extensions", "agent-spend")).toBe("agent-tools")
+    expect(settingsRouteId(resolveSettingsRoute("tools:extensions#agent-spend"))).toBe("ai:providers#agent-spend")
     expect(isCollectionPane(page, "agent-tools")).toBe(false)
     expect(isCollectionPane(page, "mcp")).toBe(true)
     expect(isCollectionPane(page)).toBe(true)
     for (const query of ["генерация видео", "blender", "ffmpeg", "инструменты агентов"]) {
       expect(searchSettings(query).map((result) => result.id)).toContain("tools:extensions#agent-tools")
     }
-    for (const query of ["расходы агентов", "лимит", "budget"]) {
-      expect(searchSettings(query).map((result) => result.id)).toContain("tools:extensions#agent-spend")
+    for (const query of ["расходы агентов", "лимит", "budget", "ограничить расходы"]) {
+      expect(searchSettings(query).map((result) => result.id)).toContain("ai:providers#agent-spend")
     }
   })
 })

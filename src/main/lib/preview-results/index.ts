@@ -35,6 +35,7 @@ import { beginOperation } from "../active-ops"
 import { CoalescedCache } from "../coalesced"
 import { cropPngRows, pngSize, screenWindow } from "./crop"
 import { isPlausibleScan, scanMadeUp, type MadeUpItem, type PassportQuestionView } from "../../../shared/passport"
+import { transcripts } from "../transcripts/store"
 
 const KEY = "preview.results"
 /** Only chats that moved lately get a card by themselves: an old chat's leftovers are not «new results». */
@@ -145,17 +146,17 @@ export function agentIsWorking(chatId: string): boolean {
 }
 
 /** The text of an agent's last message in the chat (its most recently used sub-chat), or "". */
-export function lastAgentText(chatId: string): string {
+export async function lastAgentText(chatId: string): Promise<string> {
   try {
-    const row = getDatabase().select({ messages: subChats.messages }).from(subChats).where(eq(subChats.chatId, chatId)).orderBy(desc(subChats.updatedAt)).limit(1).get()
-    const messages = JSON.parse(row?.messages ?? "[]") as Array<{ role?: string; content?: unknown; parts?: Array<{ type?: string; text?: string }> }>
-    for (let index = messages.length - 1; index >= 0; index--) {
-      const message = messages[index]!
-      if (message.role !== "assistant") continue
+    const sub = getDatabase().select({ id: subChats.id }).from(subChats).where(eq(subChats.chatId, chatId)).orderBy(desc(subChats.updatedAt)).limit(1).get()
+    if (!sub) return ""
+    const found = await transcripts().findLast(sub.id, (message: { role?: string; content?: unknown; parts?: Array<{ type?: string; text?: string }> }) => {
+      if (message.role !== "assistant") return undefined
       const texts = (message.parts ?? []).filter((part) => part.type === "text" && typeof part.text === "string" && part.text.trim()).map((part) => part.text!)
       const text = texts.length > 0 ? texts[texts.length - 1]! : typeof message.content === "string" ? message.content : ""
-      if (text.trim()) return text
-    }
+      return text.trim() ? text : undefined
+    })
+    return found ?? ""
   } catch {
     /* no readable messages */
   }
@@ -272,7 +273,7 @@ export async function saveCapture(input: CaptureInput): Promise<{ ok: true; card
       sizes.push(size)
     }
   }
-  const summary = existing?.summary ?? firstSentence(lastAgentText(input.chatId))
+  const summary = existing?.summary ?? firstSentence(await lastAgentText(input.chatId))
   const scanned = await scanVersion(target)
   store[id] = {
     id,

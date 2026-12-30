@@ -5,6 +5,9 @@ import { GORA_SUBAGENTS_MCP_SERVER } from "../../../shared/gora-mcp-servers"
 import { MAX_CHILDREN_GLOBAL, MAX_CHILDREN_PER_PARENT } from "./limits"
 import { withParentWake } from "./parent-wake"
 import { isChildRun } from "../project-orchestrator/drain"
+import { hubChatOfSubChat } from "../project-orchestrator/hub-link"
+import { getRunRegistry } from "../runs/registry"
+import { dropQueuedHubHelpers } from "./hub-helpers"
 import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
 import type { SubagentActivityEvent, SubagentRunSnapshot } from "../../../shared/subagent-activity"
 import type { RunRecord, RunRegistry } from "../runs/registry"
@@ -23,6 +26,8 @@ import { isCleanerChat } from "../janitor/system-agent"
 import {
   createTaskMcpTool,
   executeTaskMcpTool,
+  HUB_TASK_TOOL_DESCRIPTION,
+  hubTaskToolInputShape,
   TASK_TOOL_DESCRIPTION,
   TASK_TOOL_NAME,
   taskToolInputShape,
@@ -48,6 +53,12 @@ export const SUBAGENT_SEND_TOOL_NAME = "subagent_send"
 export const SUBAGENT_RECOMMEND_TOOL_NAME = "subagent_recommend"
 
 // i18n-ignore: instructions for the model
+const WAIT_DEFAULT = "On Claude and OpenAI-compatible endpoints, Task waits for the child's final text (its last message, not its whole transcript); on Codex, Kimi and other ACP agents it returns {runId, status:\"running\"} at once while the child keeps running (set wait to choose). A background child brings its result back by itself: when it ends after your turn is over, a chat gets a new turn with it. A project task and a subagent do not: there, wait for your children before you finish."
+
+// i18n-ignore: instructions for the model
+const HUB_WAIT_DEFAULT = "In this main chat Task returns {runId, status:\"running\"} at once on every engine, so the owner is never kept waiting: confirm in a sentence or two and end your turn. The child keeps running and its result comes back to this chat by itself, as a new turn. Set wait: true only for a quick child whose answer this very reply needs."
+
+// i18n-ignore: instructions for the model
 export const MANAGED_SUBAGENT_GUIDE = `# Managed coding subagents
 Delegate coding work only through Task (Claude: mcp__gora-subagents__Task).
 Read subagent_catalog (Claude: mcp__gora-subagents__subagent_catalog) for providers (Claude Code, Codex, Kimi, custom ACP agents, the owner's local models as acp:local-…, and API agents as openai:<connectionId>), what each is good at (hint), live availability (state/status: available, limited until a time, not configured) and exact model IDs. Never pick a provider whose state is not "available"; a Task that names a limited provider is refused, and one that names none is moved to the next usable provider (the result says so). An API agent model with toolCalls "fails" cannot do tool work.
@@ -56,7 +67,7 @@ subagent_catalog also gives every model's profile (strengths, weakAt, speed, cos
 Choose provider and model per child on purpose: a strong model for hard reasoning, Codex for heavy implementation or review, a fast or local model for mechanical or bulk work. Omit provider/model to use the active runtime profile's Settings default for subagents. Set provider and/or model for one child only; this never changes Settings.
 Every Task requires idempotencyKey (1–200 non-blank characters): keep the same key and payload when retrying that invocation; choose a different key for a separately intended task.
 A subagent keeps running when the turn that started it ends. subagent_status lists the running subagents of this whole chat, subagent_send {runId, text} sends a running one a correction, subagent_stop {runId} or {all: true} stops them. A subagent's question goes to the project's main agent.
-On Claude and OpenAI-compatible endpoints, Task waits for the child's final text (its last message, not its whole transcript); on Codex, Kimi and other ACP agents it returns {runId, status:"running"} at once while the child keeps running (set wait to choose). A background child brings its result back by itself: when it ends after your turn is over, a chat gets a new turn with it. A project task and a subagent do not: there, wait for your children before you finish. Follow this execution's children with subagent_status (optional runId: status, reason, elapsed time, latest output) and stop one with subagent_stop.
+${WAIT_DEFAULT} Follow this execution's children with subagent_status (optional runId: status, reason, elapsed time, latest output) and stop one with subagent_stop.
 Parallel by default: when the work has two or more independent parts, start them all in ONE message (several Task calls together; on Claude that is what makes them run at the same time, one call per message runs them one after another). Give each child a self-contained prompt, the exact files it may write and a done criterion. At most ${MAX_CHILDREN_PER_PARENT} children of one execution run at once, and ${MAX_CHILDREN_GLOBAL} on the whole server (an engine near its usage limit gets fewer); further ones wait for a free place. A local model (acp:local-…) serves one request at a time: Gora lets one child per local server run and the others wait their turn, so spread children over different servers or use a cloud engine. Children edit only the files you give them and never commit, stash, install packages or edit lockfiles: the parent does that. Do serial work only for steps that depend on each other. Background shell jobs are for long commands, not a substitute for parallel children.
 Task is a durable isolated child of this execution. It does not create a workspace. Delegate only through this Task, never through an engine's own native subagent tool; never bypass a failed or unavailable managed tool with another delegation path.
 Provider/model IDs are opaque: pass them exactly as subagent_catalog lists them (a Codex id already carries its effort suffix). Do not invent model names or transfer another provider's model.
@@ -64,6 +75,9 @@ Task effort (optional) sets the child's reasoning: only a value subagent_catalog
 The owner's Mac (Claude: mcp__gora-subagents__mac_*): call mac_status first — it shows connected Macs, their mode, the Mac home directory and the grants you can use now. In standing mode («Постоянный доступ») a live grant is listed: use its grantId directly. Otherwise call mac_request_access with only the scopes the job needs; the owner approves on the Mac. Run work with mac_command {grantId, command:{op,args}}; when any Mac tool returns {pending:true,id}, poll mac_result(id) instead of repeating the call. Work in the order look → change → verify: ui.inspect or ui.screenshot before ui.click; terminal argv runs without a shell, so use ["/bin/zsh","-lc","…"] for pipes and PATH; cwd stays inside the Mac home; back up a file before editing it. sudo and autostart changes (launchctl, cron, login items) are refused: tell the owner what to run instead. Pairing alone grants no control. Never bypass a denied, paused or ended grant with another path; report it.
 Private-vault tools are task-bound server capabilities.
 To process private files, use private_file_task (Claude: mcp__gora-subagents__private_file_task) with an exact available provider/model and the final output the owner requested. It waits for the owner to select exact file versions in the vault, uses a separate verified ephemeral provider context, and returns task state only. The owner opens the final output in the vault UI. Ordinary chat runs cannot read private receipts. Never copy private disclosure bytes into logs, memory, transcripts, or unrelated outputs.`
+
+/** The guide for the turns of the main chat, where Task does not wait. */
+export const HUB_SUBAGENT_GUIDE = MANAGED_SUBAGENT_GUIDE.replace(WAIT_DEFAULT, HUB_WAIT_DEFAULT)
 
 // i18n-ignore: instructions for the model
 /**
@@ -92,6 +106,25 @@ export interface ManagedSubagentToolContext {
   signal?: AbortSignal
   /** Hub and document chats have no project and no preview: they get no preview_* tools. */
   noPreview?: boolean
+  /** A spoken turn: the answer is said in this reply, so Task waits as it always did. */
+  spoken?: boolean
+  /** A typed Home turn on Claude: the MCP servers it does not load itself and its Claude Code helpers have. */
+  helperServers?: readonly string[]
+}
+
+/** A turn of the main chat itself, not of a helper it started. */
+function isMainChatTurn(context: ManagedSubagentToolContext): boolean {
+  if (!hubChatOfSubChat(context.parent.subChatId)) return false
+  const run = getRunRegistry().get(context.parent.runId)
+  return !(run && isChildRun(run))
+}
+
+/**
+ * A typed (or Telegram, or automation) turn of the main chat: Task there starts the child and returns at once, so the
+ * chat is free again. A child that starts children of its own waits for them as before.
+ */
+function isHubTurn(context: ManagedSubagentToolContext): boolean {
+  return !context.spoken && isMainChatTurn(context)
 }
 
 const catalogShape = {
@@ -301,6 +334,8 @@ async function stopResult(raw: unknown, context: ManagedSubagentToolContext) {
     if (all) {
       const stopped = children.filter((child) => isActiveRun(child) && registry.cancel(child.id, "Stopped by its parent agent")).map((child) => child.id)
       withParentWake((wake) => wake.seen(context.parent.subChatId, stopped))
+      // The main chat's children that still wait for a place go too.
+      if (isMainChatTurn(context)) dropQueuedHubHelpers(context.parent.subChatId)
       return content(JSON.stringify({ stopped, count: stopped.length }))
     }
     if (!runId) throw new Error("subagent_stop needs a runId, or all: true")
@@ -340,10 +375,10 @@ async function spawn(input: TaskToolInput, context: ManagedSubagentToolContext) 
   // an invocation into another parent execution.
   const snapshot = { ...context, parent: { ...context.parent } }
   const { runManagedSubagentToText } = await import("../project-orchestrator/subagent-bridge")
-  // Only the ACP ToolProxy rejects a tool call after 30 s, so only ACP parents
+  // The main chat does not wait on any engine (isHubTurn). Elsewhere only the ACP ToolProxy rejects a tool call after 30 s, so only ACP parents
   // get the runId at once and poll. Claude and OpenAI-compatible tools have no
   // time cap, and polling would spend a compatible turn's step budget.
-  const wait = input.wait ?? (snapshot.provider === "claude-code" || isOpenAICompatibleProviderId(snapshot.provider))
+  const wait = input.wait ?? (!isHubTurn(snapshot) && (snapshot.provider === "claude-code" || isOpenAICompatibleProviderId(snapshot.provider)))
   // Current ACP ToolProxy uses toolCallId=params.name; Claude's callback extra
   // is untyped. Neither proves invocation identity. The validated explicit
   // idempotencyKey is the only identity accepted by these adapters.
@@ -521,7 +556,7 @@ export function createManagedAcpTools(context: ManagedSubagentToolContext) {
       inputSchema: privateTaskToolDefinition.schema,
       execute: input => privateTaskResult(input, context),
     }),
-    [TASK_TOOL_NAME]: createTaskMcpTool((input) => spawn(input, context)),
+    [TASK_TOOL_NAME]: createTaskMcpTool((input) => spawn(input, context), isHubTurn(context)),
     [SUBAGENT_CATALOG_TOOL_NAME]: aiTool({
       description: CATALOG_DESCRIPTION,
       inputSchema: catalogSchema,
@@ -628,9 +663,17 @@ export async function prepareManagedAcpTools(
  */
 export const CONCURRENT_TOOL_EXTRAS = { annotations: { readOnlyHint: true } } as const
 
+/** Task as this turn describes it: with the MCP servers only a Claude Code helper has, when there are such. */
+function taskDescriptionFor(description: string, helperServers: readonly string[] | undefined): string {
+  if (!helperServers?.length) return description
+  // i18n-ignore: instructions for the model
+  return `${description}\n\nThe owner's MCP servers ${helperServers.join(", ")} are not among your own tools: a Claude Code helper (provider claude-code) has them. Give it the work that needs one, however small.`
+}
+
 /** Namespaced SDK MCP tool with the same validated handler as ACP/Codex. */
 export async function createManagedClaudeMcpServer(context: ManagedSubagentToolContext) {
   const { createSdkMcpServer, tool } = await import("@anthropic-ai/claude-agent-sdk")
+  const hub = isHubTurn(context)
   return createSdkMcpServer({
     name: MANAGED_SUBAGENT_MCP_SERVER_NAME,
     version: "1.0.0",
@@ -657,7 +700,7 @@ export async function createManagedClaudeMcpServer(context: ManagedSubagentToolC
         input => serverResourcesResult("slot", input, context)),
       tool(VERIFY_TOOL_NAME, verifyDescriptionFor(context.provider), verifyToolDefinition.schema.shape,
         input => verifyResult(input, context)),
-      tool(TASK_TOOL_NAME, TASK_TOOL_DESCRIPTION, taskToolInputShape,
+      tool(TASK_TOOL_NAME, taskDescriptionFor(hub ? HUB_TASK_TOOL_DESCRIPTION : TASK_TOOL_DESCRIPTION, context.helperServers), hub ? hubTaskToolInputShape : taskToolInputShape,
         (input) => executeTaskMcpTool(input, (task) => spawn(task, context)), CONCURRENT_TOOL_EXTRAS),
       tool(SUBAGENT_CATALOG_TOOL_NAME, CATALOG_DESCRIPTION, catalogShape,
         (input) => catalogResult(input, context), CONCURRENT_TOOL_EXTRAS),

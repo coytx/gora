@@ -1,4 +1,3 @@
-import type { WorkspaceIntelligenceDatabase } from "./activity"
 import {
   extractPersistedAssistantTurn,
   normalizeWorkspaceTurnCompleted,
@@ -7,7 +6,6 @@ import {
   type WorkspaceTurnCompletedInput,
   type WorkspaceTurnEngine,
 } from "./turn-events"
-import { appendWorkspaceTurnEvent } from "./runtime-events"
 
 /**
  * Extra per-workspace engine context (e.g. the project orchestrator guide for
@@ -113,13 +111,12 @@ export function publishPersistedWorkspaceTurn(input: {
   successful: boolean
   aborted: boolean
   isHub: boolean
-  database?: WorkspaceIntelligenceDatabase
   publish?: (
     input: WorkspaceTurnCompletedInput,
   ) => WorkspaceTurnCompletedEvent | void
 }): boolean {
-  // The event is appended to workspace_runtime_events and published to
-  // in-process subscribers (none today).
+  // The event is published to in-process subscribers (none today). It is not stored:
+  // nothing read the stored copy, which repeated every answer and tool output of the chat.
   if (
     !input.persisted ||
     !input.authoritative ||
@@ -139,9 +136,6 @@ export function publishPersistedWorkspaceTurn(input: {
     assistantText: persistedTurn.assistantText,
     toolResults: persistedTurn.toolResults,
   })
-  if (input.database) {
-    appendWorkspaceTurnEvent(input.database, event)
-  }
   ;(input.publish ?? workspaceTurnCompleted)(event)
   return true
 }

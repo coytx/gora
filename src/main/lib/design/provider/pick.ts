@@ -6,6 +6,7 @@
 import { CANVAS_DIR, CANVAS_LIMITS, serializeIndex } from "../../../../shared/design-canvas/format"
 import type { Board, CanvasIndex, CanvasNode } from "../../../../shared/design-canvas/model"
 import { DESIGN_DEVICES } from "../../../../shared/plugin-ext"
+import { canvasCore, canvasWrite } from "../canvas-core"
 import { readCanvas, writeCanvasMedia, writeParsedBoard } from "../canvas-store"
 import { DesignStoreError, withDesignLock, writeDesignAtomic } from "../store"
 import { pngSize } from "./snapshot"
@@ -15,7 +16,13 @@ import { readShot, readMeta, updateMeta } from "./store"
 const PAGE_SCREENS = { id: "screens", name: "Экраны", dir: "screens" }
 const SCREEN_RE = /^screen:[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9.-]*$/
 
-export async function pickDirection(root: string, genId: string, index: number, options: { name?: string; screen?: string; pluginName?: string }): Promise<{ boardId: string }> {
+type PickOptions = { name?: string; screen?: string; pluginName?: string }
+
+/** One step: it reads the canvas, places the board beside the others and writes, so nothing may be written in between. */
+export const pickDirection = (root: string, genId: string, index: number, options: PickOptions): Promise<{ boardId: string }> =>
+  withDesignLock(root, () => pickLocked(root, genId, index, options))
+
+async function pickLocked(root: string, genId: string, index: number, options: PickOptions): Promise<{ boardId: string }> {
   const meta = await readMeta(root, genId)
   if (!meta) throw new DesignStoreError("INVALID", "no such generation")
   const direction = meta.directions.find((item) => item.index === index)
@@ -34,7 +41,9 @@ export async function pickDirection(root: string, genId: string, index: number, 
   const pageExists = loaded.doc.index.pages.some((page) => page.id === PAGE_SCREENS.id)
   if (!pageExists) {
     const index2: CanvasIndex = { ...loaded.doc.index, pages: [...loaded.doc.index.pages, PAGE_SCREENS] }
-    await withDesignLock(root, () => writeDesignAtomic(root, `${CANVAS_DIR}/index.json`, serializeIndex(index2), CANVAS_LIMITS.metaBytes))
+    const rel = `${CANVAS_DIR}/index.json`, text = serializeIndex(index2)
+    await canvasWrite("canvas.writeDesignFile", async () => { await canvasCore("canvas.writeDesignFile", { root, rel, maxBytes: CANVAS_LIMITS.metaBytes }, { body: Buffer.from(text) }) },
+      () => withDesignLock(root, () => writeDesignAtomic(root, rel, text, CANVAS_LIMITS.metaBytes)))
   }
   const dir = (loaded.doc.index.pages.find((page) => page.id === PAGE_SCREENS.id) ?? PAGE_SCREENS).dir
   // To the right of the boards that are there (the same board picked again keeps its place).

@@ -7,7 +7,7 @@ export const structureDesignGen: Messages<typeof source> = {
     close: "Close",
     attach: "Attach {name}",
     attached: "Attached: {name}",
-    notConnected: "{name} is not connected yet: sign in or enter a key in Settings → Plugins.",
+    notConnected: "{name} is not connected yet: sign in or enter a key in Settings → Extensions → Plugins.",
     brief: "What to draw",
     briefPlaceholder: "For example: an order screen with a cart, a total and a Pay button",
     device: "Size",

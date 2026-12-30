@@ -266,6 +266,8 @@ describe.skipIf(!process.versions.electron)("startEngineRun (fake adapters)", ()
         const first = await turn.saveAssistantMessage(answer("first"), { successful: true, sessionId: "session-1", checkpoint: "uuid-1" })
         expect(first).toEqual({ persisted: true, interrupted: false })
         expect(subChatRow(workspace.subChatId).session_id).toBe("session-1")
+        // Cleared by the save itself: finishing the run must not write the whole chat row again.
+        expect(subChatRow(workspace.subChatId).stream_id).toBeNull()
         // An empty assistant message is never a bubble.
         const empty = await turn.saveAssistantMessage({ id: crypto.randomUUID(), role: "assistant", parts: [] }, { successful: true })
         expect(empty).toEqual({ persisted: false, interrupted: false })

@@ -10,6 +10,7 @@ import { Switch } from "../../components/ui/switch"
 import { Check, Copy, Pencil, Trash2, UserPlus, Users, X } from "../../icons/gora"
 import { currentIntlLocale, useT } from "../../lib/i18n"
 import { qrCodeSvgDataUrl } from "../../lib/qr-code"
+import { useRuntimeTarget } from "../../lib/runtime-target"
 import { trpc } from "../../lib/trpc"
 import type { MemberRole, TeamInviteResult, TeamInviteView, TeamMemberView, TeamOverview } from "../../../shared/members"
 import { SettingsActions, SettingsCaption, SettingsGroup, SettingsRow, SettingsSection, SettingsStatus } from "./settings-layout"
@@ -29,9 +30,12 @@ const errorText = (error: { message: string }) => error.message
 export function TeamSettings({ serverConnected }: { serverConnected: boolean }) {
   const t = useT()
   const setRoute = useSetAtom(settingsRouteAtom)
+  const runtime = useRuntimeTarget()
   if (!serverConnected) {
-    return <SettingsSection id="members" title={t("team.needServer.title")} description={t("team.needServer.body")}>
-      <SettingsActions><Button size="sm" onClick={() => setRoute({ group: "server", section: "connection" })}>{t("team.needServer.connect")}</Button></SettingsActions>
+    // A server that is set up but does not answer right now is not «no server».
+    const away = runtime.target?.kind === "server"
+    return <SettingsSection id="members" title={t(away ? "team.serverAway.title" : "team.needServer.title")} description={t(away ? "team.serverAway.body" : "team.needServer.body")}>
+      <SettingsActions><Button size="sm" onClick={() => setRoute({ group: "server", section: "connection" })}>{t(away ? "team.serverAway.open" : "team.needServer.connect")}</Button></SettingsActions>
     </SettingsSection>
   }
   return <TeamPage />
@@ -78,13 +82,13 @@ function TeamPage() {
     </SettingsSection>}
 
     <SettingsSection id="members" title={t("team.members.section")} description={alone ? undefined : t("team.members.sectionHint")}
-      actions={!inviting && !alone ? <Button size="sm" variant="secondary" onClick={() => { setResult(null); setInviting(true) }}><UserPlus size={14} aria-hidden="true" />{t("team.invite.open")}</Button> : undefined}>
+      actions={!inviting && !alone ? <Button size="sm" variant="secondary" onClick={() => { setResult(null); setInviting(true) }}><UserPlus size={14} aria-hidden="true" className="mr-1.5" />{t("team.invite.open")}</Button> : undefined}>
       {data.ownerNameMissing && <SettingsStatus tone="warning">{t("team.members.ownerNameMissing")}</SettingsStatus>}
       {alone && !inviting && !result
         ? <div className="flex flex-col items-start gap-2">
             <div className="flex items-center gap-2 text-sm font-medium"><Users size={16} aria-hidden="true" />{t("team.solo.title")}</div>
             <p className="text-meta text-muted-foreground">{t("team.solo.body")}</p>
-            <Button size="sm" onClick={() => setInviting(true)}><UserPlus size={14} aria-hidden="true" />{t("team.solo.invite")}</Button>
+            <Button size="sm" onClick={() => setInviting(true)}><UserPlus size={14} aria-hidden="true" className="mr-1.5" />{t("team.solo.invite")}</Button>
           </div>
         : <SettingsGroup>
             {data.members.map((member) => <MemberRow key={member.id} member={member} isMe={member.id === data.me?.id} onChanged={refresh}
@@ -124,10 +128,9 @@ function MemberRow({ member, isMe, disabling, onAskDisable, onCancelDisable, onD
   const t = useT()
   const [editing, setEditing] = useState(false)
   const [name, setName] = useState(member.name)
-  const [handover, setHandover] = useState<"owner" | "pause">("owner")
   const update = trpc.runtimeTarget.team.updateMember.useMutation({ onSuccess: () => { setEditing(false); onChanged() }, onError: (error) => toast.error(errorText(error)) })
   const disable = trpc.runtimeTarget.team.disableMember.useMutation({
-    onSuccess: (summary) => { const done = summary as { devicesRevoked: number; tasksStopped: number }; toast.success(`${t("team.disable.done")}. ${t("team.disable.summary", { devices: done.devicesRevoked, tasks: done.tasksStopped })}`); onDisabled() },
+    onSuccess: (summary) => { const done = summary as { devicesRevoked: number }; toast.success(`${t("team.disable.done")}. ${t("team.disable.summary", { devices: done.devicesRevoked })}`); onDisabled() },
     onError: (error) => toast.error(errorText(error)),
   })
   // «Пригласить снова»: a fresh invitation for the same person (the server brings a disabled one back as «invited»).
@@ -178,10 +181,7 @@ function MemberRow({ member, isMe, disabling, onAskDisable, onCancelDisable, onD
         <div className="settings-row-description">{t("team.disable.body")}</div>
       </div>
       <div className="settings-row-control flex flex-wrap items-center gap-2">
-        <span className="text-meta text-muted-foreground">{t("team.disable.handover")}</span>
-        <SegmentedControl size="sm" aria-label={t("team.disable.handover")} value={handover} onChange={setHandover}
-          options={[{ value: "owner", label: t("team.disable.toOwner") }, { value: "pause", label: t("team.disable.pause") }]} />
-        <Button size="sm" variant="destructive" disabled={disable.isPending} onClick={() => disable.mutate({ memberId: member.id, handover })}>{t("team.disable.confirm")}</Button>
+        <Button size="sm" variant="destructive" disabled={disable.isPending} onClick={() => disable.mutate({ memberId: member.id })}>{t("team.disable.confirm")}</Button>
         <Button size="sm" variant="ghost" onClick={onCancelDisable}>{t("team.disable.cancel")}</Button>
       </div>
     </div>}

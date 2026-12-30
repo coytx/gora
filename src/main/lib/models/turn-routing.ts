@@ -19,13 +19,27 @@ import { getSqlite } from "../db"
 import { kv } from "../db/kv"
 import { createId } from "../db/utils"
 import { isVoiceTurn, type DeviceContext } from "../../../shared/device-context"
-import { adaptChoiceToPurpose, effectiveChoice, parseModelVariant, resolveModelChoice, type ModelCatalog, type ModelChoice, type ModelPurpose } from "../../../shared/model-config"
+import { adaptChoiceToPurpose, effectiveChoice, parseModelVariant, resolveModelChoice, type ModelCatalog, type ModelChoice, type ModelPurpose, type ReasoningCapability, type ReasoningSelection } from "../../../shared/model-config"
 import { isOpenAICompatibleProviderId } from "../../../shared/openai-compatible"
 import { getModelCatalog, readModelsConfig } from "./config"
 import { anyRefMatches } from "../../../shared/subagent-routing"
 import { getEffectiveRoutingPolicy } from "../subagents/routing-store"
 
 const overrideKey = (subChatId: string) => `model_override:${subChatId}`
+
+/**
+ * The level of a typed Home turn nobody chose one for: «Низкий», where the model has levels (undefined: leave it).
+ *
+ * Chosen or not is read off the turn itself. A stored choice (chat override, purpose, default) chose when it has
+ * a `level`, an `effort` other than "normal" or «Ультракод»: `resolveModelChoice` then puts `reasoning` on the
+ * turn. A choice of `effort: "normal"` with no level (the setting as saved by picking only a model, and «the
+ * model's own level») puts none, the same as no setting. A client's own pick and a task's effort arrive as
+ * `reasoning` / `effort` too. Nothing is written to the settings.
+ */
+export function homeDefaultReasoning(capability: ReasoningCapability | null): ReasoningSelection | undefined {
+  // An unknown model (an alias before discovery): the CLI drops a level the model does not take.
+  return !capability || capability.levels.includes("low") ? { level: "low", ultra: false } : undefined
+}
 
 /** The sub-chat's own model («только этот чат»), or null (it follows the settings). */
 export function readChatOverride(subChatId: string, sqlite: Database.Database = getSqlite()): ModelChoice | null {

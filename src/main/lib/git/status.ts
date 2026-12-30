@@ -13,6 +13,7 @@ import {
 import { gitCache } from "./cache";
 import { isNotGitWorkspace } from "./git-utils";
 import { createGit } from "./git-factory";
+import { parseRemoteUrl } from "../../../shared/project-publish";
 
 /** A commit id (abbreviated or full SHA-1/SHA-256): never a git option or a revision expression. */
 const commitHashSchema = z
@@ -57,9 +58,10 @@ export async function readChangesStatus(
 	const parsed = parseGitStatus(status);
 
 	// Run independent git operations in parallel (VS Code style)
-	const [branchComparison, trackingStatus] = await Promise.all([
+	const [branchComparison, trackingStatus, remoteUrl] = await Promise.all([
 		getBranchComparison(git, defaultBranch),
 		getTrackingBranchStatus(git),
+		git.raw(["config", "--get", "remote.origin.url"]).catch(() => ""),
 	]);
 
 	// Run numstat operations in parallel
@@ -82,6 +84,7 @@ export async function readChangesStatus(
 		pushCount: trackingStatus.pushCount,
 		pullCount: trackingStatus.pullCount,
 		hasUpstream: trackingStatus.hasUpstream,
+		remoteHost: parseRemoteUrl(remoteUrl)?.host ?? null,
 	};
 }
 

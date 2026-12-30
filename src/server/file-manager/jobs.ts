@@ -30,6 +30,7 @@ import { pipeline } from "node:stream/promises"
 import { FileManagerError, validateName, type FileEntry, type FileManager } from "./core"
 import { createZipWriter, openZipEntry, readZipDirectory, safeEntryPath, ZipFormatError } from "./zip"
 import { tm } from "../../main/lib/i18n"
+import { jobsCall, jobsOn } from "../../main/lib/native/jobs"
 
 export type FileJobKind = "compress" | "extract"
 export type FileJobState = "running" | "done" | "failed" | "cancelled"
@@ -257,6 +258,49 @@ export function createFileJobs(fm: FileManager, options: FileJobsOptions = {}) {
     }
   }
 
+  // -------------------------------------------------------------- the same in gora-core
+
+  /**
+   * Compress or extract as one step of the sidecar; null when TypeScript has to do it. It publishes by itself, so the
+   * drive is told here. A refusal comes back as the same message TypeScript would give.
+   */
+  async function native(method: "jobs.compress" | "jobs.extract", job: FileJob, signal: AbortSignal, input: Record<string, unknown>): Promise<FileEntry | null> {
+    if (!jobsOn(method)) return null
+    const counted = (event: unknown) => {
+      const { done, total, files, skipped } = event as Pick<FileJob, "done" | "total" | "files" | "skipped">
+      Object.assign(job, { done, total, files, skipped })
+    }
+    try {
+      const reply = await jobsCall<Pick<FileJob, "done" | "total" | "files" | "skipped"> & { entry: FileEntry }>(method,
+        { filesRoot: fm.filesRoot, archiveName: tm("srvFiles.archiveName"), maxEntries, ...input },
+        { signal, onProgress: counted })
+      counted(reply.value)
+      fm.notifyChanged(reply.value.entry.path)
+      return reply.value.entry
+    } catch (error) {
+      const failed = error as { code?: string; message: string }
+      // never started: no binary, or a sidecar without the method
+      if (failed.code === "UNAVAILABLE" || failed.code === "NO_METHOD") return null
+      let refusal: { key: string; params: Record<string, string> } | null = null
+      try { refusal = JSON.parse(failed.message) } catch { /* not a refusal */ }
+      if (refusal?.key) throw new FileManagerError("CONFLICT", tm(refusal.key as Parameters<typeof tm>[0], refusal.params))
+      throw error
+    }
+  }
+
+  async function measureNative(record: FolderSize, abs: string): Promise<boolean> {
+    if (!jobsOn("jobs.du")) return false
+    try {
+      const reply = await jobsCall<Pick<FolderSize, "size" | "files" | "dirs">>("jobs.du", { path: abs },
+        { onProgress: (event) => { const { size, files, dirs } = event as unknown as FolderSize; Object.assign(record, { size, files, dirs }) } })
+      Object.assign(record, { size: reply.value.size, files: reply.value.files, dirs: reply.value.dirs, state: "done", finishedAt: Date.now() })
+      return true
+    } catch {
+      Object.assign(record, { size: 0, files: 0, dirs: 0 })
+      return false
+    }
+  }
+
   // -------------------------------------------------------------- du
 
   const sizes = new Map<string, FolderSize>()
@@ -286,6 +330,9 @@ export function createFileJobs(fm: FileManager, options: FileJobsOptions = {}) {
       let name = validateName(input.name?.trim() || fallback)
       if (!/\.zip$/i.test(name)) name = validateName(`${name}.zip`)
       return start("compress", name, { sources: input.paths, target: dir }, async (job, signal) => {
+        // a restricted device's scope is judged entry by entry: only here
+        const done = access.mayRead ? null : await native("jobs.compress", job, signal, { paths: input.paths, dir, name })
+        if (done) return done
         const { items, total } = await collect(job, input.paths, access.mayRead)
         job.total = total
         return fm.publishFile(dir, name, async (stage) => {
@@ -330,6 +377,10 @@ export function createFileJobs(fm: FileManager, options: FileJobsOptions = {}) {
       if (target.kind !== "dir") throw new FileManagerError("NOT_A_DIRECTORY", tm("srvFiles.notFolder"))
       const dirAbs = target.abs
       return start("extract", basename(archive.abs), { sources: [archive.path], target: dir }, async (job, signal) => {
+        const done = access.mayWrite || options.freeBytes ? null : await native("jobs.extract", job, signal, {
+          path: archive.path, dir, maxExtractBytes: options.maxExtractBytes, maxRatio, bombMinBytes,
+        })
+        if (done) return done
         const stage = join(dirAbs, `.gora-extract-${randomUUID()}`)
         await mkdir(stage, { mode: 0o755 })
         try {
@@ -378,7 +429,7 @@ export function createFileJobs(fm: FileManager, options: FileJobsOptions = {}) {
       const record: FolderSize = { path: key, state: "running", size: 0, files: 0, dirs: 0, startedAt: Date.now(), finishedAt: null, error: null }
       sizes.set(key, record)
       if (sizes.size > 500) sizes.delete(sizes.keys().next().value!)
-      void measure(record, located.abs)
+      void measureNative(record, located.abs).then((measured) => (measured ? undefined : measure(record, located.abs)))
       return { ...record }
     },
   }

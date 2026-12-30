@@ -1,13 +1,13 @@
 /**
  * What the old sidebar could do with a project or one of its chats, as two action lists for the context menu and the
- * «…» button of «Рабочие проекты»: new chat, open the main chat, rename, copy the path, private / normal, access,
+ * «…» button of «Рабочие проекты»: new chat, open the main chat, publish to GitHub, rename, copy the path, private / normal, access,
  * archive and restore, delete (with the undo window); for a chat: open, rename, pin, copy the branch, export,
  * a new window, archive (with the worktree check) and delete. The dialogs they need are returned as `dialogs`.
  */
 import { useAtomValue, useSetAtom } from "jotai"
 import { useCallback, useMemo, useRef, useState, type ReactNode } from "react"
 import { toast } from "sonner"
-import { Archive, ChevronRight, Copy, ExternalLink, Lock, LockOpen, Pencil, Pin, Plus, RotateCcw, Settings2, Share2, Trash2 } from "../../icons/gora"
+import { Archive, ChevronRight, Copy, ExternalLink, Lock, LockOpen, Pencil, Pin, Plus, RotateCcw, Settings2, Share2, Trash2, Upload } from "../../icons/gora"
 import { ConfirmArchiveDialog } from "../../components/confirm-archive-dialog"
 import { confirmDialog } from "../../components/ui/confirm-dialog"
 import { deleteWithUndo } from "../../components/ui/undo-toast"
@@ -29,6 +29,8 @@ import { useDefaultOrchestratorEngine } from "../project-orchestrator/hooks"
 import { PrivateProjectAccessDialog } from "../project-orchestrator/private-project-access-dialog"
 import { PINNED_CHATS_KEY, useIdSet } from "../project-orchestrator/project-prefs"
 import { isPrivateProject } from "../project-orchestrator/project-visibility"
+import { openProjectPublish } from "../project-publish/publish-state"
+import { useIsOwner } from "../structure/design/build/use-owner"
 import { useProjectPins } from "./project-pins"
 import { projectQuickSettingsAtom } from "./project-quick-settings-state"
 import { useChangeProjectVisibility } from "./project-settings-hooks"
@@ -70,6 +72,7 @@ export function useProjectActions(): ProjectActions {
   const { archivedProjectIds, setProjectArchived, archiveProjects, restoreProjects } = useProjectArchive()
   const [pinnedChatIds, setChatPinned] = useIdSet(PINNED_CHATS_KEY)
   const projectPins = useProjectPins()
+  const isOwner = useIsOwner()
   const openQuickSettings = useSetAtom(projectQuickSettingsAtom)
 
   const ensure = trpc.projectOrchestrator.ensure.useMutation()
@@ -189,6 +192,7 @@ export function useProjectActions(): ProjectActions {
       { id: "main", label: t("macDock.projects.menu.openMain"), icon: <ExternalLink className="h-4 w-4" />, disabled: opening, onSelect: () => void openProject(project.id) },
       { id: "pin", label: t(pinned ? "shell.mainSidebar.unpin" : "shell.mainSidebar.pin"), icon: <Pin className="h-4 w-4" />, separatorBefore: true, onSelect: () => projectPins.setPinned(project.id, !pinned) },
       { id: "quick", label: t("shell.mainSidebar.projectSettings"), icon: <Settings2 className="h-4 w-4" />, onSelect: () => openQuickSettings(project.id) },
+      { id: "publish", label: t("publish.entry.menu"), icon: <Upload className="h-4 w-4" />, hidden: !isOwner || missingProjectIds.has(project.id), onSelect: () => openProjectPublish(project.id) },
       { id: "rename", label: t("macDock.projects.menu.rename"), icon: <Pencil className="h-4 w-4" />, onSelect: () => setRenamingProject({ id: project.id, name: project.name }) },
       { id: "path", label: t("macDock.projects.menu.copyPath"), icon: <Copy className="h-4 w-4" />, onSelect: () => { void navigator.clipboard.writeText(project.path); toast.success(t("macDock.projects.menu.pathCopied"), { description: project.path }) } },
       { id: "visibility", separatorBefore: true, label: isPrivate ? t("macDock.projects.menu.makeNormal") : t("macDock.projects.menu.makePrivate"), icon: isPrivate ? <LockOpen className="h-4 w-4" /> : <Lock className="h-4 w-4" />, onSelect: () => void changeVisibility(project, isPrivate ? "normal" : "private") },
@@ -203,7 +207,7 @@ export function useProjectActions(): ProjectActions {
         : { id: "delete", separatorBefore: hideArchive, label: t("macDock.projects.menu.deleteProject"), icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: () => setDeleteDialog([asDeletable]) },
       { id: "purge", hidden: missingProjectIds.has(project.id), label: t("macDock.workProjects.selectMode.purge"), icon: <Trash2 className="h-4 w-4" />, destructive: true, onSelect: () => setPurgeDialog({ projects: [asDeletable] }) },
     ]
-  }, [archivedProjectIds, missingProjectIds, opening, newChatIn, openProject, changeVisibility, archiveProjects, restoreProjects, removeMissing, projectPins, openQuickSettings, t])
+  }, [archivedProjectIds, missingProjectIds, opening, newChatIn, openProject, changeVisibility, archiveProjects, restoreProjects, removeMissing, projectPins, openQuickSettings, isOwner, t])
 
   // ---- chats ----
   const saveChatName = useCallback(async (name: string) => {

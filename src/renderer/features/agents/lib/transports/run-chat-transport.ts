@@ -5,6 +5,7 @@ import type { DocumentContext } from "../../../../../shared/document-context"
 import type { ChatProviderId } from "../../../../../shared/provider-policy"
 import { trpcClient } from "../../../../lib/trpc"
 import { pinSubChatProvider } from "../sub-chat-provider-overrides"
+import { stopIntent } from "./chat-stop"
 import { handleLimitErrorChunk } from "../../../limits/limit-error"
 import { publishFailedNotice, publishRouteNote } from "../run-replay"
 import { isExplicitPickFor } from "../chat-choice-writer"
@@ -346,9 +347,11 @@ export abstract class RunChatTransport<C extends RunChatTransportConfig = RunCha
         const release = () => {
           if (this.viewer === self) this.viewer = null
         }
+        // Why Stop was pressed (chat-stop.ts), kept for a run that is accepted only after it.
+        let keepHelpers: boolean | undefined
         const cancelRun = (id: string) => {
           void trpcClient.runs.cancel
-            .mutate({ runId: id })
+            .mutate({ runId: id, ...(keepHelpers === undefined ? {} : { keepHelpers }) })
             .catch((error: unknown) => this.log(`cancel failed: ${error instanceof Error ? error.message : String(error)}`))
         }
         const detach = () => {
@@ -363,6 +366,7 @@ export abstract class RunChatTransport<C extends RunChatTransportConfig = RunCha
           if (finished) return
           this.log(`abort run=${runId ? runId.slice(-8) : "pending"}`)
           aborted = true
+          keepHelpers = stopIntent(subChatId)
           // Deltas still waiting to be merged arrived before Stop: they are shown.
           attachment?.flush()
           detach()

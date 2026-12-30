@@ -5,7 +5,8 @@ import type {
   PrivateFinderService,
   PrivateFinderStatus,
 } from "../../finder/private-volume"
-import type { SharedFileIndex, SharedFileRecord } from "../../../../server/finder/shared-files"
+import type { SharedFileRecord } from "../../../../server/finder/shared-files"
+import type { SharedIndex } from "../../../../server/finder/shared-files-native"
 import { assertDeviceDrivePath } from "../../device-file-scope"
 import type { GoraDriveService, GoraDriveStatus } from "../../../bootstrap/gora-drive"
 import { tm } from "../../i18n"
@@ -122,24 +123,24 @@ function mayReach(ctx: ScopeContext, record: Pick<SharedFileRecord, "rootId" | "
  * Refuses (the role's path error) a record a restricted device may not reach;
  * an id it does not know is refused the same way, so ids reveal nothing.
  */
-function assertRecordInScope(ctx: ScopeContext, index: SharedFileIndex, id: string, write: boolean): void {
+async function assertRecordInScope(ctx: ScopeContext, index: SharedIndex, id: string, write: boolean): Promise<void> {
   if (!restricted(ctx)) return
-  const record = index.get(id)
+  const record = await index.get(id)
   assertDeviceDrivePath(ctx, record ? drivePathOf(record) : "\0", { write })
 }
 
 /** Most records one `sharedFiles.list` call returns. */
 export const SHARED_FILES_LIST_MAX = 20_000
 
-export function createSharedFilesRouter(getIndex: () => SharedFileIndex) {
+export function createSharedFilesRouter(getIndex: () => SharedIndex) {
   return router({
     // A page of the index, never all of it: a big workspace holds millions of records.
     list: publicProcedure
       .input(z.object({ limit: z.number().int().min(1).max(SHARED_FILES_LIST_MAX).optional(), offset: z.number().int().min(0).optional() }).optional())
       .query(async ({ ctx, input }) => {
         const index = getIndex()
-        await index.reconcileQuiet()
-        const page = index.page({
+        // The index follows the disk by itself (the watcher and the periodic pass): walking the whole tree here held every caller.
+        const page = await index.page({
           limit: input?.limit ?? SHARED_FILES_LIST_MAX, offset: input?.offset,
           accept: restricted(ctx) ? (record) => mayReach(ctx, record) : undefined,
         })
@@ -148,7 +149,7 @@ export function createSharedFilesRouter(getIndex: () => SharedFileIndex) {
     read: publicProcedure
       .input(z.object({ id: z.string().uuid() }))
       .query(async ({ ctx, input }) => {
-        assertRecordInScope(ctx, getIndex(), input.id, false)
+        await assertRecordInScope(ctx, getIndex(), input.id, false)
         const result = await getIndex().readVersion(input.id)
         // The record may have moved between the check and the read.
         if (restricted(ctx)) assertDeviceDrivePath(ctx, drivePathOf(result.record))
@@ -166,13 +167,13 @@ export function createSharedFilesRouter(getIndex: () => SharedFileIndex) {
           base64: z
             .string()
             .max(28 * 1024 * 1024)
-            .regex(
-              /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/,
-            ),
+            // not a repeated group of four: V8 overflows its stack on one from a few megabytes on
+            .regex(/^[A-Za-z0-9+/]*={0,2}$/)
+            .refine((text) => text.length % 4 === 0),
         }),
       )
       .mutation(async ({ ctx, input }) => {
-        assertRecordInScope(ctx, getIndex(), input.id, true)
+        await assertRecordInScope(ctx, getIndex(), input.id, true)
         try {
           return await getIndex().writeIfVersion(
             input.id,

@@ -21,19 +21,22 @@ export function internalServiceProjectIds(
   const candidates = projects.filter(project => paths.has(resolve(project.path)))
   if (!candidates.length) return new Set()
   const ids = candidates.map(project => project.id)
-  // Inspect only presence of recoverable content. Never load transcripts into a project list.
+  // Inspect only presence of recoverable content. Never load transcripts into a project list: only a project chat's are
+  // looked at (the kind decides for the others), and anything longer than an empty list counts by its size alone
+  // (octet_length reads no content), so this list never reads or parses a long history.
   const affiliations = db.select({
     projectId: chats.projectId,
     kind: chats.kind,
     documentSpaceId: chats.documentSpaceId,
-    hasTranscript: sql<number>`max(
-      CASE WHEN trim(coalesce(${subChats.messages}, '')) = '' THEN 0
-        WHEN json_valid(${subChats.messages}) THEN
-          CASE WHEN json_type(${subChats.messages}) = 'array' AND json_array_length(${subChats.messages}) = 0 THEN 0 ELSE 1 END
-        ELSE 1 END
-    )`,
-  }).from(chats).leftJoin(subChats, eq(subChats.chatId, chats.id))
-    .where(inArray(chats.projectId, ids)).groupBy(chats.id).all()
+    hasTranscript: sql<number>`CASE WHEN "chats"."kind" = 'project' THEN EXISTS (
+      SELECT 1 FROM "sub_chats" AS "s" WHERE "s"."chat_id" = "chats"."id" AND
+        CASE WHEN octet_length("s"."messages") > 64 THEN 1
+          WHEN trim(coalesce("s"."messages", '')) = '' THEN 0
+          WHEN json_valid("s"."messages") THEN
+            CASE WHEN json_type("s"."messages") = 'array' AND json_array_length("s"."messages") = 0 THEN 0 ELSE 1 END
+          ELSE 1 END
+    ) ELSE 0 END`,
+  }).from(chats).where(inArray(chats.projectId, ids)).all()
   const protectedIds = new Set(db.select({ projectId: projectTasks.projectId }).from(projectTasks)
     .where(inArray(projectTasks.projectId, ids)).groupBy(projectTasks.projectId).all().map(row => row.projectId))
   for (const chat of affiliations) {

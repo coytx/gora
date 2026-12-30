@@ -1,4 +1,5 @@
 import { isEngineAnswer } from "../../../../shared/service-jobs"
+import { claudeResumeSessionId } from "../../../../shared/claude-session"
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm"
 import { archiveWorkspaceChat, ChatNotArchivableError } from "../../chat-archive"
 import { stopAgentProcessesOfChat } from "../../agent-processes/service"
@@ -16,14 +17,9 @@ import {
 } from "../../analytics"
 import { fileStatsCache } from "../../chat-file-stats"
 import { chats, getDatabase, getSqlite, projects, subChats } from "../../db"
-import { readSubChatHeads, subChatIdsOfChats } from "../../sub-chat-transcript-cache"
-import { parsedTranscriptCache } from "../../parsed-transcript-cache"
+import { subChatIdsOfChats } from "../../sub-chat-transcript-cache"
 import { readToolOutputBounded } from "../../tool-output-cap"
-import { bytePage, capToolPart, compactPage, compactPagePrecompacted, precompactedWeight, precompactMessages, type PrecompactedMessage, DEFAULT_COMPACT_PAGE_BYTES, SLICE_DEFAULT_CHARS, SLICE_FIELDS, SLICE_MAX_CHARS } from "../../transcript-compact"
-import {
-  bytePageNative, ColdReadGate, compactPageNative, countMessages, fieldSliceNative, fieldSliceParsed, PageMemo, plainPageNative, readTranscriptHead,
-  SLICE_PARSE_CAP_BYTES, toolPartNative, TranscriptBusyError, TranscriptUnreadableError,
-} from "../../transcript-slice"
+import { SLICE_FIELDS, SLICE_MAX_CHARS } from "../../transcript-compact"
 import { trpcErrorWithData } from "../error-data"
 import { getRuntime } from "../../../runtime"
 import {
@@ -46,10 +42,15 @@ import { publicProcedure, router, splitProcedure } from "../index"
 import { filterByProject, viewerOf } from "../../project-visibility"
 import { resolveMainChatId } from "../../project-orchestrator/repository"
 import { withRunEngines } from "../../runs/sub-chat-engine"
+import { movedChatStats } from "../../transcripts/moved/store"
 import {
-  replaceSubChatMessagesCas,
+  subChatColumns,
   SubChatMessageRevisionConflictError,
-} from "../../workspace-intelligence/sub-chat-messages"
+  TranscriptBusyError,
+  transcripts,
+  transcriptsSync,
+  type PartQuery,
+} from "../../transcripts/store"
 import { reconcileHubChatRows } from "../../hub-chat-reconciliation"
 import { clearAcpTurnState } from "../../life/hub-acp-turn-state"
 import { isArchivableLegacyHubDuplicate } from "../../../../shared/workspace-lifecycle"
@@ -246,21 +247,12 @@ function loadHubChatBundle(
   project: typeof projects.$inferSelect,
   light = false,
 ) {
-  const db = getDatabase()
   let chatSubChats: Array<Record<string, unknown> & { id: string; createdAt: Date | null; updatedAt: Date | null; messages: unknown }> = light
     ? loadHubSubChatsWithoutMessages(chat.id)
-    : db.select().from(subChats).where(eq(subChats.chatId, chat.id)).all()
+    : transcriptsSync().rowsOfChat(chat.id)
 
   if (chatSubChats.length === 0) {
-    const createdSub = db
-      .insert(subChats)
-      .values({
-        chatId: chat.id,
-        mode: "agent",
-        messages: "[]",
-      })
-      .returning()
-      .get()
+    const createdSub = transcriptsSync().create({ chatId: chat.id, mode: "agent" })
     chatSubChats = createdSub ? [createdSub] : []
   }
   chatSubChats = orderHubSubChats(chatSubChats)
@@ -286,21 +278,14 @@ function loadHubChatBundle(
 function loadHubSubChatsWithoutMessages(chatId: string) {
   const db = getDatabase()
   const rows = db
-    .select({
-      ...subChatColumnsWithoutMessages,
-      messageCount: sql<number | null>`CASE
-        WHEN json_valid(${subChats.messages})
-          AND json_type(${subChats.messages}) = 'array'
-        THEN json_array_length(${subChats.messages})
-      END`,
-      isBlank: sql<number>`trim(${subChats.messages}) = ''`,
-      messagesBytes: sql<number>`octet_length(${subChats.messages})`,
-    })
+    .select({ ...subChatColumns.withoutTranscript, ...subChatColumns.shape })
     .from(subChats)
     .where(eq(subChats.chatId, chatId))
     .all()
   return rows.map(({ isBlank, ...row }) => ({
     ...row,
+    // Counting a long transcript means parsing it: nobody waits for the number, so it is not told.
+    messageCount: Number(row.messagesBytes) > 4096 ? null : row.messageCount,
     // The ranking reads this; it is replaced by "[]" in the answer below.
     messages: (row.messageCount != null ? new Array<unknown>(Number(row.messageCount)) : Number(isBlank) === 1 ? "" : "\u0000unparsable") as unknown,
   }))
@@ -365,12 +350,8 @@ function loadHubCandidates(candidateChats: Array<typeof chats.$inferSelect>) {
           chatId: subChats.chatId,
           createdAt: subChats.createdAt,
           updatedAt: subChats.updatedAt,
-          messageCount: sql<number | null>`CASE
-            WHEN json_valid(${subChats.messages})
-              AND json_type(${subChats.messages}) = 'array'
-            THEN json_array_length(${subChats.messages})
-          END`,
-          isBlank: sql<number>`trim(${subChats.messages}) = ''`,
+          messageCount: subChatColumns.shape.messageCount,
+          isBlank: subChatColumns.shape.isBlank,
         })
         .from(subChats)
         .where(inArray(subChats.chatId, chatIds))
@@ -400,76 +381,10 @@ function loadHubCandidates(candidateChats: Array<typeof chats.$inferSelect>) {
   }))
 }
 
-/** Every sub-chat column except the transcript. */
-const subChatColumnsWithoutMessages = {
-  id: subChats.id,
-  name: subChats.name,
-  chatId: subChats.chatId,
-  sessionId: subChats.sessionId,
-  streamId: subChats.streamId,
-  mode: subChats.mode,
-  messageRevision: subChats.messageRevision,
-  workingDir: subChats.workingDir,
-  provider: subChats.provider,
-  model: subChats.model,
-  createdAt: subChats.createdAt,
-  updatedAt: subChats.updatedAt,
-}
-
-/** The same plus the transcript's size in bytes (`octet_length` reads the row header only). */
-const subChatMetaColumns = {
-  ...subChatColumnsWithoutMessages,
-  messagesBytes: sql<number>`octet_length(${subChats.messages})`,
-}
-
-// ── paged reads of huge transcript rows (transcript-slice.ts) ──────────────────────────────────────────────
-
-/** Rows above this size are read natively; `GORA_TRANSCRIPT_PARSE_CAP_BYTES` moves it (tests, tuning). */
-const hugeRowBytes = (): number => {
-  const raw = Number(process.env.GORA_TRANSCRIPT_PARSE_CAP_BYTES)
-  return Number.isFinite(raw) && raw >= 0 && process.env.GORA_TRANSCRIPT_PARSE_CAP_BYTES !== undefined ? raw : SLICE_PARSE_CAP_BYTES
-}
-const coldReadGate = new ColdReadGate({ maxQueue: 24, maxWaitMs: 12_000 })
-/**
- * Rows of a few giant messages: the row is parsed ONCE per revision, every message compacted (normal and tight) and the small result
- * kept, so any later page (older pages, other windows, a burst of requests) is assembled from it without touching the row.
- */
-const giantMemo = new Map<string, { items: PrecompactedMessage[]; weight: number }>()
-let giantWeight = 0
-const GIANT_MEMO_ENTRY_BYTES = 24 * 1024 * 1024
-const GIANT_MEMO_TOTAL_BYTES = 64 * 1024 * 1024
-function giantCompactPage(sqlite: ReturnType<typeof getSqlite>, id: string, head: { revision: number; bytes: number }, input: { before?: number; limit: number; maxBytes?: number }): TranscriptPageResult | null {
-  const key = `${id}\0${head.revision}\0${head.bytes}`
-  const known = giantMemo.get(key)
-  let items: PrecompactedMessage[]
-  if (known) { giantMemo.delete(key); giantMemo.set(key, known); items = known.items }
-  else {
-    const transcript = parsedTranscriptCache.read(sqlite, id)
-    if (!transcript) return null
-    items = precompactMessages(transcript.messages)
-    const weight = precompactedWeight(items)
-    if (weight <= GIANT_MEMO_ENTRY_BYTES) {
-      giantMemo.set(key, { items, weight })
-      giantWeight += weight
-      while (giantWeight > GIANT_MEMO_TOTAL_BYTES && giantMemo.size > 1) {
-        const oldest = giantMemo.keys().next().value as string
-        giantWeight -= giantMemo.get(oldest)!.weight
-        giantMemo.delete(oldest)
-      }
-    }
-  }
-  return { ...compactPagePrecompacted(items, input), revision: head.revision }
-}
-/** A huge row whose messages average more than this is read by the parser (SQLite would hand over the whole row message by message). */
-const GIANT_MESSAGE_AVERAGE_BYTES = 1_500_000
-const pageMemo = new PageMemo()
-interface TranscriptPageResult { messages: unknown[]; start: number; total: number; hasMore: boolean; nextBefore: number; revision: number }
-const estimatePageBytes = (messages: unknown[]): number => { try { return JSON.stringify(messages).length } catch { return 0 } }
-
-/** One native read through the gate; a full queue or a long wait is a retryable error. A row SQLite cannot read (`TranscriptUnreadableError`) is left to the caller, who falls back to the parser. */
-async function hugeRead<T>(key: string, task: () => T): Promise<T> {
+/** A full read queue or a long wait is a retryable error for the client. */
+async function retryWhenBusy<T>(read: () => Promise<T>): Promise<T> {
   try {
-    return await coldReadGate.run(key, task)
+    return await read()
   } catch (error) {
     if (error instanceof TranscriptBusyError) {
       throw trpcErrorWithData("TOO_MANY_REQUESTS", tm("srvMisc.mobileContract.transcriptBusy"), { cause: "TRANSCRIPT_BUSY", reason: "retry" })
@@ -565,15 +480,7 @@ async function ensureMainHub(light: boolean) {
     throw new Error("Failed to create Hub chat")
   }
 
-  const subChat = db
-    .insert(subChats)
-    .values({
-      chatId: chat.id,
-      mode: "agent",
-      messages: "[]",
-    })
-    .returning()
-    .get()
+  const subChat = transcriptsSync().create({ chatId: chat.id, mode: "agent" })
 
   console.log("[chats.ensureMain] created Hub chat:", chat.id)
 
@@ -586,6 +493,10 @@ async function ensureMainHub(light: boolean) {
     project,
   }
 }
+
+/** A Claude answer by its own metadata (older ones name no provider). */
+const isClaudeAnswer = (message: any): boolean =>
+  message?.metadata?.provider === "claude-code" || message?.metadata?.provider === "claude" || claudeResumeSessionId([message]) !== undefined
 
 export const chatsRouter = router({
   /**
@@ -668,7 +579,7 @@ export const chatsRouter = router({
     // `includeMessages: false` (contract C1): every sub-chat comes back with messages "[]" and the
     // transcript column is never read (use getSubChatMessagesPage / getSubChatMessages).
     .input(z.object({ id: z.string(), includeMessages: z.boolean().optional() }))
-    .query(({ input }) => {
+    .query(async ({ input }) => {
       const db = getDatabase()
       const chat = db.select().from(chats).where(eq(chats.id, input.id)).get()
       if (!chat) return null
@@ -676,13 +587,9 @@ export const chatsRouter = router({
       // Provider/model as the latest run used them (read-time repair of stale rows).
       const chatSubChats = withRunEngines(
         input.id,
-        (input.includeMessages === false
-          ? db.select({ ...subChatColumnsWithoutMessages, messages: sql<string>`'[]'` }).from(subChats)
-          : db.select().from(subChats)
-        )
-          .where(eq(subChats.chatId, input.id))
-          .orderBy(subChats.createdAt)
-          .all(),
+        input.includeMessages === false
+          ? db.select(subChatColumns.blankTranscript).from(subChats).where(eq(subChats.chatId, input.id)).orderBy(subChats.createdAt).all()
+          : await transcripts().rowsOfChat(input.id, "created"),
         db,
       )
 
@@ -711,7 +618,7 @@ export const chatsRouter = router({
       const chatSubChats = withRunEngines(
         input.chatId,
         db
-          .select(subChatMetaColumns)
+          .select(subChatColumns.meta)
           .from(subChats)
           .where(eq(subChats.chatId, input.chatId))
           .orderBy(subChats.createdAt)
@@ -952,21 +859,17 @@ export const chatsRouter = router({
   getSubChat: publicProcedure
     // `includeMessages: false` skips the transcript (use getSubChatMessagesPage).
     .input(z.object({ id: z.string(), includeMessages: z.boolean().optional() }))
-    .query(({ input, ctx }) => {
+    .query(async ({ input, ctx }) => {
       assertLockedAssistantSubChat(ctx.identity, input.id)
       const db = getDatabase()
       // Skipping the transcript means not reading it from the row either.
       const stored = input.includeMessages === false
         ? db
-            .select({ ...subChatColumnsWithoutMessages, messages: sql<string>`'[]'` })
+            .select(subChatColumns.blankTranscript)
             .from(subChats)
             .where(eq(subChats.id, input.id))
             .get()
-        : db
-            .select()
-            .from(subChats)
-            .where(eq(subChats.id, input.id))
-            .get()
+        : await transcripts().row(input.id)
 
       if (!stored) return null
       const [subChat] = withRunEngines(stored.chatId, [stored], db)
@@ -995,20 +898,15 @@ export const chatsRouter = router({
    */
   getSubChatMessages: publicProcedure
     .input(z.object({ subChatId: z.string(), knownRevision: z.number().int().optional() }))
-    .query(({ input }) => {
-      const sqlite = getSqlite()
+    .query(async ({ input }) => {
       if (input.knownRevision !== undefined) {
-        const head = sqlite
-          .prepare("SELECT message_revision AS revision FROM sub_chats WHERE id = ?")
-          .get(input.subChatId) as { revision: number } | undefined
-        if (!head) return null
-        if (head.revision === input.knownRevision) {
-          return { subChatId: input.subChatId, revision: head.revision, messages: null }
+        const revision = await transcripts().revision(input.subChatId)
+        if (revision === undefined) return null
+        if (revision === input.knownRevision) {
+          return { subChatId: input.subChatId, revision, messages: null }
         }
       }
-      const row = sqlite
-        .prepare("SELECT messages, message_revision AS revision FROM sub_chats WHERE id = ?")
-        .get(input.subChatId) as { messages: string | null; revision: number } | undefined
+      const row = await transcripts().stored(input.subChatId)
       if (!row) return null
       return { subChatId: input.subChatId, revision: row.revision, messages: row.messages || "[]" }
     }),
@@ -1031,58 +929,8 @@ export const chatsRouter = router({
       maxBytes: z.number().int().min(1024).max(16 * 1024 * 1024).optional(),
     }))
     .query(async ({ input }) => {
-      const sqlite = getSqlite()
-      const head = readTranscriptHead(sqlite, input.id)
-      if (!head) return null
-      // The page from the parsed transcript (the cache keeps rows up to 32 MB, a bigger one is parsed and dropped).
-      const parsedPage = (): TranscriptPageResult | null => {
-        const transcript = parsedTranscriptCache.read(sqlite, input.id)
-        if (!transcript) return null
-        const all = transcript.messages
-        if (input.compact) {
-          const page = compactPage(all, { before: input.before, limit: input.limit, maxBytes: input.maxBytes ?? DEFAULT_COMPACT_PAGE_BYTES })
-          return { ...page, revision: transcript.revision }
-        }
-        if (input.maxBytes !== undefined) {
-          // Whole messages, newest first, up to about `maxBytes` (the desktop opens a huge chat this way).
-          return { ...bytePage(all, { before: input.before, limit: input.limit, maxBytes: input.maxBytes }), revision: transcript.revision } as TranscriptPageResult
-        }
-        const total = all.length
-        const end = Math.min(input.before ?? total, total)
-        const start = Math.max(0, end - input.limit)
-        return { messages: all.slice(start, end), start, total, hasMore: start > 0, nextBefore: start, revision: transcript.revision }
-      }
-      if (head.bytes <= hugeRowBytes()) return parsedPage()
-      // A huge row (> 32 MB) is not parsed into the heap on the request thread's whim: one read at a time through the gate, SQLite
-      // streams the requested window (transcript-slice.ts), and a compact page is remembered per revision. Rows made of a few giant
-      // messages (the window IS the row) gain nothing from SQLite and take the parser inside the same gate.
-      const keyOf = (h: { revision: number; bytes: number }) => `page\0${input.id}\0${h.revision}\0${h.bytes}\0${input.before ?? ""}\0${input.limit}\0${input.compact ? 1 : 0}\0${input.maxBytes ?? ""}`
-      const memo = pageMemo.get<TranscriptPageResult>(keyOf(head))
-      if (memo !== undefined) return memo
-      try {
-        return await hugeRead<TranscriptPageResult | null>(keyOf(head), () => {
-          // Re-read inside the turn: the row may have changed while this request waited.
-          const now = readTranscriptHead(sqlite, input.id)
-          if (!now) return null
-          const count = countMessages(sqlite, input.id, now)
-          const giantMessages = count > 0 && now.bytes / count > GIANT_MESSAGE_AVERAGE_BYTES
-          const page: TranscriptPageResult | null = giantMessages && input.compact
-            ? giantCompactPage(sqlite, input.id, now, { before: input.before, limit: input.limit, maxBytes: input.maxBytes })
-            : giantMessages
-            ? parsedPage()
-            : input.compact
-              ? { ...compactPageNative(sqlite, input.id, now, { before: input.before, limit: input.limit, maxBytes: input.maxBytes }), revision: now.revision }
-              : input.maxBytes !== undefined
-                ? { ...bytePageNative(sqlite, input.id, now, { before: input.before, limit: input.limit, maxBytes: input.maxBytes }), revision: now.revision }
-                : { ...plainPageNative(sqlite, input.id, now, { before: input.before, limit: input.limit }), revision: now.revision }
-          if (page && input.compact) pageMemo.set(keyOf(now), page, estimatePageBytes(page.messages))
-          return page
-        })
-      } catch (error) {
-        if (!(error instanceof TranscriptUnreadableError)) throw error
-        // SQLite could not read the row as JSON: the parser treats it as before.
-        return parsedPage()
-      }
+      const { id, ...query } = input
+      return retryWhenBusy(() => transcripts().page(id, query))
     }),
 
   /**
@@ -1107,40 +955,14 @@ export const chatsRouter = router({
       length: z.number().int().min(1).max(SLICE_MAX_CHARS).optional(),
     }))
     .query(async ({ input }) => {
-      const sqlite = getSqlite()
-      const head = readTranscriptHead(sqlite, input.id)
-      if (!head) return null
-      const slice = input.field !== undefined || input.offset !== undefined || input.length !== undefined
-      if (!slice && input.partIndex === undefined) throw new TRPCError({ code: "BAD_REQUEST", message: "partIndex is required" })
-      const field = (input.field ?? "part") as (typeof SLICE_FIELDS)[number]
-      const offset = input.offset ?? 0
-      const length = input.length ?? SLICE_DEFAULT_CHARS
-      const readNative = () => {
-        const now = readTranscriptHead(sqlite, input.id)
-        if (!now) return null
-        if (!slice) return toolPartNative(sqlite, input.id, input.messageIndex, input.partIndex!) ?? null
-        const found = fieldSliceNative(sqlite, input.id, { messageIndex: input.messageIndex, partIndex: input.partIndex, field, offset, length })
-        return found ? { field, ...found, revision: now.revision } : null
+      const { id, field, ...rest } = input
+      const query = { ...rest, field: field as PartQuery["field"] }
+      const slice = query.field !== undefined || query.offset !== undefined || query.length !== undefined
+      if (!slice && query.partIndex === undefined) {
+        if (!(await transcripts().head(id))) return null
+        throw new TRPCError({ code: "BAD_REQUEST", message: "partIndex is required" })
       }
-      const readParsed = () => {
-        const transcript = parsedTranscriptCache.read(sqlite, input.id)
-        if (!transcript) return null
-        const message = transcript.messages[input.messageIndex] as { parts?: unknown } | undefined
-        if (!slice) {
-          const part = Array.isArray(message?.parts) ? message.parts[input.partIndex!] : undefined
-          if (part === undefined || part === null) return null
-          return capToolPart(part)
-        }
-        const found = fieldSliceParsed(message, { partIndex: input.partIndex, field, offset, length })
-        return found ? { field, ...found, revision: transcript.revision } : null
-      }
-      if (head.bytes <= hugeRowBytes()) return readParsed()
-      try {
-        return await hugeRead(`part\0${input.id}\0${head.revision}\0${input.messageIndex}\0${input.partIndex ?? ""}\0${field}\0${slice ? `${offset}:${length}` : "cap"}`, readNative)
-      } catch (error) {
-        if (!(error instanceof TranscriptUnreadableError)) throw error
-        return readParsed()
-      }
+      return retryWhenBusy(() => transcripts().part(id, query))
     }),
 
   /**
@@ -1187,8 +1009,7 @@ export const chatsRouter = router({
           .optional(),
       }),
     )
-    .mutation(({ input }) => {
-      const db = getDatabase()
+    .mutation(async ({ input }) => {
       // Seed an initial user message when provided (mirrors chats.create), so the
       // sub-chat auto-runs the agent on open.
       let messages = "[]"
@@ -1204,18 +1025,14 @@ export const chatsRouter = router({
           },
         ])
       }
-      return db
-        .insert(subChats)
-        .values({
-          chatId: input.chatId,
-          name: input.name,
-          mode: input.mode,
-          provider: input.provider ?? null,
-          model: input.model ?? null,
-          messages,
-        })
-        .returning()
-        .get()
+      return transcripts().create({
+        chatId: input.chatId,
+        name: input.name,
+        mode: input.mode,
+        provider: input.provider ?? null,
+        model: input.model ?? null,
+        messages,
+      })
     }),
 
   /**
@@ -1236,11 +1053,7 @@ export const chatsRouter = router({
       const db = getDatabase()
 
       // 1. Get the source sub-chat
-      const sourceSubChat = db
-        .select()
-        .from(subChats)
-        .where(eq(subChats.id, input.subChatId))
-        .get()
+      const sourceSubChat = await transcripts().row(input.subChatId)
       if (!sourceSubChat) throw new Error("Source sub-chat not found")
 
       // 2. Parse messages and find the cutoff point
@@ -1272,6 +1085,9 @@ export const chatsRouter = router({
         metadata: {
           ...msg.metadata,
           shouldResume: undefined,
+          // Only Claude forks a session (shouldForkResume below). Another engine's id would make the fork write into
+          // the source chat's own session: without it the fork starts a fresh one and is given the history.
+          ...(msg.metadata?.sessionId && !isClaudeAnswer(msg) && { sessionId: undefined }),
           ...(msg === lastAssistant &&
             forkAtSdkUuid && {
               shouldForkResume: true,
@@ -1305,17 +1121,13 @@ export const chatsRouter = router({
       }
 
       // 7. Insert new sub-chat with sessionId from original (needed for resume)
-      const newSubChat = db
-        .insert(subChats)
-        .values({
-          chatId: sourceSubChat.chatId,
-          name: forkName,
-          mode: sourceSubChat.mode,
-          messages: JSON.stringify(forkedMessages),
-          sessionId: sourceSubChat.sessionId,
-        })
-        .returning()
-        .get()
+      const newSubChat = await transcripts().create({
+        chatId: sourceSubChat.chatId,
+        name: forkName,
+        mode: sourceSubChat.mode,
+        messages: JSON.stringify(forkedMessages),
+        sessionId: sourceSubChat.sessionId,
+      })
 
       // 8. Copy .jsonl session files to the new isolated config dir
       if (sourceSubChat.sessionId) {
@@ -1350,7 +1162,7 @@ export const chatsRouter = router({
               delete m.metadata.shouldForkResume
             }
           }
-          replaceSubChatMessagesCas(getSqlite(), {
+          await transcripts().replaceCas({
             subChatId: newSubChat.id,
             expectedRevision: newSubChat.messageRevision,
             messages: forkedMessages,
@@ -1378,7 +1190,7 @@ export const chatsRouter = router({
         expectedRevision: z.number().int().nonnegative(),
       }),
     )
-    .mutation(({ input }) => {
+    .mutation(async ({ input }) => {
       const db = getDatabase()
       let messages: unknown
       try {
@@ -1396,7 +1208,7 @@ export const chatsRouter = router({
         })
       }
       try {
-        replaceSubChatMessagesCas(getSqlite(), {
+        await transcripts().replaceCas({
           subChatId: input.id,
           expectedRevision: input.expectedRevision,
           messages,
@@ -1413,7 +1225,7 @@ export const chatsRouter = router({
       }
       // Without the transcript the caller just wrote: sending it back would cost the whole row again.
       return db
-        .select({ ...subChatColumnsWithoutMessages, messages: sql<string>`'[]'` })
+        .select(subChatColumns.blankTranscript)
         .from(subChats)
         .where(eq(subChats.id, input.id))
         .get()
@@ -1433,16 +1245,12 @@ export const chatsRouter = router({
     )
     .mutation(async ({ input }): Promise<
       | { success: false; error: string }
-      | { success: true; messages: any[] }
+      | { success: true; messages: any[]; filesKept?: true }
     > => {
       const db = getDatabase()
 
       // 1. Get the sub-chat and its messages
-      const subChat = db
-        .select()
-        .from(subChats)
-        .where(eq(subChats.id, input.subChatId))
-        .get()
+      const subChat = await transcripts().row(input.subChatId)
       if (!subChat) {
         return { success: false, error: "Sub-chat not found" }
       }
@@ -1484,11 +1292,11 @@ export const chatsRouter = router({
       // worktree is still untouched.
       let truncatedRevision: number
       try {
-        truncatedRevision = replaceSubChatMessagesCas(getSqlite(), {
+        truncatedRevision = (await transcripts().replaceCas({
           subChatId: input.subChatId,
           expectedRevision: subChat.messageRevision,
           messages: truncatedMessages,
-        }).revision
+        })).revision
       } catch (error) {
         if (error instanceof SubChatMessageRevisionConflictError) {
           return {
@@ -1501,6 +1309,7 @@ export const chatsRouter = router({
 
       // 6. Roll back git state. On failure restore the original transcript so
       // messages and worktree cannot diverge.
+      let filesKept = false
       if (chat?.worktreePath) {
         const res = await applyRollbackStash(chat.worktreePath, input.sdkMessageUuid)
         // A missing checkpoint also fails: we can't safely rollback without
@@ -1512,7 +1321,7 @@ export const chatsRouter = router({
             : null
         if (gitError) {
           try {
-            replaceSubChatMessagesCas(getSqlite(), {
+            await transcripts().replaceCas({
               subChatId: input.subChatId,
               expectedRevision: truncatedRevision,
               messages,
@@ -1525,11 +1334,14 @@ export const chatsRouter = router({
           }
           return { success: false, error: gitError }
         }
+        filesKept = "filesKept" in res
       }
 
       return {
         success: true,
         messages: truncatedMessages,
+        // The folder is shared with other chats: only the conversation went back.
+        ...(filesKept ? { filesKept: true as const } : {}),
       }
     }),
 
@@ -1568,7 +1380,7 @@ export const chatsRouter = router({
         .update(subChats)
         .set({ sessionId: input.sessionId })
         .where(eq(subChats.id, input.id))
-        .returning(subChatColumnsWithoutMessages)
+        .returning(subChatColumns.withoutTranscript)
         .get()
     }),
 
@@ -1583,7 +1395,7 @@ export const chatsRouter = router({
         .update(subChats)
         .set({ mode: input.mode })
         .where(eq(subChats.id, input.id))
-        .returning(subChatColumnsWithoutMessages)
+        .returning(subChatColumns.withoutTranscript)
         .get()
     }),
 
@@ -1598,7 +1410,7 @@ export const chatsRouter = router({
         .update(subChats)
         .set({ name: input.name })
         .where(eq(subChats.id, input.id))
-        .returning(subChatColumnsWithoutMessages)
+        .returning(subChatColumns.withoutTranscript)
         .get()
     }),
 
@@ -1612,18 +1424,14 @@ export const chatsRouter = router({
         deleteFiles: z.boolean().default(false),
       }),
     )
-    .mutation(({ input }) => {
-      const db = getDatabase()
-      const deleted = db
-        .delete(subChats)
-        .where(eq(subChats.id, input.id))
-        .run()
+    .mutation(async ({ input }) => {
+      const deleted = await transcripts().remove(input.id)
       // What its Kimi/Codex session was told (hub-acp-turn-state) goes with it.
-      if (deleted.changes > 0) {
+      if (deleted) {
         try { clearAcpTurnState(input.id) } catch (error) { console.warn("[chats.deleteSubChat] ACP turn state:", error) }
       }
       return {
-        deletedSubChat: deleted.changes > 0,
+        deletedSubChat: deleted,
         deletedFiles: input.deleteFiles,
       }
     }),
@@ -2156,12 +1964,10 @@ export const chatsRouter = router({
       return []
     }
 
-    const sqlite = getSqlite()
-    const heads = readSubChatHeads(
-      sqlite,
-      archiveMode ? subChatIdsOfChats(sqlite, input.chatIds!) : input.openSubChatIds!,
+    const heads = await transcripts().heads(
+      archiveMode ? subChatIdsOfChats(getSqlite(), input.chatIds!) : input.openSubChatIds!,
     )
-    const statsBySubChat = await fileStatsCache.resolve(sqlite, heads)
+    const statsBySubChat = await transcripts().derive(fileStatsCache, heads)
 
     // Aggregate stats per workspace (chatId)
     const statsMap = new Map<
@@ -2273,14 +2079,8 @@ export const chatsRouter = router({
       let chatSubChats
       if (input.subChatId) {
         // Export single sub-chat
-        const singleSubChat = db
-          .select()
-          .from(subChats)
-          .where(and(
-            eq(subChats.id, input.subChatId),
-            eq(subChats.chatId, input.chatId) // Ensure sub-chat belongs to this chat
-          ))
-          .get()
+        // Ensure sub-chat belongs to this chat
+        const singleSubChat = await transcripts().rowInChat(input.subChatId, input.chatId)
 
         if (!singleSubChat) {
           throw new Error("Sub-chat not found")
@@ -2288,12 +2088,7 @@ export const chatsRouter = router({
         chatSubChats = [singleSubChat]
       } else {
         // Export all sub-chats
-        chatSubChats = db
-          .select()
-          .from(subChats)
-          .where(eq(subChats.chatId, input.chatId))
-          .orderBy(subChats.createdAt)
-          .all()
+        chatSubChats = await transcripts().rowsOfChat(input.chatId, "created")
       }
 
       // parse messages from sub-chats
@@ -2466,29 +2261,16 @@ export const chatsRouter = router({
       chatId: z.string(),
       subChatId: z.string().optional(), // If provided, return stats for only this sub-chat
     }))
-    .query(({ input }) => {
-      const db = getDatabase()
-
+    .query(async ({ input }) => {
       let chatSubChats
       if (input.subChatId) {
         // Get stats for a single sub-chat
-        const singleSubChat = db
-          .select()
-          .from(subChats)
-          .where(and(
-            eq(subChats.id, input.subChatId),
-            eq(subChats.chatId, input.chatId)
-          ))
-          .get()
+        const singleSubChat = await transcripts().rowInChat(input.subChatId, input.chatId)
 
         chatSubChats = singleSubChat ? [singleSubChat] : []
       } else {
         // Get stats for all sub-chats
-        chatSubChats = db
-          .select()
-          .from(subChats)
-          .where(eq(subChats.chatId, input.chatId))
-          .all()
+        chatSubChats = await transcripts().rowsOfChat(input.chatId)
       }
 
       let messageCount = 0
@@ -2499,7 +2281,20 @@ export const chatsRouter = router({
       let totalInputTokens = 0
       let totalOutputTokens = 0
 
+      // A moved transcript is counted by gora-core (transcripts/moved), not parsed here.
+      const counted = await movedChatStats(chatSubChats.map((subChat) => subChat.id))
+      if (counted) {
+        messageCount = counted.stats.messageCount
+        userMessageCount = counted.stats.userMessageCount
+        assistantMessageCount = counted.stats.assistantMessageCount
+        toolCalls = counted.stats.toolCalls
+        for (const [name, calls] of counted.stats.toolUsage) toolUsage[name] = calls
+        totalInputTokens = counted.stats.totalInputTokens
+        totalOutputTokens = counted.stats.totalOutputTokens
+      }
+
       for (const subChat of chatSubChats) {
+        if (counted?.moved.has(subChat.id)) continue
         try {
           const messages = JSON.parse(subChat.messages || "[]") as Array<{
             role: string

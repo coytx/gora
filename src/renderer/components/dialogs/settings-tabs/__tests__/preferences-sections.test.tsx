@@ -119,6 +119,7 @@ vi.mock("../../../ui/resizable-sidebar", async () => {
 })
 
 import { AgentsProfileTab } from "../agents-profile-tab"
+import { ChatViewSettings } from "../../../../features/settings/chat-view-settings"
 import { AgentsKeyboardTab } from "../agents-keyboard-tab"
 import * as atoms from "../../../../lib/atoms"
 import { AgentsPreferencesTab } from "../agents-preferences-tab"
@@ -144,8 +145,10 @@ describe("preference sections", () => {
     expect(html).toContain("Звук")
     expect(html).toContain("Показывать, даже когда окно Gora открыто")
     expect(html).not.toContain("Звуковые уведомления")
-    // Settings that are not about looks moved here from «Внешний вид».
-    for (const text of ["Мгновенный ввод в терминале", "Иконка проекта", "Разворачивать список задач"]) expect(html).toContain(text)
+    // The terminal is not about looks; how chats look is «Внешний вид» → «Чаты».
+    expect(html).toContain("Мгновенный ввод в терминале")
+    const chats = renderToStaticMarkup(<Provider store={createStore()}><ChatViewSettings /></Provider>)
+    for (const text of ["Иконка проекта", "Разворачивать список задач"]) { expect(html).not.toContain(text); expect(chats).toContain(text) }
     expect(html).not.toContain("Модель основного агента")
     expect(html).not.toContain("Уровень размышлений")
     expect(fixture.queries).toEqual([])
@@ -254,6 +257,16 @@ describe("keyboard settings", () => {
     expect(html).not.toContain("cursor-col-resize")
     expect(html).toContain('aria-label="Записать сочетание клавиш: ')
     expect(html).not.toContain("Нажмите на поле, чтобы записать новое сочетание")
+  })
+
+  it("a shortcut with a fixed handler shows its real keys and is not offered for recording", () => {
+    const store = createStore()
+    store.set(atoms.customHotkeysAtom, { version: 1, bindings: { "undo-archive": "cmd+shift+j" } })
+    const html = renderToStaticMarkup(<Provider store={store}><AgentsKeyboardTab embedded /></Provider>)
+    const row = html.slice(html.indexOf('data-shortcut-id="undo-archive"')).split('data-shortcut-id=')[1]!
+    expect(row).toContain('data-fixed="true"')
+    expect(row).not.toContain("<button")
+    expect(row).toContain(">Z</kbd>")
   })
 
   it("does not capture the global search shortcut while its retained pane is hidden", () => {

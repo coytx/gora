@@ -144,6 +144,16 @@ export class FakePort implements GoraPort {
     return true
   }
 
+  /** Helpers a Hub sub-chat still has at work. */
+  helpers = 0
+  stopped: string[] = []
+  stopHelpers(subChatId: string): number {
+    const count = this.helpers
+    if (count) this.stopped.push(subChatId)
+    this.helpers = 0
+    return count
+  }
+
   async cancelTask(taskId: string): Promise<boolean> {
     const task = this.projects.flatMap((project) => project.tasks).find((candidate) => candidate.id === taskId)
     if (!task || ["done", "failed", "cancelled", "completed"].includes(task.status)) return false

@@ -11,12 +11,12 @@
 import type Database from "better-sqlite3"
 import {
   isEmptyAssistantMessage,
-  readSubChatMessageState,
-  replaceSubChatMessagesCas,
   stampCreatedAt,
   SubChatMessageRevisionConflictError,
-} from "../workspace-intelligence/sub-chat-messages"
+  transcriptsSync,
+} from "../transcripts/store"
 import { stampDeviceActionParts } from "../device/device-action-wire"
+import { andThen, runEventLog, syncOnly, type Awaitable } from "./event-log"
 
 export interface InterruptedAnswer {
   id: string
@@ -43,13 +43,13 @@ export function insertInterruptedAnswer(
   if (isEmptyAssistantMessage(input.message)) return false
   const message = stampCreatedAt(input.message)
   for (let attempt = 0; attempt < 4; attempt += 1) {
-    const current = readSubChatMessageState(sqlite, input.subChatId)
+    const current = transcriptsSync(sqlite).read(input.subChatId)
     const messages = current.messages as Array<{ id?: unknown; role?: unknown }>
     if (messages.some((message) => message?.id === input.message.id)) return false
     const own = input.userMessageId ? messages.findIndex((message) => message?.id === input.userMessageId) : -1
     const at = own !== -1 ? own + 1 : messages.at(-1)?.role === "user" ? messages.length - 1 : messages.length
     try {
-      replaceSubChatMessagesCas(sqlite, {
+      transcriptsSync(sqlite).replaceCas({
         subChatId: input.subChatId,
         expectedRevision: current.revision,
         messages: [...messages.slice(0, at), message, ...messages.slice(at)],
@@ -68,10 +68,15 @@ export function insertInterruptedAnswer(
  * arrived is dropped). Null when the run streamed nothing to show.
  */
 export function rebuildAnswerFromRunEvents(sqlite: Database.Database, runId: string): InterruptedAnswer | null {
-  // Streamed row by row: a long run has tens of megabytes of events, which must not all sit in the heap at once.
-  const rows = sqlite
-    .prepare("SELECT payload FROM run_events WHERE run_id = ? ORDER BY seq ASC")
-    .iterate(runId) as Iterable<{ payload: string }>
+  return syncOnly(loadAnswerFromRunEvents(sqlite, runId))
+}
+
+/** `rebuildAnswerFromRunEvents` for any event log. */
+export function loadAnswerFromRunEvents(sqlite: Database.Database, runId: string): Awaitable<InterruptedAnswer | null> {
+  return andThen(runEventLog(sqlite).payloads(runId), (payloads) => answerFromPayloads(payloads, runId))
+}
+
+function answerFromPayloads(payloads: Iterable<string>, runId: string): InterruptedAnswer | null {
   let id: string | null = null
   let metadata: Record<string, unknown> = {}
   const parts: any[] = []
@@ -92,9 +97,9 @@ export function rebuildAnswerFromRunEvents(sqlite: Database.Database, runId: str
     }
     return part
   }
-  for (const row of rows) {
+  for (const payload of payloads) {
     let chunk: any
-    try { chunk = JSON.parse(row.payload) } catch { continue }
+    try { chunk = JSON.parse(payload) } catch { continue }
     switch (chunk?.type) {
       case "start":
         if (typeof chunk.messageId === "string" && chunk.messageId) id ??= chunk.messageId

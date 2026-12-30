@@ -68,7 +68,7 @@ export const srvMisc: Messages<typeof source> = {
     runtimeCheckPending: "The command hasn't been checked in the Codex environment yet.",
   },
   compat: {
-    denied: "The server denied access. Check the key in Settings → Providers.",
+    denied: "The server denied access. Check the key in Settings → Providers and limits.",
     notFound: "The server didn't find the model or /chat/completions. Check the API address and the model ID.",
     rateLimited: "The server is rate-limiting requests. Wait a moment and send again.",
     noImages: "This model can't see images. Remove the image from the message or pick a model that understands images (for example, Kimi).",

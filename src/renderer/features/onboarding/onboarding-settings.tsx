@@ -37,11 +37,10 @@ export function TeamSettingsSection() {
           <div className="flex-1">
             <div className="text-caption font-medium">{t(local ? "onboarding.settings.localTitle" : "onboarding.settings.soloTitle")}</div>
             <p className="text-meta text-muted-foreground">{t(local ? "onboarding.settings.localBody" : "onboarding.settings.soloBody")}</p>
-            {!local && <p className="mt-1 text-meta text-muted-foreground">{t("onboarding.settings.inviteSoon")}</p>}
           </div>
           {local
             ? <Button type="button" size="sm" onClick={() => openSettings({ group: "server", section: "connection" })}>{t("onboarding.settings.connectServer")}</Button>
-            : <Button type="button" size="sm" variant="outline" disabled title={t("onboarding.settings.inviteSoon")}>{t("onboarding.settings.invite")}</Button>}
+            : <Button type="button" size="sm" variant="outline" onClick={() => openSettings({ group: "server", section: "team", anchor: "invites" })}>{t("onboarding.settings.invite")}</Button>}
         </div>
       </div>
     </SettingsSection>

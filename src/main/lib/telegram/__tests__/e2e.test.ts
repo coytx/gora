@@ -420,6 +420,17 @@ describe.skipIf(SKIP)("telegram gateway end to end", () => {
     await h.mock.waitFor(() => h.mock.sent(GROUP).some((m) => m.replyTo === idOf(run) && m.text.includes("Остановлено")), 15000, "stopped text")
   })
 
+  it("/stop with no turn running stops the Hub's helpers, for the owner only", async () => {
+    await h.pair(OWNER, "owner")
+    const bind = h.mock.say({ chatId: OWNER, from: { id: OWNER }, text: "/bind hub" })
+    await h.mock.waitForMessage(OWNER, (m) => m.replyTo === idOf(bind))
+    h.port.helpers = 2
+    const stop = h.mock.say({ chatId: OWNER, from: { id: OWNER }, text: "/stop" })
+    await h.mock.waitForMessage(OWNER, (m) => m.replyTo === idOf(stop))
+    expect(h.port.stopped).toHaveLength(1)
+    expect(h.port.cancelled).toHaveLength(0)
+  })
+
   it("a viewer can look but not command; the redactor keeps vault secrets out of replies", async () => {
     await h.pair(OWNER, "owner")
     await h.pair(ANNA, "viewer", "Анна")

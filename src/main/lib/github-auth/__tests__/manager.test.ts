@@ -1,8 +1,11 @@
 /** The sign-in state machine over a fake `gh` (no CLI, no network, no real HOME). */
 import { EventEmitter } from "node:events"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { GithubAuthManager } from "../manager"
-import { ghEnv, type GhChild, type GhRunResult, type GhRunner } from "../runner"
+import { createGhRunner, ghEnv, type GhChild, type GhRunResult, type GhRunner } from "../runner"
 
 class FakeChild extends EventEmitter {
   stdout = new EventEmitter()
@@ -170,10 +173,48 @@ describe("GithubAuthManager", () => {
     await h.manager.status()
     h.tick(61_000)
     answer = OK("", 1, { stderr: "error connecting to api.github.com" })
-    expect((await h.manager.status()).login).toBe("octo")
+    expect(await h.manager.status()).toMatchObject({ login: "octo", checking: true })
+    await flush()
+    expect(await h.manager.status()).toMatchObject({ login: "octo", error: null })
+    await flush()
     h.tick(61_000)
     answer = OK("", 4, { stderr: "To get started with GitHub CLI, please run:  gh auth login" })
+    await h.manager.status()
+    await flush()
     expect((await h.manager.status()).phase).toBe("signedOut")
+  })
+
+  it("answers at once with the login remembered from before the restart, and says when GitHub took it back", async () => {
+    let kept: { login: string; scopes: string[] } | null = { login: "octo", scopes: ["repo"] }
+    let resolve: (result: GhRunResult) => void = () => {}
+    const runner = { spawn: () => { throw new Error("not used") }, run: () => new Promise<GhRunResult>((done) => { resolve = done }) } as unknown as GhRunner
+    const manager = new GithubAuthManager({ runner, warn: () => {}, store: { read: () => kept, write: (identity) => { kept = identity } } })
+    expect(await manager.status()).toMatchObject({ phase: "signedIn", login: "octo", checking: true })
+    resolve(OK("", 1, { stderr: "gh: Bad credentials (HTTP 401)" }))
+    await flush()
+    expect(await manager.status()).toMatchObject({ phase: "signedOut", error: "revoked", checking: false })
+    expect(kept).toBeNull()
+  })
+
+  it("no answer and nothing remembered is «offline», not «signed out for good»", async () => {
+    const h = harness({ "api -i": OK("", 1, { stderr: "error connecting to api.github.com" }) })
+    expect(await h.manager.status()).toMatchObject({ phase: "signedOut", error: "offline" })
+  })
+
+  it("a success whose answer was cut short does not sign anyone out", async () => {
+    let answer = OK(ME)
+    const h = harness({ "api -i": () => answer })
+    expect(await h.manager.status()).toMatchObject({ phase: "signedIn", login: "octo" })
+    answer = OK("")
+    h.tick(61_000)
+    await h.manager.status()
+    await flush()
+    expect(await h.manager.status()).toMatchObject({ phase: "signedIn", login: "octo", error: null })
+  })
+
+  it("lists where a project can be published: the account first, then its organisations", async () => {
+    const h = harness({ "api -i": OK(ME), "api --hostname": OK("acme\nbad name\n") })
+    expect(await h.manager.listOwners()).toEqual(["octo", "acme"])
   })
 
   it("lists the owner's and the organisations' repositories, newest first, no duplicates", async () => {
@@ -198,5 +239,20 @@ describe("ghEnv", () => {
     expect(env.GITHUB_TOKEN).toBeUndefined()
     expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined()
     expect(env).toMatchObject({ HOME: "/srv/gora/profile/home", GH_BROWSER: "true", GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0", NO_COLOR: "1" })
+  })
+})
+
+describe("createGhRunner", () => {
+  it("reads the answer to its end, also when it arrives after the program has ended", async () => {
+    vi.useRealTimers()
+    const dir = mkdtempSync(join(tmpdir(), "gora-gh-"))
+    try {
+      const gh = join(dir, "gh")
+      writeFileSync(gh, "#!/bin/sh\n(sleep 0.3; echo late) &\nexit 0\n")
+      chmodSync(gh, 0o755)
+      expect(await createGhRunner(gh).run(["api"])).toMatchObject({ code: 0, stdout: "late\n", missing: false })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

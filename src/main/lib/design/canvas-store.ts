@@ -12,7 +12,7 @@
 import { parsePlan, type DesignPlan } from "../../../shared/design-canvas/plan"
 import { createHash, randomBytes } from "node:crypto"
 import { lstat, mkdir, readdir, readFile, rename, rm } from "node:fs/promises"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { DESIGN_DIR, isDotted, isSlug } from "../../../shared/design"
 import {
   boardFileName, CANVAS_DIR, headerLine, idToFile, CANVAS_LIMITS, parseBoard, parseIndex, parseRecord, parseVariables, serializeBoard, serializeIndex, serializeRecord, serializeVariables,
@@ -22,12 +22,18 @@ import { parseFrame } from "../../../shared/design-canvas/format-v1"
 import { migrateV1Frame } from "../../../shared/design-canvas/migrate-v1"
 import { mediaRefsOf } from "../../../shared/design-canvas/media"
 import { emptyDocument, type Board, type CanvasDocument, type ComponentMeta, type StyleMeta } from "../../../shared/design-canvas/model"
+import { canvasCore, canvasWrite } from "./canvas-core"
 import { forgetReadings, remember, sharedReading } from "./read-cache"
 import { DesignStoreError, plainEntry, realRootOf, withDesignLock, writeDesignAtomic, type DesignGap } from "./store"
 
 const GAP_CAP = 60
 const MEDIA_TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif", svg: "image/svg+xml" }
 const PAGE_DIR_RE = /^[A-Za-z0-9._-]{1,80}$/
+// ids, names and page folders reach us from Figma files, stored boards and agents' calls: none may lead a path elsewhere
+const isPageDir = (dir: string): boolean => PAGE_DIR_RE.test(dir) && dir !== "." && dir !== ".."
+function assertPlainName(name: string): void {
+  if (!name || name === "." || name === ".." || name.includes("\0") || basename(name) !== name) throw new DesignStoreError("UNSAFE", `The path "${name}" leaves the design folder`)
+}
 
 export interface BoardFile { id: string; page: string; /** Relative to `.gora/design/`. */ path: string; /** Changes whenever the file does (mtime and size): the editor asks for boards whose key it does not have. */ key: string; errors: FrameIssue[]; warnings: FrameIssue[]; v1: boolean }
 export interface LoadedCanvas { doc: CanvasDocument; files: BoardFile[]; gaps: DesignGap[] }
@@ -183,7 +189,7 @@ export interface WrittenBoard { path: string; text: string; board: Board; warnin
  * all, a line each); warnings are fixed by the canonical form. An older file of the same board (another name) is removed.
  */
 export async function writeCanvasBoard(root: string, pageDir: string, text: string, expectId?: string): Promise<WrittenBoard> {
-  if (!PAGE_DIR_RE.test(pageDir) || pageDir === "." || pageDir === "..") throw new DesignStoreError("UNSAFE", "Not a page folder")
+  if (!isPageDir(pageDir)) throw new DesignStoreError("UNSAFE", "Not a page folder")
   const parsed = parseBoard(text)
   if (!parsed.ok || !parsed.board) throw new DesignStoreError("INVALID", parsed.errors.slice(0, 40).map((e) => `line ${e.line}${e.field ? ` ${e.field}` : ""}: ${e.message}`).join("\n") || "the board is empty")
   if (expectId !== undefined && parsed.board.header.id !== expectId) throw new DesignStoreError("INVALID", "the header does not name the board that is being saved")
@@ -197,8 +203,21 @@ export async function writeCanvasBoard(root: string, pageDir: string, text: stri
 }
 
 export async function writeParsedBoard(root: string, pageDir: string, board: Board, warnings: FrameIssue[] = []): Promise<WrittenBoard> {
+  if (!isPageDir(pageDir)) throw new DesignStoreError("UNSAFE", "Not a page folder")
   const canonical = serializeBoard(board)
+  assertPlainName(boardFileName(board.header))
   const path = boardRel(pageDir, board.header)
+  // too large: the atomic writer refuses it in its own words, before anything is written
+  if (Buffer.byteLength(canonical) > CANVAS_LIMITS.fileBytes) return writeHere(root, pageDir, board, warnings, canonical, path)
+  // the sidecar checks the text again: the page must be in the index, as every caller here has made sure
+  return canvasWrite("canvas.writeBoard", async () => {
+    await canvasCore("canvas.writeBoard", { root, page: pageDir }, { body: Buffer.from(canonical) })
+    forgetReadings(root)
+    return { path, text: canonical, board, warnings }
+  }, () => writeHere(root, pageDir, board, warnings, canonical, path))
+}
+
+async function writeHere(root: string, pageDir: string, board: Board, warnings: FrameIssue[], canonical: string, path: string): Promise<WrittenBoard> {
   await withDesignLock(root, async () => {
     const dir = await canvasDir(root)
     const folder = dir ? join(dir, "pages", pageDir) : null
@@ -228,10 +247,12 @@ export async function writeCanvasDocument(root: string, doc: CanvasDocument, opt
   const files: Array<{ pageDir: string; name: string; text: string }> = []
   for (const b of doc.boards) {
     const dir = dirOf.get(b.header.page)
-    if (!dir || !PAGE_DIR_RE.test(dir)) { skipped.push({ id: b.header.id, name: b.header.name, reason: "its page is not in the index" }); continue }
+    if (!dir || !isPageDir(dir)) { skipped.push({ id: b.header.id, name: b.header.name, reason: "its page is not in the index" }); continue }
     const text = serializeBoard(b)
     if (new TextEncoder().encode(text).length > CANVAS_LIMITS.fileBytes) { skipped.push({ id: b.header.id, name: b.header.name, reason: `larger than ${CANVAS_LIMITS.fileBytes} bytes` }); continue }
-    files.push({ pageDir: dir, name: boardFileName(b.header), text })
+    const name = boardFileName(b.header)
+    assertPlainName(name)
+    files.push({ pageDir: dir, name, text })
   }
   let removed = 0
   await withDesignLock(root, async () => {
@@ -260,6 +281,8 @@ export async function writeCanvasDocument(root: string, doc: CanvasDocument, opt
         // merge: new files over old ones, old boards that the file does not have stay
         for (const f of files) {
           const target = join(pagesNow, f.pageDir)
+          const there = await plainEntry(target)
+          if (there && !there.isDir) throw new DesignStoreError("UNSAFE", "A file is in the way of the pages folder")
           await ensureFolder(target)
           for (const stale of await readdir(target).catch(() => [] as string[])) if (stale.endsWith(`.${idOfFile(f.name)}.jsonl`) && stale !== f.name) await rm(join(target, stale)).catch(() => undefined)
           await rename(join(pagesNew, f.pageDir, f.name), join(target, f.name))
@@ -328,7 +351,16 @@ export interface BoardMove { id: string; x: number; y: number; section?: string 
  * Boards get another place (and section): only the header line of each file is written anew, the drawing below it is not touched. Answers with
  * the new keys of those files, so whoever moved them needs not fetch them again. A board that is gone or of the first format is skipped.
  */
-export async function placeCanvasBoards(root: string, moves: readonly BoardMove[]): Promise<{ rev: string; keys: Record<string, string>; moved: number }> {
+export async function placeCanvasBoards(root: string, moves: readonly BoardMove[]): Promise<Placed> {
+  return canvasWrite("canvas.place", async () => {
+    const { body } = await canvasCore("canvas.place", { root, moves })
+    forgetReadings(root)
+    return JSON.parse(body.toString("utf8")) as Placed
+  }, () => withDesignLock(root, () => placeHere(root, moves)))
+}
+type Placed = { rev: string; keys: Record<string, string>; moved: number }
+
+async function placeHere(root: string, moves: readonly BoardMove[]): Promise<Placed> {
   const dir = await canvasDir(root)
   const loaded = await loadCanvas(root, false)
   const files = new Map(loaded.files.filter((f) => !f.v1).map((f) => [f.id, f] as const))
@@ -356,11 +388,26 @@ export async function placeCanvasBoards(root: string, moves: readonly BoardMove[
 }
 
 export async function deleteCanvasBoard(root: string, pageDir: string, board: Pick<Board["header"], "id" | "name">): Promise<boolean> {
-  if (!PAGE_DIR_RE.test(pageDir)) throw new DesignStoreError("UNSAFE", "Not a page folder")
+  return canvasWrite("canvas.deleteBoard", async () => {
+    const { value } = await canvasCore<{ deleted: boolean }>("canvas.deleteBoard", { root, page: pageDir, id: board.id, name: board.name })
+    if (value.deleted) forgetReadings(root)
+    return value.deleted
+  }, () => deleteHere(root, pageDir, board))
+}
+
+async function deleteHere(root: string, pageDir: string, board: Pick<Board["header"], "id" | "name">): Promise<boolean> {
+  if (!isPageDir(pageDir)) throw new DesignStoreError("UNSAFE", "Not a page folder")
+  const name = boardFileName(board)
+  assertPlainName(name)
   return withDesignLock(root, async () => {
-    const dir = await canvasDir(root)
-    if (!dir) return false
-    const target = join(dir, "pages", pageDir, boardFileName(board))
+    let folder = await canvasDir(root)
+    if (!folder) return false
+    // one folder at a time: a linked folder on the way is refused, not followed
+    for (const part of ["pages", pageDir]) {
+      folder = join(folder, part)
+      if (!(await plainEntry(folder))?.isDir) return false
+    }
+    const target = join(folder, name)
     const e = await plainEntry(target)
     if (!e) return false
     if (!e.isFile) throw new DesignStoreError("UNSAFE", "A folder is in the way of the file")
@@ -373,6 +420,13 @@ export async function deleteCanvasBoard(root: string, pageDir: string, board: Pi
 // ---- media ----
 /** Store an image under `canvas/media/<hash>.<ext>` (never in the JSON) and return the ref that names it. */
 export async function writeCanvasMedia(root: string, bytes: Uint8Array, ext: string): Promise<string> {
+  return canvasWrite("canvas.writeMedia", async () => {
+    const { value } = await canvasCore<{ ref: string }>("canvas.writeMedia", { root, ext }, { body: bytes })
+    return value.ref
+  }, () => writeMediaHere(root, bytes, ext))
+}
+
+async function writeMediaHere(root: string, bytes: Uint8Array, ext: string): Promise<string> {
   const e = ext.toLowerCase().replace(/^\./, "")
   if (!MEDIA_TYPES[e]) throw new DesignStoreError("INVALID", "Images may be png, jpg, webp, gif or svg")
   if (bytes.length > CANVAS_LIMITS.mediaBytes) throw new DesignStoreError("LIMIT", `An image may be at most ${CANVAS_LIMITS.mediaBytes} bytes`)

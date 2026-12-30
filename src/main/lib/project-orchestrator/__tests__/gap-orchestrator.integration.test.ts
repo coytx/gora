@@ -146,6 +146,17 @@ describe.skipIf(!process.versions.electron)("queued messages survive a reassign 
   })
 })
 
+describe.skipIf(!process.versions.electron)("a turn that could not start", () => {
+  it("keeps the stored messages for the next one", async () => {
+    const runner = new ProjectTaskRunner({ startTurn: async () => { throw new Error("model unavailable") }, coalesceMs: 0, isStreaming: async () => false, broker: new QuestionBroker() })
+    const task = await makeTask("Cannot start")
+    addPendingMessage({ taskId: task.id, delivery: "after_turn", text: "keep me", origin })
+    runner.enqueue(task.id)
+    await waitFor(() => getTask(task.id)!.status, (status) => status === "failed")
+    expect(listPendingMessages(task.id).map((message) => message.text)).toEqual(["keep me"])
+  })
+})
+
 describe.skipIf(!process.versions.electron)("a restart is recorded where it interrupts a task", () => {
   it("recovery puts a running task back in the queue and marks the restart; running it again clears the mark", async () => {
     const engine = fakeEngine()

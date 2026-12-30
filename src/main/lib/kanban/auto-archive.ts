@@ -2,11 +2,11 @@
  * The task board's auto-archive («Доска задач» → «Автоархив»): finished chats that sat untouched for the chosen number of
  * days go to the archive by themselves, on the server, so it works with no desktop open.
  *
- * What qualifies: a workspace chat in the board's «Готово» state (nothing running, no plan waiting, no task of the
+ * What qualifies: the chat of a task the project's main chat handed to a helper (`project_tasks.task_chat_id`), in the board's «Готово» state (nothing running, no plan waiting, no task of the
  * orchestrator still queued, running or waiting for an answer, or ended as failed or cancelled, no result card waiting for the owner, no unaccepted
  * version of its work) whose last activity (chat, its sub-chats, its runs) is older than the setting.
  *
- * Never archived: the chat of a failed or cancelled task (it is not finished work; a task the owner dismissed is his
+ * Never archived: a chat the owner started himself (no task behind it, however long it is quiet), the chat of a failed or cancelled task (it is not finished work; a task the owner dismissed is his
  * decision and goes as usual), a project's main (orchestrator) chat, a pinned chat, any chat that is not a workspace chat (hub,
  * document), a chat with uncommitted files in its own worktree (Gora's own `.gora/` folder does not count), a chat of a project kept by hand (`off`: taken from the
  * projects that keep «Принять в сайт» by hand when auto-archive first starts).
@@ -295,7 +295,7 @@ interface Row {
   lastAt: number
 }
 
-/** Chats in the board's «Готово» state by what the tables say, with the time they have been quiet (one query). */
+/** Helpers' task chats in the board's «Готово» state by what the tables say, with the time they have been quiet (one query). */
 function doneChatRows(sqlite: Sqlite): Row[] {
   return sqlite
     .prepare(
@@ -306,6 +306,7 @@ function doneChatRows(sqlite: Sqlite): Row[] {
        FROM chats c
        LEFT JOIN (SELECT chat_id, MAX(updated_at) AS lastRunAt FROM runs GROUP BY chat_id) lr ON lr.chat_id = c.id
        WHERE c.kind = 'workspace' AND c.archived_at IS NULL AND c.deleted_at IS NULL
+         AND EXISTS (SELECT 1 FROM project_tasks t WHERE t.task_chat_id = c.id)
          AND NOT EXISTS (SELECT 1 FROM project_tasks t WHERE t.orchestrator_chat_id = c.id)
          AND NOT EXISTS (SELECT 1 FROM project_tasks t WHERE t.task_chat_id = c.id AND t.status IN (${OPEN_TASK_STATUSES}))
          AND c.id NOT IN (SELECT chat_id FROM runs WHERE chat_id IS NOT NULL AND status NOT IN (${TERMINAL_RUN_STATUSES}))`,

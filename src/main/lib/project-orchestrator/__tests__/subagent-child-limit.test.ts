@@ -220,3 +220,20 @@ describe("a child whose caller cannot wait", () => {
     await expect(startWithinChildLimitOrQueue(fake.registry as any, "parent-e", { max: 1, mayWait: false, assertParent: () => { throw new Error("Task parent execution is unavailable") } }, () => "never")).rejects.toThrow(/parent execution is unavailable/)
   })
 })
+
+describe("the main chat waiting for a place when the owner writes", () => {
+  it("stops waiting and queues the child, which still starts later", async () => {
+    const fake = fakeRegistry()
+    fake.start("busy")
+    const owner = new AbortController()
+    const started: string[] = []
+    const placing = startWithinChildLimitOrQueue(fake.registry as any, "parent-w", { max: 1, mayWait: true, assertParent: ok, ownerWaiting: owner.signal }, () => { started.push("child"); return fake.start("child") })
+    await tick()
+    owner.abort()
+    await expect(Promise.race([placing, tick(500).then(() => "still waiting")])).resolves.toMatchObject({ queued: true })
+    expect(started).toEqual([])
+    fake.finish("busy")
+    await tick(40)
+    expect(started).toEqual(["child"])
+  })
+})

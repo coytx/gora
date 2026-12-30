@@ -10,7 +10,7 @@ import type { Board, CanvasDocument } from "../../../shared/design-canvas/model"
 import { measureBoard, type MeasuredBoard } from "./canvas-png"
 import { canvasDir } from "./canvas-store"
 import { decodePng, diffRasters, encodePng, thumbnail } from "./png-raster"
-import { withDesignLock, writeDesignAtomic } from "./store"
+import { plainEntry, withDesignLock, writeDesignAtomic } from "./store"
 
 type Box = { x: number; y: number; w: number; h: number }
 export interface BoxDiff { compared: number; bad: number; match: number; worst: Array<{ id: string; name: string; dx: number; dy: number; dw: number; dh: number }> }
@@ -136,12 +136,13 @@ export async function runFidelity(input: FidelityInput): Promise<FidelityReport>
 }
 
 async function writeReport(root: string, report: FidelityReport, files: Array<[string, Uint8Array]>): Promise<void> {
-  const dir = await canvasDir(root)
-  if (dir) { // the old pictures go: a report is always of the last import
-    const old = join(dir, "fidelity")
-    for (const name of await readdir(old).catch(() => [] as string[])) if (/^[A-Za-z0-9_.-]+$/.test(name)) await rm(join(old, name), { force: true }).catch(() => undefined)
-  }
   await withDesignLock(root, async () => {
+    const dir = await canvasDir(root)
+    if (dir) { // the old pictures go: a report is always of the last import
+      const old = join(dir, "fidelity")
+      await plainEntry(old) // a linked folder is refused before anything in it is removed
+      for (const name of await readdir(old).catch(() => [] as string[])) if (/^[A-Za-z0-9_.-]+$/.test(name)) await rm(join(old, name), { force: true }).catch(() => undefined)
+    }
     for (const [name, bytes] of files) await writeDesignAtomic(root, `${FIDELITY_REL}/${name}`, bytes, 4 * 1024 * 1024)
     await writeDesignAtomic(root, `${FIDELITY_REL}/report.json`, JSON.stringify(report), 4 * 1024 * 1024)
   })

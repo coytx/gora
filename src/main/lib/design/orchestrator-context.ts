@@ -8,6 +8,7 @@ import type { KvSqlite } from "../db/kv"
 import { isStructureEnabled } from "../structure/kv-store"
 import { stageStates } from "./approval"
 import { runDesignChecks } from "./checks"
+import { callDesign, designCtx, designSwitch } from "./native"
 import { computePipeline } from "./pipeline/status"
 import { loadApprovals } from "./profile-store"
 import { readDesignModel, type LoadedDesign } from "./store"
@@ -27,8 +28,15 @@ export function designContextFor(loaded: LoadedDesign, projectId: string, sqlite
 export async function designContextSection(projectId: string, root: string, sqlite?: KvSqlite): Promise<string> {
   try {
     if (!isStructureEnabled(projectId, sqlite)) return ""
-    const line = designContextFor(await readDesignModel(root), projectId, sqlite)
-    return line ? `# Design\n${line}` : "" // i18n-ignore: instructions for the model
+    const typescript = async () => {
+      const line = designContextFor(await readDesignModel(root), projectId, sqlite)
+      return line ? `# Design\n${line}` : "" // i18n-ignore: instructions for the model
+    }
+    if (sqlite) return await typescript()
+    return await designSwitch<string>({
+      method: "context", write: false, typescript,
+      native: (dry) => callDesign<string>("context", { ...designCtx({ projectId, root, projectPath: root }, true), dry }),
+    })
   } catch {
     return ""
   }

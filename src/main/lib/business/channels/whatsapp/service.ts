@@ -295,7 +295,8 @@ export class WaBusinessService {
     this.pending.get(chatId)?.()
     const cancel = this.timers.after(() => {
       this.pending.delete(chatId)
-      void this.chain(`chat:${chatId}`, () => this.respond(chatId)).catch((error) => this.log(`whatsapp answer failed: ${error instanceof Error ? error.message : String(error)}`))
+      // Not the chat's event chain: the model takes up to 90 s, and an owner echo or a newer message must be stored meanwhile.
+      void this.chain(`answer:${chatId}`, () => this.respond(chatId)).catch((error) => this.log(`whatsapp answer failed: ${error instanceof Error ? error.message : String(error)}`))
     }, ms)
     this.pending.set(chatId, cancel)
   }
@@ -370,13 +371,17 @@ export class WaBusinessService {
         } catch { answer = { reply: "", handover: true, reason: "", lead: null, flaw: "llm" } }
       }
     } finally { stopTyping() }
-    if (this.store.lastCustomerMessageId(chatId) !== watermark) return
-    const fresh = this.conn()
-    const freshChat = this.store.getChat(chatId)
-    if (!freshChat || !this.ready(fresh.config)) return
-    const again = this.decideFor(fresh.settings, freshChat, this.now())
-    if (!again.answer) { this.skipped(chatId, again.reason); return }
-    await this.deliver(fresh.config, fresh.settings, freshChat, answer, last.text, last.messageId)
+    // The send is back on the event chain: the re-checks see every event that came before it, and a later one (our own
+    // echo, a new message) is stored after the sent answer.
+    await this.chain(`chat:${chatId}`, async () => {
+      if (this.store.lastCustomerMessageId(chatId) !== watermark) return
+      const fresh = this.conn()
+      const freshChat = this.store.getChat(chatId)
+      if (!freshChat || !this.ready(fresh.config)) return
+      const again = this.decideFor(fresh.settings, freshChat, this.now())
+      if (!again.answer) { this.skipped(chatId, again.reason); return }
+      await this.deliver(fresh.config, fresh.settings, freshChat, answer, last.text, last.messageId)
+    })
   }
 
   private async deliver(config: WaConfig, settings: BusinessSettings, chat: WaChat, answer: AgentAnswer, lastCustomerText: string, replyTo: string): Promise<void> {

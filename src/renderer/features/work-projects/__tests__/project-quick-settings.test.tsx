@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const state = vi.hoisted(() => ({
+  repo: undefined as { remote: { fullName: string; service: string; webUrl: string } | null } | undefined,
   project: { id: "p1", name: "Catalog", visibility: "normal" } as { id: string; name: string; visibility: string } | undefined,
   pinned: [] as string[],
   structure: false,
@@ -20,7 +21,12 @@ const state = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
   mirrors: [] as Array<{ projectId: string; macRoot: string; deviceId: string; importedAt: number; lastAppliedAt: number | null }>,
   automations: [] as Array<{ id: string; name: string; status: string; trigger: unknown }>,
+  owner: true,
+  openPublish: vi.fn(),
 }))
+
+vi.mock("../../structure/design/build/use-owner", () => ({ useIsOwner: () => state.owner }))
+vi.mock("../../project-publish/publish-state", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../project-publish/publish-state")>()), openProjectPublish: state.openPublish }))
 
 vi.mock("../../../lib/trpc", () => {
   // Every `utils.x.y.invalidate()` and the like resolves; `utils.client.projects.setVisibility.mutate` is the real call
@@ -36,6 +42,7 @@ vi.mock("../../../lib/trpc", () => {
         rename: { useMutation: () => ({ mutateAsync: state.rename }) },
         uploadIcon: { useMutation: () => ({ mutateAsync: state.uploadIcon, isPending: false }) },
       },
+      projectPublish: { state: { useQuery: () => ({ data: state.repo }) } },
       macMirror: { projects: { useQuery: () => ({ data: state.mirrors }) } },
       automations: { list: { useQuery: () => ({ data: state.automations }) } },
       structure: {
@@ -205,6 +212,32 @@ describe("ProjectQuickSettings", () => {
     expect(store.get(desktopViewAtom)).toBe("automations")
     expect(store.get(projectQuickSettingsAtom)).toBeNull()
     state.automations = []
+  })
+
+  it("the owner publishes the project from here; a member has no GitHub row", async () => {
+    mount()
+    await open()
+    const row = document.querySelector<HTMLElement>('[data-testid="quick-github"]')!
+    expect(row.textContent).toContain("GitHub")
+    expect(row.textContent).toContain("Не опубликован")
+    // An agent added the address by itself: the project's record does not know, the folder does.
+    act(() => root?.unmount())
+    document.body.innerHTML = ""
+    state.repo = { remote: { fullName: "anna/site", service: "github", webUrl: "https://github.com/anna/site" } }
+    mount()
+    await open()
+    expect(document.querySelector('[data-testid="quick-github"]')!.textContent).toContain("anna/site")
+    state.repo = undefined
+    await click(document.querySelector<HTMLElement>('[data-testid="quick-github"]')!)
+    expect(state.openPublish).toHaveBeenCalledWith("p1")
+    expect(store.get(projectQuickSettingsAtom)).toBeNull()
+    act(() => root?.unmount())
+    document.body.innerHTML = ""
+    state.owner = false
+    mount()
+    await open()
+    expect(document.querySelector('[data-testid="quick-github"]')).toBeNull()
+    state.owner = true
   })
 
   it("a Mac mirror project shows its Mac folder, when work last reached it and the «Зеркало Mac» badge; another project shows none", async () => {

@@ -8,17 +8,21 @@
  *   server → phone: `{type:"partial", text}` (≤ every ~300 ms), then `{type:"final", …}` with the exact
  *                   /voice/transcribe shape, or `{type:"error", code}` (same codes → phone falls back to POST).
  *
- * Incremental decode is done here with LocalAgreement on speaches' normal (warm) batch endpoint — no
- * realtime session, no new sidecar. While audio streams in we re-transcribe the uncommitted tail (plus ~1 s
- * overlap, with the committed text as the whisper prompt) about once a second, one call in flight at a time;
- * the word-prefix two consecutive passes agree on is committed and its audio trimmed. At end of speech only
- * the short uncommitted tail is decoded, so heardText lands fast. Plain voice mode returns that transcript;
- * lesson/pronunciation turns run the existing audio pipeline on the full buffered WAV (unchanged).
+ * With TinyASR deployed (deploy/tinyasr) the audio goes on to its live session as it comes: the partials are its own and
+ * the final text is there ~0.1 s after the end of speech. If it fails or heard nothing, the whole recording goes through
+ * the service.
+ *
+ * Without it the incremental decode is done here with LocalAgreement on speaches' normal (warm) batch endpoint. While
+ * audio streams in we re-transcribe the uncommitted tail (plus ~1 s overlap, with the committed text as the whisper
+ * prompt) about once a second, one call in flight at a time; the word-prefix two consecutive passes agree on is committed
+ * and its audio trimmed. At end of speech only the short uncommitted tail is decoded, so heardText lands fast. Plain voice
+ * mode returns that transcript; lesson/pronunciation turns run the existing audio pipeline on the full buffered WAV.
  */
 import { WebSocket } from "ws"
 import { openAiCompatibleSpeech } from "../main/lib/voice/openai-compatible"
 import type { VoiceService } from "../main/lib/voice/service"
 import type { VoiceSettings } from "../main/lib/voice/settings"
+import { openTinyDictation, tinyAsrUrl, type TinyDictation } from "../main/lib/voice/tinyasr"
 import { cleanHeard } from "../main/lib/voice/pronunciation-attempt"
 import { noteVoiceHeard } from "../main/lib/voice/turn-timing"
 
@@ -90,8 +94,13 @@ export function createVoiceStreamHandler(deps: { service: () => VoiceService; se
     }
 
     const settings = deps.settings()
+    // The owner's own server is asked for (or nothing else is set up): the same rule as for a whole recording.
+    const own = settings.asrEngine === "auto" || settings.asrEngine === "local"
+    const tiny = own && tinyAsrUrl() !== null
+    let dictation: TinyDictation | null = null
+    let words: ReturnType<VoiceService["ownerWords"]> | null = null
     // Incremental decode needs the self-hosted server; without it the whole buffer goes through the service at eos.
-    const selfHosted = openAiCompatibleSpeech.configured("local", {}, settings, "asr")
+    const selfHosted = !tiny && openAiCompatibleSpeech.configured("local", {}, settings, "asr")
 
     // ── LocalAgreement rolling decode (plain voice mode) ─────────────────────
     let committed: Word[] = []          // agreed, stable transcript
@@ -149,12 +158,19 @@ export function createVoiceStreamHandler(deps: { service: () => VoiceService; se
     }
     let driverStarted = false
     const ensureDriver = () => {
-      if (driverStarted || !selfHosted) return
-      // Interim LocalAgreement passes are only for plain voice mode; lessons decode via the full
+      if (driverStarted || !(tiny || selfHosted)) return
+      // Interim words are only for plain voice mode; lessons decode via the full
       // pronunciation pipeline on the buffered WAV at eos, so running interim passes would waste CPU.
       const p = config?.pronunciation
       const isLesson = Boolean(p && (("lesson" in p && p.lesson) || ("practice" in p && p.practice)))
       if (isLesson) return
+      if (tiny) {
+        driverStarted = true
+        words = deps.service().ownerWords(hintsToList(config?.hints))
+        dictation = openTinyDictation({ language: config?.lang, vocabulary: words.vocabulary, onPartial: (text) => { if (!finishing) emitPartial(text) } })
+        for (const chunk of chunks) dictation?.push(chunk)
+        return
+      }
       driverStarted = true; void driver()
     }
 
@@ -178,16 +194,21 @@ export function createVoiceStreamHandler(deps: { service: () => VoiceService; se
         } else {
           // Plain voice: finish the uncommitted tail via LocalAgreement, else batch-decode the whole buffer.
           let heardText = ""
-          if (selfHosted) {
+          let detected: string | null = null
+          if (dictation) {
+            const heard = await dictation.finish()
+            heardText = cleanHeard(words?.fix(heard?.text ?? "") ?? "")
+            detected = heard?.language ?? null
+          } else if (selfHosted) {
             try { await decodeTail(true); heardText = cleanHeard(committedText()) } catch (e) { log(`[voice] stream tail: ${e instanceof Error ? e.message : String(e)}`) }
           }
           let engine = "local"
           if (!heardText.trim()) {
             const r = await deps.service().transcribe({ audio: wavOf(audio), mimeType: "audio/wav", language: config?.lang, hints: hintsToList(config?.hints), signal: abort.signal })
-            heardText = cleanHeard(r.text); engine = r.engine
+            heardText = cleanHeard(r.text); engine = r.engine; detected = r.language
           }
           noteVoiceHeard(Date.now() - eosAt)
-          const finalLang = config?.lang && config.lang !== "auto" ? config.lang : "ru"
+          const finalLang = config?.lang && config.lang !== "auto" ? config.lang : detected ?? "ru"
           send({ type: "final", text: heardText, heardText, messageText: heardText, language: finalLang, engine,
                  pronunciationId: null, pending: false, attempt: null, practiceLanguage: null, asrMs: eosAt - started, msAfterEos: Date.now() - eosAt })
         }
@@ -204,6 +225,7 @@ export function createVoiceStreamHandler(deps: { service: () => VoiceService; se
         const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer)
         total += buf.length
         chunks.push(buf)
+        dictation?.push(buf)
         if (total > MAX_BYTES) { eos = true; void finalize() }
         return
       }
@@ -211,10 +233,10 @@ export function createVoiceStreamHandler(deps: { service: () => VoiceService; se
       try { msg = JSON.parse(String(data)) } catch { sendErr(ERR.bad); return }
       if (msg.type === "start") { config = msg as StartConfig; ensureDriver(); return }
       if (msg.type === "eos") { eos = true; void finalize(); return }
-      if (msg.type === "cancel") { cancelled = true; abort.abort(); try { ws.close() } catch { /* */ } return }
+      if (msg.type === "cancel") { cancelled = true; abort.abort(); dictation?.close(); try { ws.close() } catch { /* */ } return }
     })
-    ws.on("close", () => { cancelled = true; abort.abort() })
-    ws.on("error", () => { cancelled = true; abort.abort() })
+    ws.on("close", () => { cancelled = true; abort.abort(); dictation?.close() })
+    ws.on("error", () => { cancelled = true; abort.abort(); dictation?.close() })
     void started
   }
 }

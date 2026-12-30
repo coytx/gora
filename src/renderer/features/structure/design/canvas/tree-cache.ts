@@ -10,6 +10,8 @@
 import type { Board, CanvasDocument, CanvasNode } from "../../../../../shared/design-canvas/model"
 import { renderBoard, type RenderOptions, type RNode } from "../../../../../shared/design-canvas/render"
 import type { CanvasTheme } from "../../../../../shared/design-canvas/tokens"
+import { timed } from "../../../../lib/native-core/report"
+import type { NativeBoards } from "./native-boards"
 
 const same = (a: Record<string, string> | undefined, b: Record<string, string> | undefined): boolean => {
   if (a === b) return true
@@ -77,6 +79,9 @@ export class TreeCache {
   private index: { boards: readonly Board[]; owner: Map<string, Board> } | null = null
   private media: Readonly<Record<string, string>> = {}
 
+  /** `native`: the Rust module behind the switch; without one, or while it cannot answer, the drawing is made here. */
+  constructor(private native: NativeBoards | null = null) {}
+
   private ownerOf(boards: readonly Board[]): Map<string, Board> {
     if (this.index?.boards !== boards) {
       const owner = new Map<string, Board>()
@@ -107,6 +112,10 @@ export class TreeCache {
 
   /** The drawing the board had before something it draws from changed; null when it is up to date, was never drawn or changed itself. */
   outdated(board: Board, inputs: DrawInputs): RNode | null {
+    if (this.native?.mode === "on") {
+      const theirs = this.native.outdated(board, inputs)
+      if (theirs !== undefined) return theirs
+    }
     const old = this.kept.get(board.header.id)
     return old?.tree && old.nodes === board.nodes && old.theme === inputs.theme && !this.holds(old, board, this.sourcesOf(board, inputs.boards), inputs) ? old.tree : null
   }
@@ -134,7 +143,15 @@ export class TreeCache {
   options(board: Board, inputs: DrawInputs): RenderOptions { return this.entry(board, inputs).options }
 
   tree(board: Board, inputs: DrawInputs): RNode {
-    const e = this.entry(board, inputs)
-    return (e.tree ??= renderBoard(board, e.options))
+    const native = this.native
+    if (native?.mode === "on") {
+      const theirs = native.tree(board, inputs)
+      if (theirs) return theirs
+    }
+    const make = () => { const e = this.entry(board, inputs); return (e.tree ??= renderBoard(board, e.options)) }
+    if (native?.mode !== "shadow") return make()
+    const mine = timed(make)
+    native.compareTree(board, inputs, mine.value, mine.ms)
+    return mine.value
   }
 }

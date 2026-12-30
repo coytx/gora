@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const state = vi.hoisted(() => ({ tasks: [] as any[], rows: [] as any[], cancel: vi.fn(), updates: [] as any[], waiting: new Map<string, (value: any) => void>(), silent: new Set<string>(), activeRunId: null as string | null, treeActivity: null as number | null, liveCallAge: null as number | null, overdue: false }))
+const state = vi.hoisted(() => ({ tasks: [] as any[], rows: [] as any[], cancel: vi.fn(), updates: [] as any[], waiting: new Map<string, (value: any) => void>(), silent: new Set<string>(), activeRunId: null as string | null, treeActivity: null as number | null, liveCallAge: null as number | null, overdue: false, pending: [] as any[] }))
 vi.mock("../../db", () => ({ chats: {}, projects: {}, subChats: {}, getDatabase: vi.fn() }))
 vi.mock("../../runs/registry", () => ({ getRunRegistry: () => ({
   cancel: state.cancel, whenFinished: (id: string) => new Promise(resolve => state.waiting.set(id, resolve)),
@@ -11,6 +11,12 @@ vi.mock("../../runs/registry", () => ({ getRunRegistry: () => ({
   liveToolCallOverdue: () => state.overdue,
   liveToolCallOverdueForRuns: () => state.overdue,
 }) }))
+vi.mock("../question-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../question-store")>()),
+  addPendingMessage: (input: any) => { const id = `m${state.pending.length + 1}`; state.pending.push({ ...input, id }); return id },
+  listPendingMessages: (taskId: string) => state.pending.filter(row => row.taskId === taskId),
+  removePendingMessages: (ids: string[]) => { state.pending = state.pending.filter(row => !ids.includes(row.id)) },
+}))
 vi.mock("../git", () => ({ getTaskChangedFiles: vi.fn(), snapshotTaskBaseline: vi.fn(async () => null), isInsideGitRepo: () => false }))
 vi.mock("../repository", () => ({
   getTask: (id: string) => state.tasks.find(t => t.id === id),
@@ -29,6 +35,7 @@ beforeEach(() => {
   state.tasks = [{ id: "task", projectId: "project", orchestratorChatId: "project-chat", taskChatId: "task-chat", status: "done", report: { status: "completed", summary: "New report" } }]
   state.rows = [{ ...state.tasks[0], status: "running", execution: { currentRunId: "parent", activeRunIds: ["parent", "child"] } }]
   state.waiting.clear()
+  state.pending = []
   state.updates = []
   state.cancel.mockReset()
   state.silent.clear()
@@ -157,6 +164,25 @@ describe("project controls own direct task-chat executions", () => {
     for (const resolve of state.waiting.values()) resolve({ status: "completed" })
     await vi.waitFor(() => expect(runTask).toHaveBeenCalledTimes(1))
     expect(runTask.mock.calls[0]![1]).toBe("later")
+  })
+  it("several messages waiting for a turn started outside the runner all arrive, in one turn", async () => {
+    const runner = new ProjectTaskRunner({ startTurn: vi.fn(), isStreaming: async () => false })
+    const runTask = vi.spyOn(runner as any, "runTask").mockResolvedValue(undefined)
+    await runner.sendToTask("task", "first")
+    await runner.sendToTask("task", "second")
+    state.rows[0].execution.activeRunIds = []
+    for (const resolve of state.waiting.values()) resolve({ status: "completed" })
+    await vi.waitFor(() => expect(runTask).toHaveBeenCalledTimes(1))
+    expect(runTask.mock.calls[0]![1]).toBe("first\n\n---\n\nsecond")
+  })
+  it("a message that arrives while a finished turn is being recorded waits for it instead of starting over it", async () => {
+    const runner = new ProjectTaskRunner({ startTurn: vi.fn(), isStreaming: async () => false })
+    const runTask = vi.spyOn(runner as any, "runTask").mockResolvedValue(undefined)
+    const run = { taskId: "task", afterTurn: [] as string[], pendingIds: [] as string[], cancelled: false }
+    ;(runner as any).settling.set("task", run)
+    expect((await runner.sendToTask("task", "later", "interrupt")).delivery).toMatchObject({ mode: "after_turn", queued: true })
+    expect(run.afterTurn).toEqual(["later"])
+    expect(runTask).not.toHaveBeenCalled()
   })
   it("a message to a cancelled task explains how to run it again instead of failing opaquely", async () => {
     state.tasks[0] = { ...state.tasks[0], status: "cancelled" }

@@ -12,12 +12,15 @@ import { outlineOf, type FileOutline } from "../../../shared/design-canvas/figma
 import { LIBRARY_PAGE_ID, parsePluginExport, renderKeyOf, type PluginExport } from "../../../shared/design-canvas/figma-plugin-export"
 import type { FigmaVariablesMeta } from "../../../shared/design-canvas/figma-source"
 import { CANVAS_LIMITS } from "../../../shared/design-canvas/format"
+import { canvasRead, canvasWrite } from "./canvas-core"
 import { mediaOfBoards, readCanvas, writeCanvasDocument, writeCanvasMedia } from "./canvas-store"
+import { exclusive } from "./canvas-turn"
 import { collectFontUsage, downloadGoogleFonts, projectFonts, type FontFetchEnv } from "./figma-fonts"
 import { runFidelity, type FidelityReport } from "./figma-fidelity"
 import { mergeImport, type MergeStats } from "./figma-merge"
+import { importThroughCore, outlineThroughCore } from "./figma-native"
 import type { FigmaRestClient } from "./figma-rest"
-import { realRootOf } from "./store"
+import { realRootOf, withDesignLock } from "./store"
 import type { MeasuredBoard } from "./canvas-png"
 import type { Board } from "../../../shared/design-canvas/model"
 
@@ -108,6 +111,9 @@ export async function readInboxExport(root: string, stamp: string): Promise<Plug
 
 export interface InboxOutline extends FileOutline { stamp: string; images: number; renders: number; variables: number; libraryComponents: number; warnings: string[]; fileKey: string | null }
 export async function inboxOutline(root: string, stamp: string): Promise<InboxOutline> {
+  return canvasRead("canvas.figmaOutline", () => outlineThroughCore(root, stamp), () => outlineHere(root, stamp))
+}
+async function outlineHere(root: string, stamp: string): Promise<InboxOutline> {
   const x = await readInboxExport(root, stamp)
   const o = outlineOf(x.file)
   const pages = o.pages.filter((p) => p.id !== LIBRARY_PAGE_ID)
@@ -191,12 +197,15 @@ export async function runPipeline(input: PipelineInput): Promise<ImportSummary> 
 
   // the document: merged with what is on disk, the Gora layer put back
   progress({ phase: "write", done: 0, total: 1 })
-  const loaded = await readCanvas(input.root)
-  const v1 = new Set(loaded.files.filter((f) => f.v1).map((f) => f.id))
-  const old = { ...loaded.doc, boards: loaded.doc.boards.filter((b) => !v1.has(b.header.id)), index: { ...loaded.doc.index, pages: loaded.doc.index.pages.filter((p) => p.id !== "v1") } }
-  const merged = mergeImport(old.boards.length ? old : null, doc)
+  // read, merge and write in one turn with the agents' writes, so neither writes an older copy over the other
+  const { merged, written } = await exclusive(input.root, () => withDesignLock(input.root, async () => {
+    const loaded = await readCanvas(input.root)
+    const v1 = new Set(loaded.files.filter((f) => f.v1).map((f) => f.id))
+    const old = { ...loaded.doc, boards: loaded.doc.boards.filter((b) => !v1.has(b.header.id)), index: { ...loaded.doc.index, pages: loaded.doc.index.pages.filter((p) => p.id !== "v1") } }
+    const merged = mergeImport(old.boards.length ? old : null, doc)
+    return { merged, written: await writeCanvasDocument(input.root, merged.doc, { replace: false }) }
+  }))
   if (merged.stats.lost.length) warnings.push(`${merged.stats.lost.length} Gora note${merged.stats.lost.length === 1 ? "" : "s"} or layer${merged.stats.lost.length === 1 ? "" : "s"} lost their place: the node is gone from Figma`)
-  const written = await writeCanvasDocument(input.root, merged.doc, { replace: false })
   for (const s of written.skipped) warnings.push(`frame "${s.name}" was not saved: ${s.reason}`)
   progress({ phase: "write", done: 1, total: 1 })
 
@@ -226,7 +235,14 @@ export async function runPipeline(input: PipelineInput): Promise<ImportSummary> 
 }
 
 // ---- the two sources ----
-export async function importFromInbox(root: string, stamp: string, frames: string[] | undefined, options: ImportOptions, extra: { progress?: (p: ImportProgress) => void; fontEnv?: FontFetchEnv; measure?: PipelineInput["measure"] } = {}): Promise<ImportSummary> {
+interface Extra { progress?: (p: ImportProgress) => void; fontEnv?: FontFetchEnv; measure?: PipelineInput["measure"] }
+export async function importFromInbox(root: string, stamp: string, frames: string[] | undefined, options: ImportOptions, extra: Extra = {}): Promise<ImportSummary> {
+  const here = () => inboxHere(root, stamp, frames, options, extra)
+  // a caller with its own way of measuring keeps the import in this process
+  return extra.measure ? here() : canvasWrite("canvas.figmaImport", () => importThroughCore(root, { stamp, frames: frames ?? [] }, options, extra), here)
+}
+
+async function inboxHere(root: string, stamp: string, frames: string[] | undefined, options: ImportOptions, extra: Extra): Promise<ImportSummary> {
   extra.progress?.({ phase: "read", done: 0, total: 1 })
   const x = await readInboxExport(root, stamp)
   extra.progress?.({ phase: "read", done: 1, total: 1 })
@@ -244,7 +260,12 @@ export async function importFromInbox(root: string, stamp: string, frames: strin
   })
 }
 
-export async function importFromRest(root: string, client: FigmaRestClient, ref: { fileKey: string; nodeIds: string[] }, options: ImportOptions, extra: { progress?: (p: ImportProgress) => void; fontEnv?: FontFetchEnv; measure?: PipelineInput["measure"] } = {}): Promise<ImportSummary> {
+export async function importFromRest(root: string, client: FigmaRestClient, ref: { fileKey: string; nodeIds: string[] }, options: ImportOptions, extra: Extra = {}): Promise<ImportSummary> {
+  const here = () => restHere(root, client, ref, options, extra)
+  return extra.measure ? here() : canvasWrite("canvas.figmaImport", () => importThroughCore(root, { client, ...ref }, options, extra), here)
+}
+
+async function restHere(root: string, client: FigmaRestClient, ref: { fileKey: string; nodeIds: string[] }, options: ImportOptions, extra: Extra): Promise<ImportSummary> {
   extra.progress?.({ phase: "fetch", done: 0, total: 1 })
   const file = (await client.getFile(ref)) as unknown as FigmaFileLike & { skipped?: string[] }
   const variables = await client.getVariables(ref.fileKey)

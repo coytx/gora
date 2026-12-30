@@ -269,7 +269,8 @@ describe.skipIf(!process.versions.electron)("a turn without a report is not fini
 
   it("a task whose subagents still run stays running, and settles when they end", async () => {
     resetRepo()
-    const { runner } = fakeEngine((input) => { append(input.subChatId, "Delegated the work to my helpers."); return ok })
+    const prompts: string[] = []
+    const { runner } = fakeEngine((input) => { prompts.push(input.prompt); append(input.subChatId, "Delegated the work to my helpers."); return ok })
     const task = await makeTask("Delegates")
     const root = insertRun(task, "completed")
     let release!: () => void
@@ -283,6 +284,9 @@ describe.skipIf(!process.versions.electron)("a turn without a report is not fini
     await sleep(400)
     expect(getTask(task.id)!.status).toBe("running")
     release()
+    // The turn that settles late still gets its one nudge.
+    await waitFor(() => prompts.length, (n) => n === 2)
+    expect(prompts[1]).toContain("task_report")
     const settled = await waitFor(() => getTask(task.id)!, (t) => t.status !== "running")
     expect(settled.status).toBe("needs_input")
   })

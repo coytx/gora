@@ -27,8 +27,11 @@ const dirIndex = (index: number): string => {
   return String(index)
 }
 
+/** `writeDesignAtomic` in the line of the design writers, which `gora-core` joins when it writes the folder too. */
+const writeRef = (root: string, path: string, data: string | Uint8Array, maxBytes: number): Promise<void> => withDesignLock(root, () => writeDesignAtomic(root, path, data, maxBytes))
+
 export async function writeMeta(root: string, genId: string, meta: GenMeta): Promise<void> {
-  await writeDesignAtomic(root, `refs/${assertGenId(genId)}/meta.json`, `${JSON.stringify(meta, null, 2)}\n`, META_MAX)
+  await writeRef(root, `refs/${assertGenId(genId)}/meta.json`, `${JSON.stringify(meta, null, 2)}\n`, META_MAX)
 }
 
 export async function readMeta(root: string, genId: string): Promise<GenMeta | null> {
@@ -67,8 +70,8 @@ export async function listGens(root: string): Promise<Array<{ genId: string; met
   return out.sort((a, b) => b.meta.createdAt - a.meta.createdAt)
 }
 
-export const writeHtml = async (root: string, genId: string, index: number, html: string): Promise<void> => writeDesignAtomic(root, `refs/${assertGenId(genId)}/${dirIndex(index)}/index.html`, html, HTML_MAX)
-export const writeShot = async (root: string, genId: string, index: number, name: "shot" | "thumb", png: Uint8Array): Promise<void> => writeDesignAtomic(root, `refs/${assertGenId(genId)}/${dirIndex(index)}/${name}.png`, png, IMAGE_MAX)
+export const writeHtml = async (root: string, genId: string, index: number, html: string): Promise<void> => writeRef(root, `refs/${assertGenId(genId)}/${dirIndex(index)}/index.html`, html, HTML_MAX)
+export const writeShot = async (root: string, genId: string, index: number, name: "shot" | "thumb", png: Uint8Array): Promise<void> => writeRef(root, `refs/${assertGenId(genId)}/${dirIndex(index)}/${name}.png`, png, IMAGE_MAX)
 export const readHtml = async (root: string, genId: string, index: number): Promise<string | null> => (await readDesignFile(root, `refs/${assertGenId(genId)}/${dirIndex(index)}/index.html`, HTML_MAX))?.toString("utf8") ?? null
 export const readShot = async (root: string, genId: string, index: number, name: "shot" | "thumb"): Promise<Buffer | null> => readDesignFile(root, `refs/${assertGenId(genId)}/${dirIndex(index)}/${name}.png`, IMAGE_MAX)
 

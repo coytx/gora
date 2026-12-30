@@ -9,6 +9,7 @@ const fakes = vi.hoisted(() => ({
 }))
 vi.mock("../project-orchestrator/subagent-bridge", () => ({ runManagedSubagentToText: fakes.run }))
 vi.mock("./catalog", () => ({ getSubagentCatalog: fakes.catalog }))
+vi.mock("../project-orchestrator/hub-link", () => ({ hubChatOfSubChat: (subChatId: string) => (subChatId === "hub-sub" ? "hub" : null) }))
 // A fake run registry and activity registry for subagent_status / subagent_stop.
 vi.mock("../runs/registry", () => ({
   getRunRegistry: () => ({
@@ -32,11 +33,13 @@ import {
   claudeTurnDisallowedTools,
   MANAGED_SUBAGENT_DISALLOWED_TOOLS,
   MANAGED_SUBAGENT_GUIDE,
+  HUB_SUBAGENT_GUIDE,
   capabilityToolContent,
   MANAGED_SUBAGENT_MCP_SERVER_NAME,
   ULTRA_FANOUT_GUIDE,
 } from "./managed-tools"
 import { MAX_CHILDREN_PER_PARENT } from "./limits"
+import { hubStopSignal } from "./hub-helpers"
 import { TASK_TOOL_DESCRIPTION } from "../agent-mcp/builtin-servers"
 
 const controller = new AbortController()
@@ -414,3 +417,46 @@ describe("describeWithRequiredArguments", () => {
   })
 })
 
+
+describe("Task in the main chat (Hub)", () => {
+  const hub = (provider: string, runId = "hub-run") => ({ ...context, provider, parent: { runId, chatId: "hub", subChatId: "hub-sub" } })
+  const waits = () => fakes.run.mock.calls.map((call) => call[0].wait)
+
+  it("does not wait by default on Claude and OpenAI-compatible engines; an explicit wait stays", async () => {
+    fakes.runs.length = 0
+    await execute(createManagedAcpTools(hub("claude-code")).Task, task)
+    await execute(createManagedAcpTools(hub("openai:local")).Task, task)
+    await execute(createManagedAcpTools(hub("claude-code")).Task, { ...task, wait: true })
+    expect(waits()).toEqual([false, false, true])
+  })
+
+  it("a child that starts children of its own, a spoken turn and a project chat wait as before", async () => {
+    fakes.runs.length = 0
+    fakes.runs.push({ id: "helper-run", target: "subagent", parentRunId: "hub-run" })
+    await execute(createManagedAcpTools(hub("claude-code", "helper-run")).Task, task)
+    await execute(createManagedAcpTools({ ...hub("openai:local"), spoken: true }).Task, task)
+    await execute(createManagedAcpTools({ ...context, provider: "claude-code" }).Task, task)
+    expect(waits()).toEqual([true, true, true])
+    fakes.runs.length = 0
+  })
+
+  it("subagent_stop all drops the queued helpers of the main chat in a spoken turn too", async () => {
+    fakes.runs.length = 0
+    const queued = hubStopSignal("hub-sub")
+    await execute(createManagedAcpTools({ ...hub("openai:local"), spoken: true }).subagent_stop, { all: true })
+    expect(queued.aborted).toBe(true)
+  })
+
+  it("the tool says so there, and only there", async () => {
+    fakes.runs.length = 0
+    const claudeTask = async (ctx: ReturnType<typeof hub>) => ((await createManagedClaudeMcpServer(ctx)) as any).tools.find((tool: any) => tool.name === "Task")
+    const inHub = await claudeTask(hub("claude-code"))
+    expect(inHub.description).toContain("In this main chat Task returns {runId, status} at once")
+    expect(inHub.inputSchema.wait.description).toContain("the default in this main chat")
+    expect((createManagedAcpTools(hub("openai:local")).Task as any).description).toBe(inHub.description)
+    expect((await claudeTask(context as never)).description).toBe(TASK_TOOL_DESCRIPTION)
+    expect(HUB_SUBAGENT_GUIDE).toContain("In this main chat Task returns")
+    expect(HUB_SUBAGENT_GUIDE).not.toContain("Task waits for the child's final text")
+    expect(MANAGED_SUBAGENT_GUIDE).toContain("Task waits for the child's final text")
+  })
+})

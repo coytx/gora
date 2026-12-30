@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { routingGuideForProject } from "../subagents/policy-guide"
 import { join } from "node:path"
 import { eq } from "drizzle-orm"
@@ -19,25 +19,9 @@ import { getQuestionRouting, questionRoutingContextLine } from "./question-risk"
 import { describeChainBlock, queuedDownstream } from "./chain-blockers"
 import { summarizeVerification } from "../verify/service"
 import { getRuntime } from "../../runtime"
+import { buildProjectMap } from "./project-map"
 
 const INSTRUCTION_FILES = ["CLAUDE.md", "AGENTS.md", "README.md"]
-const IGNORED_DIRS = new Set([
-  ".git",
-  "node_modules",
-  "dist",
-  "out",
-  "build",
-  "release",
-  ".next",
-  ".turbo",
-  "coverage",
-  ".venv",
-  "venv",
-  "__pycache__",
-  "target",
-])
-const MAP_TTL_MS = 10 * 60_000
-const projectMapCache = new Map<string, { at: number; text: string }>()
 
 // i18n-ignore: instructions for the model (the Russian words are the labels the owner sees)
 export const ORCHESTRATOR_GUIDE = `# You are the project's main agent
@@ -193,92 +177,6 @@ function readInstructionFiles(root: string, maxChars = 6_000): string {
     }
   }
   return parts.join("\n\n")
-}
-
-function scanDirectory(dir: string, depthLeft: number): { files: number; bytes: number } {
-  let files = 0
-  let bytes = 0
-  let entries: string[]
-  try {
-    entries = readdirSync(dir)
-  } catch {
-    return { files, bytes }
-  }
-  for (const name of entries) {
-    if (IGNORED_DIRS.has(name) || name.startsWith(".")) continue
-    const full = join(dir, name)
-    try {
-      const info = statSync(full)
-      if (info.isDirectory()) {
-        if (depthLeft > 0) {
-          const nested = scanDirectory(full, depthLeft - 1)
-          files += nested.files
-          bytes += nested.bytes
-        }
-      } else if (info.isFile() && info.size < 2_000_000) {
-        files += 1
-        bytes += info.size
-      }
-    } catch {
-      // Ignore races and permission errors.
-    }
-    if (files > 50_000) break
-  }
-  return { files, bytes }
-}
-
-/**
- * Rough project map (top-level and second-level directories with file counts
- * and token estimates) so the orchestrator can size tasks to agent context.
- */
-export function buildProjectMap(root: string): string {
-  const cached = projectMapCache.get(root)
-  if (cached && Date.now() - cached.at < MAP_TTL_MS) return cached.text
-  const rows: string[] = []
-  let entries: string[] = []
-  try {
-    entries = readdirSync(root)
-  } catch {
-    return ""
-  }
-  for (const name of entries.sort()) {
-    if (IGNORED_DIRS.has(name) || name.startsWith(".")) continue
-    const full = join(root, name)
-    try {
-      if (!statSync(full).isDirectory()) continue
-    } catch {
-      continue
-    }
-    const { files, bytes } = scanDirectory(full, 8)
-    if (files === 0) continue
-    rows.push(`- ${name}/ — ${files} files, ~${Math.round(bytes / 4 / 1000)}k tokens`)
-    if (bytes / 4 > 150_000) {
-      let children: string[] = []
-      try {
-        children = readdirSync(full)
-      } catch {
-        children = []
-      }
-      for (const child of children.sort()) {
-        if (IGNORED_DIRS.has(child) || child.startsWith(".")) continue
-        const childPath = join(full, child)
-        try {
-          if (!statSync(childPath).isDirectory()) continue
-        } catch {
-          continue
-        }
-        const nested = scanDirectory(childPath, 7)
-        if (nested.files === 0) continue
-        rows.push(
-          `  - ${name}/${child}/ — ${nested.files} files, ~${Math.round(nested.bytes / 4 / 1000)}k tokens`,
-        )
-      }
-    }
-    if (rows.length > 80) break
-  }
-  const text = rows.join("\n")
-  projectMapCache.set(root, { at: Date.now(), text })
-  return text
 }
 
 function describeTask(task: ProjectTaskView, byId: Map<string, ProjectTaskView> = new Map()): string {
@@ -484,7 +382,7 @@ export async function buildOrchestratorContext(chatId: string, options: { compac
   const designSection = root ? await designContextSection(projectChat.projectId, root) : ""
   if (designSection) sections.push(designSection)
   if (root && !options.compact) {
-    const map = buildProjectMap(root)
+    const map = await buildProjectMap(root)
     if (map) sections.push(`# Project map (approximate)\n${map}`)
     const instructions = readInstructionFiles(root)
     if (instructions) sections.push(`# Project instructions\n${instructions}`)

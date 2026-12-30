@@ -14,7 +14,7 @@ import { buildSuperpowersGuide } from "../../agent-skills/superpowers"
 import { prepareTurnPrompt } from "../../life/turn-context"
 import { isLockedTurn } from "../../life/locked-turn"
 import { createLogger } from "../../log"
-import { MANAGED_SUBAGENT_GUIDE } from "../../subagents/managed-tools"
+import { HUB_SUBAGENT_GUIDE, MANAGED_SUBAGENT_GUIDE } from "../../subagents/managed-tools"
 import { buildAgentsOption } from "../../trpc/routers/agent-utils"
 import { buildClaudeWorkspaceSystemPrompt, type ClaudeSystemPrompt } from "../../workspace-intelligence/engine-runtime"
 
@@ -99,6 +99,8 @@ export interface ClaudePromptInput {
   routingGuide?: string
   /** False when the owner switched helpers off: the guide to them is left out. */
   helpers?: boolean
+  /** Home only: the parts of the hub context this session has not been told (hub-acp-turn-state.ts). */
+  hubTurnBlock?: string | null
 }
 
 export interface ClaudePrompt {
@@ -107,7 +109,7 @@ export interface ClaudePrompt {
   systemPrompt: ClaudeSystemPrompt
   /** Agents mentioned in the prompt, registered through `options.agents`. */
   agents: Record<string, unknown>
-  /** A spoken hub turn: no thinking, tools up front, no delegation guide — a smaller prompt is a sooner first word. */
+  /** A spoken hub turn: no thinking, tools up front. */
   voiceHubTurn: boolean
 }
 
@@ -157,7 +159,7 @@ export async function buildClaudePrompt(input: ClaudePromptInput): Promise<Claud
   }
 
   let prompt = toSdkPrompt(text, input.images)
-  if (!input.documentPrompt) prompt = prepareTurnPrompt(prompt, { deviceContext: input.deviceContext, subChatId: input.subChatId, hub: input.hubChat })
+  if (!input.documentPrompt) prompt = prepareTurnPrompt(prompt, { deviceContext: input.deviceContext, subChatId: input.subChatId, hub: input.hubChat, extra: input.hubTurnBlock })
 
   const voiceHubTurn = input.hubChat && !input.documentPrompt && !isLockedTurn(input.deviceContext) && isVoiceTurn(input.deviceContext)
   const agentsMd = input.hubSystemPrompt ? undefined : await readAgentsMd(input.cwd)
@@ -169,7 +171,8 @@ export async function buildClaudePrompt(input: ClaudePromptInput): Promise<Claud
   // The Preview panel: only when its tools can work (a Mac that supports it is connected, project chat); never in hub chats.
   const previewGuide = !input.hubSystemPrompt && input.previewGuide ? `${input.previewGuide}\n\n` : ""
   // The server runtime (Docker): only when the process is configured for it; never in hub chats.
-  const helpersGuide = input.helpers === false ? "" : MANAGED_SUBAGENT_GUIDE
+  // The main chat's Task does not wait (subagents/managed-tools.ts): its guide says so.
+  const helpersGuide = input.helpers === false ? "" : input.hubChat && !input.documentPrompt ? HUB_SUBAGENT_GUIDE : MANAGED_SUBAGENT_GUIDE
   const dockerGuide = !input.hubSystemPrompt ? [buildDockerGuide(), buildAgentToolsGuide()].filter(Boolean).join("\n\n") : ""
   const serverRuntimeGuide = dockerGuide ? `${dockerGuide}\n\n` : ""
   // The structure map: only when the project has switched it on; never in hub chats.
@@ -177,9 +180,10 @@ export async function buildClaudePrompt(input: ClaudePromptInput): Promise<Claud
   const structureSection = structureGuide ? `${structureGuide}\n\n` : ""
   // Hub chats use a dedicated life system prompt; workspace chats keep the
   // claude_code preset + Superpowers / browser / delegation guides + AGENTS.md.
+  // The CLI keeps this for the session's whole life, so a session a spoken turn starts gets the same one.
   const systemPrompt = buildClaudeWorkspaceSystemPrompt(
     input.hubSystemPrompt
-      ? voiceHubTurn ? input.hubSystemPrompt : `${input.hubSystemPrompt}\n\n${helpersGuide}${input.routingGuide ?? ""}`
+      ? `${input.hubSystemPrompt}\n\n${helpersGuide}${input.routingGuide ?? ""}`
       : {
           type: "preset" as const,
           preset: "claude_code" as const,

@@ -4,7 +4,10 @@
  * else to the paired owner's private chat with the bot. Off by default. A turn that came from Telegram is answered
  * there already by the bot, so it is never mirrored (its client message id is `tg:...`). Only the final answer goes,
  * not the stream, behind a one-line header with the chat's name.
+ * One turn goes with the switch off too: the report of work that was asked in Telegram (`hub-notice:tg:<chat>/...`). It
+ * goes to the chat that asked while that chat may still have it, else to the owner like the rest.
  */
+import { checkTelegramAction } from "../../../shared/telegram"
 import type { Kv } from "../db/kv"
 import type { GoraPort } from "./port"
 import type { TelegramStore } from "./store"
@@ -20,6 +23,7 @@ const MAX_MIRRORED_CHARS = 3_500
 export interface MirrorRun {
   id: string
   chatId: string
+  subChatId: string
   clientMessageId: string
   target: string
   parentRunId: string | null
@@ -27,7 +31,7 @@ export interface MirrorRun {
 
 export interface MirrorDeps {
   kv: Pick<Kv, "get" | "set" | "remove">
-  store: Pick<TelegramStore, "listUsers">
+  store: Pick<TelegramStore, "listUsers" | "getUser" | "getChat" | "getBinding">
   port: Pick<GoraPort, "attach" | "redact" | "projectOfChat">
   run: (runId: string) => MirrorRun | null
   chatName: (chatId: string) => string | null
@@ -95,7 +99,20 @@ export class ReplyMirror {
   }
 
   /**
-   * Where the answer goes: only the owner's private chat with the bot (the whole answer is sent without anyone choosing
+   * The chat a report was asked in, while it may still have it: an owner's private chat, or an allowed group bound to
+   * the Hub conversation the report was written in (a report written anywhere else may hold what the group never saw).
+   */
+  private asker(run: MirrorRun): string | null {
+    const key = /^hub-notice:tg:([^/]+)\//.exec(run.clientMessageId)?.[1]
+    const chat = key ? this.deps.store.getChat(key.split(":")[0]!) : null
+    if (!key || !chat) return null
+    if (chat.kind === "private") return checkTelegramAction(this.deps.store.getUser(chat.chatKey)?.role, "use.hub") ? key : null
+    const binding = this.deps.store.getBinding(key)
+    return chat.allowed && binding?.kind === "hub" && binding.subChatId === run.subChatId ? key : null
+  }
+
+  /**
+   * Where any other answer goes: only the owner's private chat with the bot (the whole answer is sent without anyone choosing
    * it, so never a group or another person's chat). A binding to the owner's private chat counts; anything else falls
    * back to the owner's chat.
    */
@@ -115,7 +132,7 @@ export class ReplyMirror {
       if (!run || run.parentRunId || !MIRRORED_TARGETS.has(run.target)) return
       // Answered in Telegram by the bot already (it started the run, or a Telegram message joined a desktop run it follows).
       if (run.clientMessageId.startsWith("tg:") || this.deps.followed?.(payload.runId)) return
-      if (!this.enabled(run.chatId)) return
+      if (!run.clientMessageId.startsWith("hub-notice:tg:") && !this.enabled(run.chatId)) return
       this.done.add(payload.runId)
       if (this.done.size > MAX_REMEMBERED) this.done.delete(this.done.values().next().value as string)
       const answer = await this.collect(payload.runId)
@@ -123,6 +140,8 @@ export class ReplyMirror {
       const projectId = this.deps.port.projectOfChat(run.chatId)
       const name = plainName(this.deps.chatName(run.chatId) ?? "") || "Gora"
       const text = this.deps.port.redact(`**${name}**\n\n${shorten(answer, this.deps.cutNote?.() ?? "")}`, projectId)
+      const asker = this.asker(run)
+      if (asker && await this.deps.notify(asker, text)) return
       for (const key of await this.destinations(run.chatId)) await this.deps.notify(key, text)
     } catch (error) {
       this.deps.log?.(`reply mirror failed: ${error instanceof Error ? error.message : String(error)}`)

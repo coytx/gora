@@ -157,7 +157,7 @@ export async function fingerprintCheck(env: VerifyEnv, snapshot: TreeSnapshot, p
       }
     }
   }
-  const result = computeFingerprint(snapshot, {
+  const result = await computeFingerprint(snapshot, {
     check: { command: planned.command, inputs: planned.def.inputs, env: planned.def.env, images: planned.def.images },
     cwd: planned.cwd, extraEnv: planned.extraEnv, toolchain: env.toolchain, inputFilter: filter,
   }, env.fp)
@@ -269,7 +269,7 @@ async function runAndRecord(env: VerifyEnv, planned: PlannedCheck, fp: Fingerpri
     let stale = false
     if (status === "pass" || status === "flaky") {
       try {
-        const after = await fingerprintCheck(env, snapshotTree(env.root, env.fp), planned)
+        const after = await fingerprintCheck(env, await snapshotTree(env.root, env.fp), planned)
         stale = after.fingerprint !== fp.fingerprint
       } catch { stale = true }
     }
@@ -408,7 +408,7 @@ function resultFrom(env: VerifyEnv, planned: PlannedCheck, fp: Fingerprinted, re
 export interface RunOptions { force?: boolean; explainOnly?: boolean; changedFiles?: string[]; snapshot?: TreeSnapshot; graph?: () => Promise<ImportGraph> }
 
 export async function runCheck(env: VerifyEnv, planned: PlannedCheck, options: RunOptions = {}): Promise<CheckResult> {
-  const snapshot = options.snapshot ?? snapshotTree(env.root, env.fp)
+  const snapshot = options.snapshot ?? await snapshotTree(env.root, env.fp)
   const fp = await fingerprintCheck(env, snapshot, planned, options.graph)
   fp.head = snapshot.head ?? ""
   const why = explain(env, planned, fp, { force: options.force, changedFiles: options.changedFiles })
@@ -437,7 +437,7 @@ export async function runCheck(env: VerifyEnv, planned: PlannedCheck, options: R
 
 /** Run several checks: `needs` order, at most MAX_PARALLEL at once; a check whose need did not pass is skipped. */
 export async function runChecks(env: VerifyEnv, planned: PlannedCheck[], options: RunOptions = {}): Promise<CheckResult[]> {
-  const snapshot = options.snapshot ?? snapshotTree(env.root, env.fp)
+  const snapshot = options.snapshot ?? await snapshotTree(env.root, env.fp)
   let graphPromise: Promise<ImportGraph> | null = null
   const graph = () => (graphPromise ??= buildImportGraph(env.root, snapshot.blobs, { now: env.now }))
   const byId = new Map(planned.map((p) => [p.id, p]))

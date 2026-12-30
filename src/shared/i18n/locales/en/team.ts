@@ -12,6 +12,11 @@ export const team = {
     body: "Gora currently runs on this computer only. Connect a server to invite people.",
     connect: "Connect a server",
   },
+  serverAway: {
+    title: "The server is not answering right now",
+    body: "The team is kept on the server. The list appears when the connection is back.",
+    open: "Check the connection",
+  },
   ownerOnly: "The team is managed by the owner.",
   loadFailed: "Could not load the team.",
   trust: "Members run agents on your server, and agents run commands there: through them a member can reach all the data on it, whatever the Terminal switch says. Invite only people you trust.",
@@ -68,14 +73,11 @@ export const team = {
   },
   disable: {
     title: "Disable {name}?",
-    body: "Devices are revoked, connections closed and Telegram unlinked. Their server access keys are not removed yet and runs already in progress are not stopped. Chats and tasks stay under their name.",
-    handover: "Tasks they scheduled",
-    toOwner: "Hand over to me",
-    pause: "Pause them",
+    body: "Devices are revoked, connections closed and Telegram unlinked. Their server access keys are not removed yet, and runs in progress and scheduled tasks continue: stop them yourself. Chats and tasks stay under their name.",
     confirm: "Disable",
     cancel: "Cancel",
     done: "Member disabled",
-    summary: "Devices revoked: {devices}. Tasks stopped: {tasks}.",
+    summary: "Devices revoked: {devices}.",
   },
   access: {
     section: "Project access",

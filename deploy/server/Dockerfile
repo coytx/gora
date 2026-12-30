@@ -12,14 +12,18 @@
 #             (the desktop's node_modules are built for Electron's ABI).
 #   claude  - downloads the Claude Code linux-x64 binary with the repo's own
 #             script (sha256-verified), so the Mac never has to fetch it.
+#   core    - builds gora-core, the Rust sidecar (native/), with the versions of native/Cargo.lock.
+#   bundle  - the host's server bundle (server-dist/) with the modes the runtime needs.
 #   dockercli - pinned static docker CLI + compose + buildx (sha256-verified). Client
 #             only: the daemon is the host's rootless Docker (deploy/server/agent-docker),
 #             used by agents only when DOCKER_HOST points at it.
-#   runtime - slim image: bundle + migrations + node_modules + claude, running
-#             as the unprivileged `gora` user (uid 999 / gid 995 on the host).
+#   runtime - slim image: bundle + migrations + node_modules + claude + gora-core,
+#             running as the unprivileged `gora` user (uid 999 / gid 995 on the host).
 
 ARG NODE_IMAGE=node:22-bookworm
 ARG NODE_RUNTIME_IMAGE=node:22-bookworm-slim
+# The Debian of the runtime image, so that gora-core's glibc fits it.
+ARG RUST_IMAGE=rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a
 
 # ---------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS deps
@@ -29,7 +33,8 @@ COPY deploy/server/package.server.json ./package.json
 # compiled explicitly (python3/make/g++ ship with the full bookworm image).
 RUN npm install --omit=dev --ignore-scripts --no-audit --no-fund \
  && npm rebuild better-sqlite3 node-pty \
- && npm cache clean --force
+ && npm cache clean --force \
+ && chmod -R a+rX,go-w node_modules
 
 # ---------------------------------------------------------------------------
 FROM ${NODE_IMAGE} AS claude
@@ -40,7 +45,43 @@ WORKDIR /build
 # override only for experiments with --build-arg CLAUDE_VERSION=x.y.z
 ARG CLAUDE_VERSION=
 COPY scripts/download-claude-binary.mjs ./scripts/download-claude-binary.mjs
-RUN node scripts/download-claude-binary.mjs --platform linux-x64 ${CLAUDE_VERSION:+--version=$CLAUDE_VERSION}
+RUN node scripts/download-claude-binary.mjs --platform linux-x64 ${CLAUDE_VERSION:+--version=$CLAUDE_VERSION} \
+ && chmod -R a+rX,go-w resources/bin
+
+# ---------------------------------------------------------------------------
+# Only native/ goes into this stage: a change in TypeScript leaves it cached. Downloaded crates and compiled
+# dependencies stay in the builder's cache, so a change in one crate neither downloads nor compiles them again.
+FROM ${RUST_IMAGE} AS core
+# gora-paint (boards drawn in gora-core): skia-bindings downloads its prebuilt Skia with curl and links the system fonts.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl pkg-config g++ libfontconfig1-dev libfreetype-dev \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /build/native
+COPY native/ ./
+# touch: cargo tells a changed source by its time, and `git archive` stamps files with the commit's time. Without it,
+# building an older commit would keep the newer code that the target cache holds.
+RUN --mount=type=cache,id=gora-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=gora-cargo-target,target=/build/target,sharing=locked \
+    find . -type f -exec touch {} + \
+ && CARGO_TARGET_DIR=/build/target cargo build --release --locked -p gora-core \
+ && cp /build/target/release/gora-core /build/gora-core
+
+# ---------------------------------------------------------------------------
+# Modes are set here, on a few files. In the runtime stage a `chmod -R` or `chown -R` over /opt/gora copies every file
+# below it into a new layer (node_modules and claude too): over 20 minutes on a slow disk, at every deploy.
+FROM ${NODE_IMAGE} AS bundle
+WORKDIR /build/app
+# Source maps (with full sourcesContent) stay a build artifact in server-dist/;
+# they are never shipped in the image.
+COPY server-dist/server.cjs server-dist/blender-mcp.cjs server-dist/preview-worker.cjs server-dist/BUILD.json ./
+COPY server-dist/migrations ./migrations
+# The browser app (src/web, built with GORA_WEB_BASE=/app/). Inert unless GORA_WEB_ENABLED=1
+# (src/server/web/web-config.ts reads it from `web` beside server.cjs).
+COPY server-dist/web ./web
+# Expected-version writes take POSIX locks (fcntl) through this helper.
+COPY server-dist/posix-commit.py ./posix-commit.py
+# `git archive` writes group-writable files.
+RUN chmod -R a+rX,go-w /build/app
 
 # ---------------------------------------------------------------------------
 # Docker client only (no daemon). Pinned releases, each checked against its sha256:
@@ -79,10 +120,12 @@ FROM ${NODE_RUNTIME_IMAGE} AS runtime
 # repositories; it is installed below from the official release (pinned, checksummed).
 # libsm6/libice6: shared libraries the headless Blender (installed on the profile
 # volume under tools/blender, driven by the `blender` MCP) links against.
+# libfontconfig1/libfreetype6/fonts-dejavu-core: gora-core links the first two and does not start without them.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git openssh-client procps python3 python3-venv python3-pip ffmpeg jq xz-utils \
       libsm6 libice6 postgresql-client \
+      libfontconfig1 libfreetype6 fonts-dejavu-core \
       build-essential pkg-config libssl-dev \
  && rm -rf /var/lib/apt/lists/*
 
@@ -134,20 +177,14 @@ RUN (getent group 995 >/dev/null || groupadd -g 995 gora) \
  && (getent passwd 999 >/dev/null || useradd -u 999 -g 995 -m -d /home/gora -s /bin/bash gora)
 
 WORKDIR /opt/gora
-COPY --from=deps /build/node_modules ./node_modules
-COPY --from=claude /build/resources/bin/linux-x64/claude ./bin/claude
-COPY --from=claude /build/resources/bin/VERSION ./bin/VERSION
-# Source maps (with full sourcesContent) stay a build artifact in server-dist/;
-# they are never shipped in the image.
-COPY server-dist/server.cjs server-dist/blender-mcp.cjs server-dist/preview-worker.cjs server-dist/BUILD.json ./
-COPY server-dist/migrations ./migrations
-# The browser app (src/web, built with GORA_WEB_BASE=/app/). Inert unless GORA_WEB_ENABLED=1
-# (src/server/web/web-config.ts reads it from `web` beside server.cjs).
-COPY server-dist/web ./web
-# Expected-version writes take POSIX locks (fcntl) through this helper.
-COPY server-dist/posix-commit.py ./posix-commit.py
-# The install is read-only for the service user; all state lives in the volumes.
-RUN chown -R root:root /opt/gora && chmod -R a+rX,go-w /opt/gora
+# The install is read-only for the service user (root's files, no group or other writes); all state lives in the volumes.
+COPY --from=deps --chown=root:root /build/node_modules ./node_modules
+COPY --from=claude --chown=root:root /build/resources/bin/linux-x64/claude ./bin/claude
+COPY --from=claude --chown=root:root /build/resources/bin/VERSION ./bin/VERSION
+# The server looks for it beside claude (src/main/lib/native/supervisor.ts).
+COPY --from=core --chown=root:root --chmod=0755 /build/gora-core ./bin/gora-core
+# What changes with every deploy comes last.
+COPY --from=bundle --chown=root:root /build/app/ ./
 
 # NODE_ENV is for the server process only: it drops the variable at startup
 # (src/server/child-env.ts) so agent shells and project checks never inherit it.

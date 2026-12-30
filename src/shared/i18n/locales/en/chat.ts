@@ -67,7 +67,7 @@ export const chat: Messages<typeof source> = {
     add: "Add",
     modelsNotFound: "No models found.",
     unavailable: "{name}: unavailable",
-    connectInSettings: "Connect it in Settings → Providers.",
+    connectInSettings: "Connect it in Settings → Providers and limits.",
     openSettings: "Open settings",
     searchModel: "Search models…",
     loadingModels: "Loading models…",
@@ -194,9 +194,7 @@ export const chat: Messages<typeof source> = {
   },
   active: {
     prOpening: "Opening GitHub to create the PR",
-    prCreateFailed: "Couldn't create the PR",
     syncedWithMain: "Branch synced with main. The PR can be merged",
-    syncFailed: "Couldn't sync with main",
     prMerged: "PR merged",
     prMergeFailed: "Couldn't merge the PR",
     prConflicts: "The PR has conflicts. Sync the branch with main",
@@ -978,7 +976,7 @@ export const chat: Messages<typeof source> = {
     changeModel: "Change model",
   },
   openaiTransport: {
-    unavailable: "The connection is unavailable. Check Settings → Providers.",
+    unavailable: "The connection is unavailable. Check Settings → Providers and limits.",
     pickModel: "Choose the connection's model in the model menu or the provider settings.",
     stopped: "Request stopped",
     noRequest: "No request found to send.",

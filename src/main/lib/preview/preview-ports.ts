@@ -181,6 +181,8 @@ export const MAX_MANUAL_PORTS_PER_PROJECT = 20
 const DATABASE_TARGETS = new Set([5432, 3306, 6379, 27017, 9200])
 /** How long the containers' list is reused: every open preview asks for the ports every few seconds. */
 const PUBLISHED_CACHE_MS = 3_000
+/** A folder that could not be resolved (a removed worktree) is tried again after this long. */
+const UNRESOLVED_RETRY_MS = 60_000
 
 const isPortNumber = (port: number) => Number.isInteger(port) && port >= 1 && port <= PREVIEW_MAX_PORT
 
@@ -189,14 +191,6 @@ function connectHost(sockets: ListeningSocket[]): string | null {
   if (reachable.some((socket) => socket.family === 4)) return "127.0.0.1"
   if (reachable.some((socket) => socket.family === 6)) return "::1"
   return null
-}
-
-function canonical(path: string): string {
-  try {
-    return realpathSync(path)
-  } catch {
-    return path
-  }
 }
 
 function within(path: string, root: string): boolean {
@@ -210,6 +204,11 @@ export class PreviewPorts {
   private cached: { at: number; scan: PortScan; roots: PreviewProjectRoot[] } | null = null
   private inflight: Promise<{ scan: PortScan; roots: PreviewProjectRoot[] }> | null = null
   private containers: { at: number; ports: Promise<PublishedPort[]> } | null = null
+  /**
+   * Resolved project folders and worktrees. There is one per chat that ever had a worktree and resolving walks the disk
+   * on the main thread, so it is not repeated on every scan. `invalidate()` forgets them.
+   */
+  private readonly realPaths = new Map<string, { real: string; until: number }>()
 
   constructor(deps: PreviewPortsDeps) {
     this.deps = deps
@@ -235,7 +234,7 @@ export class PreviewPorts {
         .roots()
         .filter((root) => root.path)
         .flatMap((root) => {
-          const real = canonical(root.path)
+          const real = this.canonical(root.path)
           return real === root.path ? [root] : [root, { projectId: root.projectId, path: real }]
         })
         // Longest root first: a worktree inside another project's folder belongs to its own project.
@@ -252,6 +251,20 @@ export class PreviewPorts {
   invalidate(): void {
     this.cached = null
     this.containers = null
+    this.realPaths.clear()
+  }
+
+  private canonical(path: string): string {
+    const known = this.realPaths.get(path)
+    if (known && this.now() < known.until) return known.real
+    let resolved: { real: string; until: number }
+    try {
+      resolved = { real: realpathSync(path), until: Number.POSITIVE_INFINITY }
+    } catch {
+      resolved = { real: path, until: this.now() + UNRESOLVED_RETRY_MS }
+    }
+    this.realPaths.set(path, resolved)
+    return resolved.real
   }
 
   /** Ports of the agents' Docker range that containers publish and nothing listens on locally, lowest first. */

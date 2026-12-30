@@ -27,6 +27,7 @@ vi.mock("../../../custom-acp-agents", () => ({
   }),
 }))
 vi.mock("../../../agent-mcp/builtin-servers", () => ({ getBuiltinMcpServersForAcp: () => [] }))
+vi.mock("../../../provider-availability", async (orig) => ({ ...(await orig<object>()), getProviderRuntimeSecrets: async () => ({}) }))
 vi.mock("../../../claude/env", () => ({ getClaudeShellEnvironment: () => ({}) }))
 vi.mock("../../../agent-skills/superpowers", () => ({ buildSuperpowersGuide: () => "GUIDE" }))
 vi.mock("../../../project-orchestrator/tools", () => ({ createProjectAcpTools: vi.fn(() => ({})) }))
@@ -375,5 +376,33 @@ describe("an agent that accepts the prompt and never answers", { timeout: 30_000
     expect(turn.emitted.filter((chunk) => !isEnvelopeChunk(chunk))).toEqual([])
     turn.abort()
     expect(await turn.outcome).toMatchObject({ status: "cancelled" })
+  })
+})
+
+describe("a subagent child", { timeout: 30_000 }, () => {
+  /** A child whose agent is inside a long tool call and sends nothing more. */
+  const stuckChild = async () => {
+    const abortController = new AbortController()
+    const emitted: any[] = []
+    const outcome = acpAdapter.runChild!({
+      input: { runId: `child-${++chat}`, provider: ENGINE, prompt: "stuck", cwd: agentDir, mode: "agent" },
+      signal: abortController.signal, emit: (chunk: any) => { emitted.push(chunk) },
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, reportModel: () => {},
+    } as any)
+    const pid = Number(await until(() => /pid=(\d+)/.exec(emitted.map((chunk) => chunk.delta ?? "").join(""))?.[1], "the child's agent"))
+    return { outcome, pid, abort: () => abortController.abort() }
+  }
+
+  it("a stop ends it and its agent without waiting for the agent's next chunk", async () => {
+    const child = await stuckChild()
+    child.abort()
+    await child.outcome
+    await until(() => !alive(child.pid), "the agent to be gone")
+  })
+
+  it("a dead agent process fails it instead of leaving it running", async () => {
+    const child = await stuckChild()
+    process.kill(child.pid, "SIGKILL")
+    await expect(child.outcome).rejects.toThrow(/engine process exited/)
   })
 })

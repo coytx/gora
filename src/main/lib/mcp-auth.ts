@@ -7,6 +7,7 @@ import {
   getMcpServerConfig,
   GLOBAL_MCP_PATH,
   readClaudeConfig,
+  resolveProjectPathFromWorktree,
   updateClaudeConfigAtomic,
   updateMcpServerConfig,
 } from './claude-config';
@@ -399,9 +400,14 @@ function needsRefresh(expiresAt: number | undefined): boolean {
   return Date.now() > expiresAt - fiveMinutes;
 }
 
+/** One refresh per stored token at a time: a provider that rotates refresh tokens may revoke the grant when one is sent twice. */
+const tokenRefreshes = new Map<string, Promise<string | null>>();
+/** How long a caller (a turn start) waits for the token endpoint. The request goes on and saves what it gets. */
+const REFRESH_WAIT_MS = 10_000;
+
 /**
  * Refresh MCP OAuth token for a server
- * Returns the new access token, or null if refresh fails
+ * Returns the new access token, or null if refresh fails or takes too long
  */
 export async function refreshMcpToken(
   serverName: string,
@@ -409,17 +415,42 @@ export async function refreshMcpToken(
 ): Promise<string | null> {
   try {
     const config = await readClaudeConfig();
-    let serverConfig = getMcpServerConfig(config, projectPath, serverName);
     let resolvedProjectPath = projectPath;
 
     // Fallback to global MCP servers if not found or missing URL in project scope.
-    if (!serverConfig?.url) {
-      const globalConfig = getMcpServerConfig(config, GLOBAL_MCP_PATH, serverName);
-      if (globalConfig?.url) {
-        serverConfig = globalConfig;
-        resolvedProjectPath = GLOBAL_MCP_PATH;
-      }
+    if (!getMcpServerConfig(config, projectPath, serverName)?.url && getMcpServerConfig(config, GLOBAL_MCP_PATH, serverName)?.url) {
+      resolvedProjectPath = GLOBAL_MCP_PATH;
     }
+    if (resolvedProjectPath !== GLOBAL_MCP_PATH) {
+      resolvedProjectPath = resolveProjectPathFromWorktree(resolvedProjectPath) || resolvedProjectPath;
+    }
+
+    const key = `${resolvedProjectPath}\n${serverName}`;
+    let refresh = tokenRefreshes.get(key);
+    if (!refresh) {
+      refresh = refreshStoredToken(serverName, resolvedProjectPath).finally(() => tokenRefreshes.delete(key));
+      tokenRefreshes.set(key, refresh);
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooSlow = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), REFRESH_WAIT_MS);
+    });
+    return await Promise.race([refresh, tooSlow]).finally(() => clearTimeout(timer));
+  } catch (error) {
+    console.error(`[MCP Refresh] Failed to refresh token for ${serverName}:`, error);
+    return null;
+  }
+}
+
+async function refreshStoredToken(
+  serverName: string,
+  projectPath: string
+): Promise<string | null> {
+  try {
+    // Read inside the single flight: an earlier one has saved its tokens by now.
+    const config = await readClaudeConfig();
+    const serverConfig = getMcpServerConfig(config, projectPath, serverName);
 
     if (!serverConfig?.url) {
       console.log(`[MCP Refresh] No URL for server ${serverName}`);
@@ -438,6 +469,9 @@ export async function refreshMcpToken(
       return null;
     }
 
+    // Another caller refreshed it after this one decided to.
+    if (oauth.accessToken && oauth.expiresAt && !needsRefresh(oauth.expiresAt)) return oauth.accessToken;
+
     // Use CraftOAuth to refresh the token
     const craftOAuth = new CraftOAuth(
       { mcpBaseUrl: getMcpBaseUrl(serverConfig.url) },
@@ -447,7 +481,7 @@ export async function refreshMcpToken(
     const tokens = await craftOAuth.refreshAccessToken(oauth.refreshToken, oauth.clientId);
 
     // Update ~/.claude.json with new tokens
-    await saveTokensToClaudeJson(serverName, resolvedProjectPath, tokens, oauth.clientId);
+    await saveTokensToClaudeJson(serverName, projectPath, tokens, oauth.clientId);
 
     console.log(`[MCP Refresh] Successfully refreshed token for ${serverName}`);
     return tokens.accessToken;

@@ -9,8 +9,10 @@
  * possible (another filesystem, Windows, a timeout) the symlink is the fallback, so the tools still resolve.
  */
 import { execFile } from "node:child_process"
-import { cpSync, existsSync, lstatSync, readdirSync, renameSync, rmSync, symlinkSync, mkdirSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, renameSync, rmSync, symlinkSync, mkdirSync } from "node:fs"
+import { cp, rm } from "node:fs/promises"
 import { join, dirname } from "node:path"
+import { copyNodeModules } from "../native/jobs"
 
 export type NodeModulesMode = "hardlink" | "clone" | "symlink" | "present" | "none"
 
@@ -34,7 +36,7 @@ const IN_PLACE_DIRS = [
 ]
 
 /** Replace hard-linked folders that tools write in place with real copies (new inodes); pnpm keeps them under .pnpm too. */
-export function breakSharedLinks(nodeModulesDir: string): void {
+export async function breakSharedLinks(nodeModulesDir: string): Promise<void> {
   const dirs = IN_PLACE_DIRS.map((rel) => join(nodeModulesDir, rel))
   try {
     const pnpm = join(nodeModulesDir, ".pnpm")
@@ -51,9 +53,9 @@ export function breakSharedLinks(nodeModulesDir: string): void {
     try {
       if (!lstatSync(dir).isDirectory()) continue
       const copy = `${dir}${TMP_SUFFIX}`
-      rmSync(copy, { recursive: true, force: true })
-      cpSync(dir, copy, { recursive: true, verbatimSymlinks: true })
-      rmSync(dir, { recursive: true, force: true })
+      await rm(copy, { recursive: true, force: true })
+      await cp(dir, copy, { recursive: true, verbatimSymlinks: true })
+      await rm(dir, { recursive: true, force: true })
       renameSync(copy, dir)
     } catch {
       /* missing or unreadable: leave it as it is */
@@ -76,7 +78,7 @@ export const copyTree: CopyFn = async (source, target) => {
       await run("cp", ["-a", "--reflink=always", source, target])
       return "clone"
     } catch {
-      rmSync(target, { recursive: true, force: true })
+      await rm(target, { recursive: true, force: true })
     }
     await run("cp", ["-al", source, target])
     return "hardlink"
@@ -123,6 +125,15 @@ export async function provisionNodeModules(
   repoRoot: string,
   deps: { copy?: CopyFn; find?: (repoRoot: string) => string[] } = {},
 ): Promise<NodeModulesResult> {
+  if (deps.copy || deps.find || worktreePath === repoRoot) return provisionInProcess(worktreePath, repoRoot, deps)
+  return copyNodeModules(worktreePath, repoRoot, () => provisionInProcess(worktreePath, repoRoot, deps))
+}
+
+async function provisionInProcess(
+  worktreePath: string,
+  repoRoot: string,
+  deps: { copy?: CopyFn; find?: (repoRoot: string) => string[] },
+): Promise<NodeModulesResult> {
   const copy = deps.copy ?? copyTree
   const result: NodeModulesResult = { folders: [] }
   if (worktreePath === repoRoot) return result
@@ -146,10 +157,10 @@ export async function provisionNodeModules(
     }
     const staging = `${target}${TMP_SUFFIX}`
     try {
-      rmSync(staging, { recursive: true, force: true })
+      await rm(staging, { recursive: true, force: true })
       const mode = await copy(source, staging)
-      for (const cache of CACHE_DIRS) rmSync(join(staging, cache), { recursive: true, force: true })
-      if (mode === "hardlink") breakSharedLinks(staging)
+      for (const cache of CACHE_DIRS) await rm(join(staging, cache), { recursive: true, force: true })
+      if (mode === "hardlink") await breakSharedLinks(staging)
       // An install that ran in the worktree meanwhile wins: its real folder is never replaced
       let now: ReturnType<typeof lstatSync> | null = null
       try {
@@ -158,7 +169,7 @@ export async function provisionNodeModules(
         now = null
       }
       if (now && !now.isSymbolicLink()) {
-        rmSync(staging, { recursive: true, force: true })
+        await rm(staging, { recursive: true, force: true })
         result.folders.push({ path: rel, mode: "present" })
         continue
       }
@@ -168,8 +179,8 @@ export async function provisionNodeModules(
     } catch {
       // A timeout or a refused copy leaves nothing half-made: the staging folder goes, the symlink keeps the tools resolving
       try {
-        rmSync(staging, { recursive: true, force: true })
-        rmSync(target, { recursive: true, force: true })
+        await rm(staging, { recursive: true, force: true })
+        await rm(target, { recursive: true, force: true })
         mkdirSync(dirname(target), { recursive: true })
         symlinkSync(source, target, "dir")
         result.folders.push({ path: rel, mode: "symlink" })

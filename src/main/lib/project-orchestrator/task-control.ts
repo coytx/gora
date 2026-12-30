@@ -12,6 +12,7 @@ import { questionBroker } from "./question-broker"
 import { describeChainBlock, queuedDownstream } from "./chain-blockers"
 import { listQuestions, searchDecisionLog, type TaskQuestion } from "./question-store"
 import { describeTaskActions, type TaskActionState } from "./task-policy"
+import { transcriptsSync } from "../transcripts/store"
 
 const minutesSince = (ms: number | null | undefined, now: number) => (ms == null ? null : Math.max(0, Math.round((now - ms) / 60_000)))
 
@@ -184,16 +185,15 @@ const isToolPart = (part: Part): boolean => typeof part?.type === "string" && (p
 /** The tail of a task chat: its last messages (text) and the last tool calls with their key inputs, the question included. */
 export function readTaskTail(subChatId: string | null, messageCount = 4, toolCount = 12): { recentMessages: unknown[]; lastToolCalls: unknown[] } {
   if (!subChatId) return { recentMessages: [], lastToolCalls: [] }
-  const row = getDatabase().select({ messages: subChats.messages }).from(subChats).where(eq(subChats.id, subChatId)).get()
+  // What the owner took out of the chat context (chat-history) is not shown to the orchestrator either
+  const all = transcriptsSync().tail(subChatId, messageCount * 2, (message) => inContext([message]).length > 0) as Array<{ role?: string; parts?: Part[] }>
   try {
-    // What the owner took out of the chat context (chat-history) is not shown to the orchestrator either
-    const all = inContext(JSON.parse(row?.messages ?? "[]") as Array<{ role?: string; parts?: Part[] }>)
     const recentMessages = all.slice(-messageCount).map((message) => ({
       role: message.role,
       text: Array.isArray(message.parts) ? message.parts.filter((part) => part?.type === "text").map((part) => part.text).join("\n").slice(0, 4_000) : "",
     }))
     const calls: unknown[] = []
-    for (const message of all.slice(-messageCount * 2).reverse()) {
+    for (const message of [...all].reverse()) {
       for (const part of [...(message.parts ?? [])].reverse()) {
         if (!isToolPart(part) || calls.length >= toolCount) continue
         const name = part.type === "dynamic-tool" ? part.toolName ?? "tool" : String(part.type).replace(/^tool-/, "")

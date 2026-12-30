@@ -34,6 +34,8 @@ describe("the browser build", () => {
     expect(model.SETTINGS_TABS["server:connection"]!.map(tab => tab.id)).toEqual(["servers"])
     expect(model.SETTINGS_SECTIONS.find(section => section.id === "server:connection")!.anchors.map(anchor => anchor.id)).toEqual(["servers"])
     expect(model.settingsTabForRoute("server:connection")).toBe("servers")
+    // Starting with the computer is this app's own setting.
+    expect(model.SETTINGS_SECTIONS.find(section => section.id === "general:general")!.anchors.map(anchor => anchor.id)).not.toContain("startup")
     ;(window as unknown as { goraWeb?: unknown }).goraWeb = undefined
   })
 })

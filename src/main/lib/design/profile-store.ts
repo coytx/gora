@@ -63,11 +63,16 @@ export function saveScan(projectId: string, scan: DesignScan, sqlite?: KvSqlite,
 // ---- claims ----
 const claimsStateSchema = z.object({ claims: z.array(claimSchema).max(DESIGN_LIMITS.screens) }).strict()
 
-/** The claims that still hold (an expired one does not count). */
+/** The claims that still hold (an expired one does not count). Throws when the store cannot be read. */
+function readClaims(projectId: string, now: number, sqlite?: KvSqlite): DesignClaim[] {
+  const parsed = claimsStateSchema.safeParse(getJson<unknown>(designKeys.claims(projectId), sqlite) ?? { claims: [] })
+  return parsed.success ? parsed.data.claims.filter((c) => claimActive(c, now)) : []
+}
+
+/** `readClaims` for showing them: none when they cannot be read. Never to decide whether another agent's work may be written. */
 export function loadClaims(projectId: string, now: number, sqlite?: KvSqlite): DesignClaim[] {
   try {
-    const parsed = claimsStateSchema.safeParse(getJson<unknown>(designKeys.claims(projectId), sqlite) ?? { claims: [] })
-    return parsed.success ? parsed.data.claims.filter((c) => claimActive(c, now)) : []
+    return readClaims(projectId, now, sqlite)
   } catch {
     return []
   }
@@ -79,12 +84,24 @@ const saveClaims = (projectId: string, claims: DesignClaim[], sqlite?: KvSqlite)
 export const claimOn = (projectId: string, key: string, now: number, sqlite?: KvSqlite): DesignClaim | undefined =>
   loadClaims(projectId, now, sqlite).find((c) => c.key === key)
 
+/** `claimOn` before a write: throws when the claims cannot be read, since "no claim" would let another agent's work be written. */
+export const claimToWrite = (projectId: string, key: string, now: number, sqlite?: KvSqlite): DesignClaim | undefined =>
+  readClaims(projectId, now, sqlite).find((c) => c.key === key)
+
 export interface ClaimResult { claimed: DesignClaim[]; rejected: { key: string; heldBy: string; until: number }[] }
 
-/** Claim screens for `by` (a chat id); a screen held by someone else is refused, one's own claim is renewed. */
+/**
+ * Claim screens for `by` (a chat id); a screen held by someone else is refused, one's own claim is renewed. When the claims
+ * cannot be read nothing is claimed or refused: saving over them would drop the claims of the others.
+ */
 export function claimScreens(projectId: string, by: string, keys: readonly string[], note: string | undefined, now: number, sqlite?: KvSqlite): ClaimResult {
-  const current = loadClaims(projectId, now, sqlite)
   const result: ClaimResult = { claimed: [], rejected: [] }
+  let current: DesignClaim[]
+  try {
+    current = readClaims(projectId, now, sqlite)
+  } catch {
+    return result
+  }
   const next = [...current]
   for (const key of keys) {
     const held = next.find((c) => c.key === key)

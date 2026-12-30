@@ -4,7 +4,7 @@
  * (index for clean files, `git hash-object` for dirty and untracked ones), so "committed the same bytes" does not
  * change it and an unsaved edit does.
  */
-import { execFileSync } from "node:child_process"
+import { execFile, type ExecFileOptions } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { delimiter, dirname, join, posix } from "node:path"
@@ -14,13 +14,15 @@ import type { CheckDef } from "./schema"
 
 export const FINGERPRINT_VERSION = "v2"
 const TOOLCHAIN_TTL_MS = 30_000
+/** A status of a large worktree on a slow disk takes seconds; only a stuck git reaches this. */
+const GIT_TIMEOUT_MS = 120_000
 const LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "poetry.lock", "uv.lock", "Pipfile.lock", "requirements.txt", "go.sum", "Cargo.lock"]
 
 export interface FingerprintDeps {
-  git(cwd: string, args: string[], input?: string): string
+  git(cwd: string, args: string[], input?: string): Promise<string>
   /** Run a short probe (node -v); null when it fails. */
-  probe(command: string, cwd: string): string | null
-  dockerImageId(image: string): string | null
+  probe(command: string, cwd: string): Promise<string | null> | string | null
+  dockerImageId(image: string): Promise<string | null> | string | null
   readFile(path: string): Buffer
   now(): number
   env: Record<string, string | undefined>
@@ -40,20 +42,33 @@ function binDirs(cwd: string): string[] {
   return out
 }
 
+/**
+ * Run a program without blocking the server's main thread (git, probes and docker inspect take seconds on a slow disk).
+ * Rejects on a non-zero exit, a timeout or too much output.
+ */
+function run(bin: string, args: string[], options: ExecFileOptions, input?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(bin, args, { ...options, encoding: "utf8" }, (error, stdout) => (error ? reject(error) : resolve(String(stdout))))
+    // a program that exits without reading its input breaks the pipe: its exit code already says what happened
+    child.stdin?.on("error", () => {})
+    child.stdin?.end(input)
+  })
+}
+
 export function realFingerprintDeps(env: Record<string, string | undefined> = process.env): FingerprintDeps {
   const deps: FingerprintDeps = {
-    git: (cwd, args, input) => execFileSync("git", ["-c", "core.quotepath=off", ...args], { cwd, input, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] }),
+    git: (cwd, args, input) => run("git", ["-c", "core.quotepath=off", ...args], { cwd, maxBuffer: 256 * 1024 * 1024, timeout: GIT_TIMEOUT_MS }, input),
     // Fixed allowlist, no shell, the same env and PATH the check runs with: a probe is never an arbitrary command.
-    probe: (command, cwd) => {
+    probe: async (command, cwd) => {
       const parsed = parseProbe(command)
       if (!parsed) return null
       try {
         const path = [...binDirs(cwd), ...(deps.env.PATH ?? "").split(delimiter)].filter(Boolean).join(delimiter)
-        return execFileSync(parsed.bin, parsed.args, { cwd, env: { ...deps.env, PATH: path } as NodeJS.ProcessEnv, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"] }).trim().slice(0, 200)
+        return (await run(parsed.bin, parsed.args, { cwd, env: { ...deps.env, PATH: path } as NodeJS.ProcessEnv, timeout: 5_000 })).trim().slice(0, 200)
       } catch { return null }
     },
-    dockerImageId: (image) => {
-      try { return execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", image], { env: deps.env as NodeJS.ProcessEnv, encoding: "utf8", timeout: 8_000, stdio: ["ignore", "pipe", "ignore"] }).trim() || null } catch { return null }
+    dockerImageId: async (image) => {
+      try { return (await run("docker", ["image", "inspect", "--format", "{{.Id}}", image], { env: deps.env as NodeJS.ProcessEnv, timeout: 8_000 })).trim() || null } catch { return null }
     },
     readFile: (path) => readFileSync(path),
     now: Date.now,
@@ -80,13 +95,13 @@ export interface TreeSnapshot {
 /** The id stored for a path: the blob id, plus the file mode when it is not a plain file (a chmod +x changes the fingerprint). */
 const withMode = (id: string, mode: string): string => (mode === "100644" || mode === "100664" ? id : `${id}:${mode}`)
 
-function hashObjects(deps: FingerprintDeps, root: string, paths: string[]): Map<string, string> {
+async function hashObjects(deps: FingerprintDeps, root: string, paths: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   const plain = paths.filter((p) => !/[\n\r]/.test(p))
   for (let i = 0; i < plain.length; i += 4000) {
     const chunk = plain.slice(i, i + 4000)
     try {
-      const ids = deps.git(root, ["hash-object", "--stdin-paths"], `${chunk.join("\n")}\n`).split("\n").filter(Boolean)
+      const ids = (await deps.git(root, ["hash-object", "--stdin-paths"], `${chunk.join("\n")}\n`)).split("\n").filter(Boolean)
       if (ids.length === chunk.length) { chunk.forEach((p, j) => out.set(p, ids[j]!)); continue }
     } catch { /* unreadable file in the batch: hash one by one below */ }
     for (const p of chunk) {
@@ -99,9 +114,9 @@ function hashObjects(deps: FingerprintDeps, root: string, paths: string[]): Map<
   return out
 }
 
-export function snapshotTree(root: string, deps: FingerprintDeps = realFingerprintDeps()): TreeSnapshot {
+export async function snapshotTree(root: string, deps: FingerprintDeps = realFingerprintDeps()): Promise<TreeSnapshot> {
   const blobs = new Map<string, string>()
-  const staged = deps.git(root, ["ls-files", "-s", "-z"]).split("\0")
+  const staged = (await deps.git(root, ["ls-files", "-s", "-z"])).split("\0")
   for (const entry of staged) {
     if (!entry) continue
     const tab = entry.indexOf("\t")
@@ -113,7 +128,7 @@ export function snapshotTree(root: string, deps: FingerprintDeps = realFingerpri
   const dirty = new Set<string>()
   const untracked = new Set<string>()
   const toHash: string[] = []
-  const status = deps.git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]).split("\0")
+  const status = (await deps.git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).split("\0")
   for (let i = 0; i < status.length; i += 1) {
     const rec = status[i]!
     if (rec.length < 4) continue
@@ -128,15 +143,15 @@ export function snapshotTree(root: string, deps: FingerprintDeps = realFingerpri
   }
   // `git update-index --assume-unchanged` and `--skip-worktree` hide edits from status: such files are read from disk
   try {
-    for (const entry of deps.git(root, ["ls-files", "-v", "-z"]).split("\0")) {
+    for (const entry of (await deps.git(root, ["ls-files", "-v", "-z"])).split("\0")) {
       const tag = entry[0]
       if (tag && "hsS".includes(tag)) { const path = entry.slice(2); if (blobs.has(path) && !toHash.includes(path)) { dirty.add(path); toHash.push(path) } }
     }
   } catch { /* old git: status only */ }
-  if (toHash.length) for (const [p, id] of hashObjects(deps, root, toHash)) blobs.set(p, id)
+  if (toHash.length) for (const [p, id] of await hashObjects(deps, root, toHash)) blobs.set(p, id)
   // a mode change leaves the blob id as it was: read the new mode from the working tree
   try {
-    const raw = deps.git(root, ["diff-files", "-z", "--raw"]).split("\0")
+    const raw = (await deps.git(root, ["diff-files", "-z", "--raw"])).split("\0")
     for (let i = 0; i + 1 < raw.length; i += 2) {
       const head = /^:(\d+) (\d+) /.exec(raw[i]!)
       const path = raw[i + 1]!
@@ -147,11 +162,11 @@ export function snapshotTree(root: string, deps: FingerprintDeps = realFingerpri
   // a dirty path that could not be hashed (deleted in the tree after the listing) is not an input
   for (const p of toHash) if (!blobs.has(p)) dirty.add(p)
   let head: string | null = null
-  try { head = deps.git(root, ["rev-parse", "HEAD"]).trim() } catch { /* a repo without commits */ }
+  try { head = (await deps.git(root, ["rev-parse", "HEAD"])).trim() } catch { /* a repo without commits */ }
   return { root, blobs, head, dirty, untracked }
 }
 
-export function toolchainFor(check: { command: string; cwd: string }, extra: readonly string[], root: string, deps: FingerprintDeps): string {
+export async function toolchainFor(check: { command: string; cwd: string }, extra: readonly string[], root: string, deps: FingerprintDeps): Promise<string> {
   const probes = [...new Set([...defaultToolchain(check.command), ...extra])].sort()
   const parts: string[] = []
   const pathKey = sha(deps.env.PATH ?? "", 8)
@@ -162,7 +177,7 @@ export function toolchainFor(check: { command: string; cwd: string }, extra: rea
     if (hit && deps.now() - hit.at < TOOLCHAIN_TTL_MS) value = hit.value
     else {
       // only plain `<tool> --version` probes run; anything else a checks.yaml lists is recorded as refused
-      value = parseProbe(probe) ? (deps.probe(probe, join(root, check.cwd)) ?? "unavailable") : "not-allowed"
+      value = parseProbe(probe) ? ((await deps.probe(probe, join(root, check.cwd))) ?? "unavailable") : "not-allowed"
       toolchainMemo.set(key, { at: deps.now(), value })
     }
     parts.push(`${probe}=${value}`)
@@ -256,7 +271,7 @@ export interface FingerprintRequest {
   inputFilter?: (files: Map<string, string>) => Map<string, string>
 }
 
-export function computeFingerprint(snapshot: TreeSnapshot, request: FingerprintRequest, deps: FingerprintDeps = realFingerprintDeps()): FingerprintResult {
+export async function computeFingerprint(snapshot: TreeSnapshot, request: FingerprintRequest, deps: FingerprintDeps = realFingerprintDeps()): Promise<FingerprintResult> {
   const parsed = parseCommand(request.check.command, snapshot.root)
   const cwd = request.cwd
   const selection = selectInputs(snapshot, { inputs: request.check.inputs, cwd })
@@ -272,11 +287,11 @@ export function computeFingerprint(snapshot: TreeSnapshot, request: FingerprintR
     const memo = imageMemo.get(image)
     let id: string | null
     if (memo && deps.now() - memo.at < 60_000) id = memo.value
-    else { id = deps.dockerImageId(image); imageMemo.set(image, { at: deps.now(), value: id }) }
+    else { id = await deps.dockerImageId(image); imageMemo.set(image, { at: deps.now(), value: id }) }
     if (!id) uncacheable = `docker image ${image} is unknown`
     imageIds.push(`${image}@${id ?? "unknown"}`)
   }
-  const toolchain = toolchainFor({ command: parsed.command, cwd }, request.toolchain ?? [], snapshot.root, deps)
+  const toolchain = await toolchainFor({ command: parsed.command, cwd }, request.toolchain ?? [], snapshot.root, deps)
   const inputList = [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([p, id]) => `${p}\0${id}`).join("\n")
   const parts = {
     command: sha(parsed.command, 12),

@@ -406,7 +406,7 @@ export class TelegramService {
 
 function defaultMirrorRun(runId: string): MirrorRun | null {
   const run = getRunRegistry().get(runId)
-  return run ? { id: run.id, chatId: run.chatId, clientMessageId: run.clientMessageId, target: run.target, parentRunId: run.parentRunId } : null
+  return run ? { id: run.id, chatId: run.chatId, subChatId: run.subChatId, clientMessageId: run.clientMessageId, target: run.target, parentRunId: run.parentRunId } : null
 }
 
 function defaultChatName(chatId: string): string | null {

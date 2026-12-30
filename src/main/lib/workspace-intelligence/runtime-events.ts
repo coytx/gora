@@ -1,6 +1,5 @@
 import { createId } from "../db/utils"
 import { workspaceStatement, type WorkspaceIntelligenceDatabase } from "./activity"
-import type { WorkspaceTurnCompletedEvent } from "./turn-events"
 
 export type WorkspaceRuntimeStreamKind = "turn" | "run" | "cloud"
 
@@ -122,26 +121,4 @@ export function appendWorkspaceRuntimeEvent(
     )
   }
   return { event: mapRuntimeEvent(row), created }
-}
-
-export function appendWorkspaceTurnEvent(
-  database: WorkspaceIntelligenceDatabase,
-  event: WorkspaceTurnCompletedEvent,
-): { event: WorkspaceRuntimeEventRecord; created: boolean } {
-  return appendWorkspaceRuntimeEvent(database, {
-    workspaceId: event.workspaceId,
-    subChatId: event.subChatId,
-    streamKind: "turn",
-    streamId: event.turnId,
-    eventType: "turn.completed",
-    sequence: 0,
-    idempotencyKey: event.idempotencyKey,
-    occurredAt: event.completedAt,
-    payload: {
-      engine: event.engine,
-      userText: event.userText,
-      assistantText: event.assistantText,
-      toolResults: event.toolResults,
-    },
-  })
 }

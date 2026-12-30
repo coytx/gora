@@ -8,6 +8,7 @@ import { spawn } from "node:child_process"
 import type Database from "better-sqlite3"
 import { getRuntime } from "../main/runtime"
 import { getRunRegistry } from "../main/lib/runs/registry"
+import { andThen, runEventLog } from "../main/lib/runs/event-log"
 import { buildClaudeEnv, getBundledClaudeBinaryPath } from "../main/lib/claude/env"
 import { getClaudeOAuthToken } from "../main/lib/claude/credentials"
 import { getClaudeShellEnvironment } from "../main/lib/claude/env"
@@ -51,10 +52,10 @@ export async function probeProfilePrivatePersistence(sqlite: Database.Database, 
   return probePrivatePersistenceBoundary({
     canary,
     persist: chunk => {
-      sqlite.prepare("INSERT INTO run_events (run_id,seq,type,payload,created_at) VALUES (?,?,?,?,?)").run(runId, ++seq, chunk.type, JSON.stringify(chunk), Date.now())
+      runEventLog(sqlite).write(append => append({ runId, seq: ++seq, type: chunk.type, payload: JSON.stringify(chunk), at: Date.now() }))
       return seq
     },
-    readBack: () => sqlite.prepare("SELECT payload FROM run_events WHERE run_id = ? ORDER BY seq").all(runId),
+    readBack: () => andThen(runEventLog(sqlite).payloads(runId), payloads => Array.from(payloads)),
     cleanup: () => { sqlite.prepare("DELETE FROM runs WHERE id = ? AND provider = 'private-canary'").run(runId) },
   })
 }

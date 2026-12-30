@@ -11,6 +11,7 @@ import { runDesignChecks, runStage3Checks } from "./checks"
 import { codegenAcceptanceFindings } from "./codegen/facts"
 import { loadClaims } from "./profile-store"
 import { loadDesignTasks, screensOfTaskChat } from "./pipeline/state"
+import { callDesign, designCtx, designSwitch } from "./native"
 import type { ScanServiceDeps } from "./scan/service"
 import type { ShotDeps } from "./shots"
 import { readDesignModel } from "./store"
@@ -51,6 +52,22 @@ async function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> 
 
 /** The refusal to report «completed», or null when the chat holds no screen claim or its screens have no blocking violation. */
 export async function designClosingBlock(chatId: string, deps: ClosingDeps = {}): Promise<ClosingBlock | null> {
+  if (Object.values(deps).some((value) => value !== undefined)) return closingInNode(chatId, deps)
+  try {
+    return await designSwitch<ClosingBlock | null>({
+      method: "closing", write: false,
+      native: (dry) => {
+        const info = resolveChatInfo(chatId)
+        return callDesign<ClosingBlock | null>("closing", { ...designCtx(info, info ? isEnabledFor(info.projectId, {}) : false), dry }, { chatId })
+      },
+      typescript: () => closingInNode(chatId, deps),
+    })
+  } catch {
+    return null
+  }
+}
+
+async function closingInNode(chatId: string, deps: ClosingDeps): Promise<ClosingBlock | null> {
   try {
     const info = (deps.resolveRoot ?? resolveChatInfo)(chatId)
     if (!info || !isEnabledFor(info.projectId, deps)) return null

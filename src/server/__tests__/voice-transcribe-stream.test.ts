@@ -4,7 +4,7 @@
  */
 import { EventEmitter } from "node:events"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { WebSocket } from "ws"
+import { WebSocketServer, type WebSocket } from "ws"
 import { defaultVoiceSettings, type VoiceSettings } from "../../main/lib/voice/settings"
 import type { VoiceService } from "../../main/lib/voice/service"
 import { createVoiceStreamHandler } from "../voice-transcribe-stream"
@@ -88,5 +88,58 @@ describe("streaming ASR", () => {
     await waitFor(() => ws.sent.some((m) => m.type === "final"))
     expect(fetchImpl).not.toHaveBeenCalled()
     expect(ws.sent.at(-1)).toMatchObject({ type: "final", text: "Привет", engine: "groq", language: "en" })
+  })
+
+  describe("with TinyASR", () => {
+    let server: WebSocketServer | null = null
+    const got: { start?: Record<string, unknown>; bytes: number } = { bytes: 0 }
+    const serve = async (answer: Record<string, unknown> | "drop") => {
+      got.start = undefined; got.bytes = 0
+      server = new WebSocketServer({ port: 0, host: "127.0.0.1" })
+      server.on("connection", (socket) => socket.on("message", (data, isBinary) => {
+        if (isBinary) { got.bytes += (data as Buffer).length; socket.send(JSON.stringify({ type: "partial", text: "Позвони" })); return }
+        const message = JSON.parse(String(data)) as Record<string, unknown>
+        if (message.type === "start") got.start = message
+        else if (answer === "drop") socket.terminate()
+        else socket.send(JSON.stringify(answer))
+      }))
+      await new Promise((resolve) => server!.once("listening", resolve))
+      process.env.GORA_VOICE_TINYASR_URL = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    }
+    afterEach(() => { delete process.env.GORA_VOICE_TINYASR_URL; for (const c of server?.clients ?? []) c.terminate(); server?.close(); server = null })
+    const ownerWords = (hints?: string[]) => ({ vocabulary: ["Дашенька", ...(hints ?? [])], fix: (text: string) => text.replace("Дашинька", "Дашенька") })
+    const speak = async (service: Partial<VoiceService>, lang: string) => {
+      const fetchImpl = vi.fn() as unknown as typeof fetch
+      const ws = run({ ...defaultVoiceSettings(), localUrl: "http://speech:8000" }, fetchImpl, service)
+      ws.emit("message", JSON.stringify({ type: "start", lang, hints: encodeURIComponent("Нарек") }), false)
+      ws.emit("message", Buffer.alloc(3200), true)
+      ws.emit("message", Buffer.alloc(3200), true)
+      ws.emit("message", JSON.stringify({ type: "eos" }), false)
+      await waitFor(() => ws.sent.some((m) => m.type === "final"))
+      expect(fetchImpl).not.toHaveBeenCalled()
+      return ws
+    }
+
+    it("passes the audio on as it comes and answers with its text, the owner's spelling put right", async () => {
+      await serve({ type: "final", text: "Позвони Дашинька.", language: "ru" })
+      const transcribe = vi.fn()
+      const ws = await speak({ transcribe, ownerWords } as unknown as Partial<VoiceService>, "auto")
+      expect(got.start).toMatchObject({ language: "", prefer: expect.arrayContaining(["en"]) })
+      expect(got.start!.hotwords).toEqual(expect.arrayContaining(["Дашенька", "Нарек"]))
+      expect(got.bytes).toBe(6400)
+      expect(transcribe).not.toHaveBeenCalled()
+      expect(ws.sent.at(-1)).toMatchObject({ type: "final", text: "Позвони Дашенька.", language: "ru", engine: "local", pending: false })
+    })
+
+    it("nothing heard or a lost connection: the whole recording goes through the service", async () => {
+      for (const answer of [{ type: "final", text: "", language: "ru" }, "drop"] as const) {
+        await serve(answer)
+        const transcribe = vi.fn(async () => ({ text: "Да.", engine: "local", language: "ru", model: "m", latencyMs: 1, vocabularySize: 0 }))
+        const ws = await speak({ transcribe, ownerWords } as unknown as Partial<VoiceService>, "ru")
+        expect(transcribe).toHaveBeenCalledOnce()
+        expect(ws.sent.at(-1)).toMatchObject({ type: "final", text: "Да." })
+        server?.close()
+      }
+    })
   })
 })

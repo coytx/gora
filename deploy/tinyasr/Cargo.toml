@@ -1,0 +1,22 @@
+[package]
+name = "gora-tinyasr"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "multipart", "tokio", "ws"] }
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+serde_json = "1"
+tempfile = "3"
+# Fetched by the Dockerfile at a pinned commit (the repository itself carries 2 GB of models).
+tinyasr = { path = "vendor/tinyasr" }
+tokio = { version = "1", features = ["macros", "process", "rt-multi-thread", "signal", "sync", "time"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

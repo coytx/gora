@@ -38,6 +38,7 @@ import {
   type RuntimeTabState,
 } from "./server-runtime-controller"
 import { WebAccessSection } from "./web-access-section"
+import { ModelApiSection } from "./model-api-section"
 import { createDeviceAccessController, type DeviceAccessState } from "./device-access-controller"
 import { createDeviceAccessApi, DeviceAccessView, type DeviceAccessActions } from "./device-access-section"
 import { clearTranscriptCache } from "../../../features/agents/lib/transcript-lifecycle"
@@ -456,6 +457,7 @@ export function ServerRuntimeTabView(props: ServerRuntimeTabViewProps) {
       {part === "all" && connected ? <PhonePairingSection /> : null}
 
       {(part === "all" || part === "devices") && connected ? <WebAccessSection /> : null}
+      {part === "all" && connected ? <ModelApiSection /> : null}
 
       {/* ── 3. Agents & providers ─────────────────────────────────────── */}
       {part === "all" && <section className="space-y-3" data-section="providers" data-settings-section="provider-status">

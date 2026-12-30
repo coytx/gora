@@ -8,9 +8,12 @@
  * together, or while a turn runs, share it. The notes are in the database, so a chat also hears of helpers that a restart
  * of the server cut, or that were queued and never started.
  *
+ * The main chat (the Hub) is noted the same way, but its turn is its own notices' (hub-link.ts HubNotices): they wait
+ * for it, take in what else there is to say and outlive a restart.
+ *
  * Silent: a helper someone stopped (they know), a chat whose last turn the owner stopped, an archived or deleted chat.
  * Not handled here: a helper of a helper (its parent has to wait for it), a project task (its runner decides when it is
- * over), the Hub (hub-link.ts tells it) and a document chat (a turn there needs the document the owner has open).
+ * over) and a document chat (a turn there needs the document the owner has open).
  */
 import type { AgentOrigin } from "../../../shared/agent-origin"
 import { kv, type Kv } from "../db/kv"
@@ -26,6 +29,12 @@ export interface OpenChild {
   queued?: string
   /** A queued one that will not start any more, and why (null: the server restarted). */
   dropped?: { error: string | null }
+  /** A line that goes with the report: why it ran on another engine. */
+  note?: string
+  /** Asked from Telegram: what the Hub says about it goes back there. */
+  telegram?: string
+  /** Its closing words, kept when it ends: the live record of them does not outlive a restart. */
+  said?: string
   at: number
 }
 
@@ -36,7 +45,7 @@ export interface WakeTurn { chatId: string; subChatId: string; prompt: string; o
 export interface ParentWakeDeps {
   store: Pick<Kv, "setJson" | "remove" | "listPrefix">
   registry(): Pick<RunRegistry, "get" | "whenFinished" | "activeForSubChat">
-  /** Whether helpers of this chat report here: neither a project task nor the Hub. */
+  /** Whether helpers of this chat report here: not a project task and not a document chat. */
   handles(chatId: string, subChatId: string): boolean
   /** The chat is there and the owner did not stop its last turn. */
   mayWake(chatId: string, subChatId: string): boolean
@@ -45,6 +54,10 @@ export interface ParentWakeDeps {
   draining(): boolean
   /** The process is going down: a run that ends as cancelled now was cut. */
   stopping(): boolean
+  /** A chat that is told another way (the Hub): true when this took them over. */
+  tell?(subChatId: string, ended: readonly EndedChild[]): boolean
+  /** Its own gather time, for such a chat. */
+  gatherFor?(subChatId: string): number | undefined
   /** Start the turn; "busy" when another turn took the chat meanwhile. */
   start(turn: WakeTurn): Promise<"started" | "busy">
   /** Helpers that end within this time share one turn. */
@@ -124,7 +137,7 @@ export function createParentWake(deps: ParentWakeDeps) {
       const run = deps.registry().get(child.id)
       if (!run) { strike(child); continue }
       if (isLive(run)) open += 1
-      else if (run.status === "completed") ended.push({ child, status: "finished", lastText: deps.lastText(child.id).trim().slice(-LAST_TEXT_CHARS) })
+      else if (run.status === "completed") ended.push({ child, status: "finished", lastText: deps.lastText(child.id).trim().slice(-LAST_TEXT_CHARS) || child.said })
       else if (run.status === "failed") ended.push({ child, status: "failed", error: run.errorText })
       // One that somebody stopped was struck out the moment it ended (`follow`): what is left was cut with the server.
       else ended.push({ child, status: "cut" })
@@ -132,7 +145,7 @@ export function createParentWake(deps: ParentWakeDeps) {
     return { ended, open }
   }
 
-  function schedule(subChatId: string, delay = deps.gatherMs): void {
+  function schedule(subChatId: string, delay = deps.gatherFor?.(subChatId) ?? deps.gatherMs): void {
     if (timers.has(subChatId) || flushing.has(subChatId)) return
     const timer = setTimeout(() => {
       timers.delete(subChatId)
@@ -157,6 +170,8 @@ export function createParentWake(deps: ParentWakeDeps) {
         const first = ended[0]
         if (!first) return
         const told = () => { startFailures.delete(subChatId); for (const { child } of ended) strike(child) }
+        // The notice is stored before the note is struck: a restart between the two tells it again under the same key.
+        if (deps.tell?.(subChatId, ended)) { told(); return }
         if (!deps.mayWake(first.child.chatId, subChatId)) { told(); return }
         const names = ended.map(({ child }) => child.description ?? child.queued ?? child.id)
         let outcome: "started" | "busy"
@@ -191,13 +206,17 @@ export function createParentWake(deps: ParentWakeDeps) {
     },
 
     /** A helper started in the background: its chat hears how it ends. */
-    follow(child: Omit<OpenChild, "at" | "queued" | "dropped">): void {
+    follow(child: Omit<OpenChild, "at" | "queued" | "dropped" | "said">): void {
       if (!this.handles(child.chatId, child.subChatId)) return
-      write({ ...child, at: Date.now() })
+      const at = Date.now()
+      write({ ...child, at })
       void deps.registry().whenFinished(child.id).then((run) => {
         // Stopped by its parent or the owner: nobody has to be told. While the server goes down it was cut, and the note stays.
-        if (run.status === "cancelled" && !deps.draining() && !deps.stopping()) strike(child)
-        else schedule(child.subChatId)
+        if (run.status === "cancelled" && !deps.draining() && !deps.stopping()) return strike(child)
+        const said = run.status === "completed" ? deps.lastText(child.id).trim().slice(-LAST_TEXT_CHARS) : ""
+        // Not for one the chat has read already: its note is gone.
+        if (said && notedKeys().has(keyOf(child))) write({ ...child, said, at })
+        schedule(child.subChatId)
       }).catch((error) => console.warn("[parent-wake] a helper is not followed:", error instanceof Error ? error.message : error))
     },
 
@@ -236,6 +255,26 @@ export function createParentWake(deps: ParentWakeDeps) {
   }
 }
 
+/** What the Hub reads about one helper of its own. */
+export function hubHelperNotice({ child, status, error, lastText }: EndedChild): { text: string; from: string; status: "done" | "failed"; subChatId: string; dedupeKey: string; telegram?: string } {
+  const name = `"${child.description ?? "subagent"}" (${child.queued ? `idempotencyKey ${child.queued}` : child.id})`
+  const details = `Details: subagent_status {runId: "${child.id}"}.`
+  // i18n-ignore: text for the Hub model
+  const how = status === "finished" ? `finished.${lastText ? ` Its closing words: ${lastText}` : ""} ${details}`
+    : status === "failed" ? `FAILED: ${error?.trim().slice(0, 600) || "no reason was given"}. Tell the owner now and offer the next step.`
+      : status === "cut" ? "was cut by an update or a restart of the server. Look at what it left behind, then start it again for the rest if it is still needed."
+        : `was waiting for a free place and never started: ${error?.trim().slice(0, 600) || "the server restarted"}. Start it again if it is still needed.`
+  return {
+    text: `${child.note ? `${child.note} ` : ""}Subagent ${name} ${how}`,
+    from: child.description ?? "subagent", status: status === "finished" ? "done" : "failed",
+    subChatId: child.subChatId, dedupeKey: `subagent:${child.id}`,
+    ...(child.telegram !== undefined ? { telegram: child.telegram } : {}),
+  }
+}
+
+/** The Hub's helpers that end within this time are noted together; its notices wait a little longer on top. */
+const HUB_GATHER_MS = 1_000
+
 /** The reasons of a run that the owner stopped (`runs.cancel`, /stop in Telegram). */
 const OWNER_STOP = /^Cancelled (by user|from Telegram)/
 
@@ -248,7 +287,7 @@ export function parentWake(): Promise<ReturnType<typeof createParentWake>> {
 }
 
 async function wire(): Promise<ReturnType<typeof createParentWake>> {
-  const [{ getRunRegistry }, { subagentActivityRegistry }, { getSqlite }, { isTaskChat }, { hubChatOfSubChat }, { isDraining, isServerStopping }, { isDemoMode }, { isDocumentChat }] = await Promise.all([
+  const [{ getRunRegistry }, { subagentActivityRegistry }, { getSqlite }, { isTaskChat }, { hubChatOfSubChat, hubNotices }, { isDraining, isServerStopping }, { isDemoMode }, { isDocumentChat }] = await Promise.all([
     import("../runs/registry"), import("./activity-registry"), import("../db"), import("../runs/sub-chat-engine"),
     import("../project-orchestrator/hub-link"), import("../project-orchestrator/drain"), import("../demo"), import("../life/document-chat"),
   ])
@@ -260,7 +299,13 @@ async function wire(): Promise<ReturnType<typeof createParentWake>> {
   return createParentWake({
     store: kv,
     registry: getRunRegistry,
-    handles: (chatId, subChatId) => !isDemoMode() && !isTaskChat(chatId) && !hubChatOfSubChat(subChatId) && !isDocumentChat(chatId),
+    handles: (chatId) => !isDemoMode() && !isTaskChat(chatId) && !isDocumentChat(chatId),
+    tell: (subChatId, ended) => {
+      if (!hubChatOfSubChat(subChatId)) return false
+      for (const child of ended) hubNotices.notify(hubHelperNotice(child))
+      return true
+    },
+    gatherFor: (subChatId) => (hubChatOfSubChat(subChatId) ? HUB_GATHER_MS : undefined),
     mayWake: (chatId, subChatId) => {
       const chat = getSqlite().prepare("SELECT archived_at AS archivedAt, deleted_at AS deletedAt FROM chats WHERE id = ?").get(chatId) as { archivedAt: number | null; deletedAt: number | null } | undefined
       if (!chat || chat.archivedAt !== null || chat.deletedAt !== null) return false

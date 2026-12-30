@@ -5,7 +5,10 @@
  */
 import { describe, expect, it } from "vitest"
 import {
+  claudeConversationTokens,
+  HUB_CLAUDE_BASE_MAX_TOKENS,
   HUB_SESSION_ROTATE_CHARS,
+  HUB_SESSION_ROTATE_TOKENS,
   latestProviderSession,
   planHubSessionRotation,
   providerSessionChars,
@@ -97,5 +100,50 @@ describe("exchanges carried into a fresh session", () => {
   it("has nothing to carry from a chat without visible text", () => {
     expect(recentExchangesBlock([])).toBeNull()
     expect(recentExchangesBlock([assistant("kimi", "s1", [{ type: "tool-Read", input: {}, output: "x" }])])).toBeNull()
+  })
+})
+
+describe("a Claude session's size is measured", () => {
+  const S = "11111111-1111-4111-8111-111111111111"
+  const claude = (contextTokens: number | undefined, value = "done") => ({ id: `a-${Math.random()}`, role: "assistant", parts: [text(value)], metadata: { provider: "claude-code", sessionId: S, ...(contextTokens === undefined ? {} : { contextTokens }) } })
+  const chat = (...tokens: Array<number | undefined>) => tokens.flatMap((t, i) => [user(`question ${i + 1}`), claude(t, `answer ${i + 1}`)])
+  const plan = (history: Parameters<typeof planHubSessionRotation>[0]["history"]) => planHubSessionRotation({ history, provider: "claude-code" })
+
+  it("counts what the last call sent without what the session started with", () => {
+    expect(claudeConversationTokens(chat(22_000, 40_000, 70_000), S)).toBe(48_000)
+    // A first answer bigger than any start holds conversation already (handed-over history, big tool results).
+    expect(claudeConversationTokens(chat(77_000, 96_000), S)).toBe(96_000 - HUB_CLAUDE_BASE_MAX_TOKENS)
+    // After a compaction the reading is 0; an answer without a reading keeps the one before it.
+    expect(claudeConversationTokens(chat(22_000, 90_000, 0), S)).toBe(0)
+    expect(claudeConversationTokens(chat(22_000, 90_000, undefined), S)).toBe(68_000)
+    expect(claudeConversationTokens(chat(undefined), S)).toBeNull()
+  })
+
+  it("starts over past the threshold, whatever the characters say", () => {
+    expect(plan(chat(22_000, 22_000 + HUB_SESSION_ROTATE_TOKENS - 1))).toBeNull()
+    const rotation = plan(chat(22_000, 22_000 + HUB_SESSION_ROTATE_TOKENS))!
+    expect(rotation).toMatchObject({ sessionId: S, tokens: HUB_SESSION_ROTATE_TOKENS })
+    expect(rotation.carryOver).toContain("Assistant: answer 2")
+    expect(plan([user("x"), claude(22_000, x(HUB_SESSION_ROTATE_CHARS * 2))])).toBeNull()
+  })
+
+  it("counts characters when the endpoint reports no tokens", () => {
+    expect(plan([user("x"), claude(undefined, x(HUB_SESSION_ROTATE_CHARS))])?.chars).toBeGreaterThanOrEqual(HUB_SESSION_ROTATE_CHARS)
+  })
+
+  it("leaves a chat another engine answered last: Claude starts fresh there anyway", () => {
+    expect(plan([...chat(22_000, 200_000), user("y"), assistant("kimi", "k1", [text("z")])])).toBeNull()
+  })
+
+  it("points to what was said before the carried exchanges, only when something was", () => {
+    let before: unknown[] | null = null
+    const older = (messages: readonly unknown[]) => { before = [...messages]; return messages.length ? "[older]" : null }
+    const long = planHubSessionRotation({ history: chat(22_000, 1, 1, 1, 1, 1, 1, 1, 100_000), provider: "claude-code", older })!
+    expect(before).toHaveLength(6)
+    expect(long.carryOver).toContain("[older]")
+    expect(long.carryOver).not.toContain("question 3")
+    expect(long.carryOver!.match(/question 4/g)).toHaveLength(1)
+    const short = planHubSessionRotation({ history: chat(22_000, 100_000), provider: "claude-code", older })!
+    expect(short.carryOver).not.toContain("[older]")
   })
 })

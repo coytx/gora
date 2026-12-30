@@ -36,22 +36,32 @@ function keep(key: string, m: BoardMeasure): BoardMeasure {
   return m
 }
 
+/** A board as the page the browser draws, and what is known of it before it is drawn (`gora-core` builds the same one). */
+export interface BoardPage { html: string; rootId: string; /** The width of the viewport. */ width: number; /** The root's own height, when it has one. */ h: number | undefined; hugV: boolean }
+
+export function boardPage(board: Board, options: MeasureOptions = {}): BoardPage {
+  const { scale: _scale, extraFontCss, band: _band, ...renderOptions } = options
+  const html = boardDocumentHtml(board, { ...renderOptions, fontCss: canvasFontCss() + (extraFontCss ?? "") })
+  const root = board.nodes[0]!
+  return { html, rootId: root.id, width: Math.max(1, Math.round(root.w ?? 1)), h: root.h, hugV: root.layoutSizingVertical === "HUG" || !(root.h && root.h > 0) }
+}
+
 /** Boards whose height hugs the content are laid out tall first, then taken again at their real height. */
 export async function measureBoardFull(board: Board, options: MeasureOptions = {}, browser: BrowserInstall | null = findBrowser()): Promise<BoardMeasure> {
   if (!browser) throw new Error("no headless browser is installed on this machine")
-  const { scale, extraFontCss, band, ...renderOptions } = options
-  const html = boardDocumentHtml(board, { ...renderOptions, fontCss: canvasFontCss() + (extraFontCss ?? "") })
-  const root = board.nodes[0]!
-  const width = Math.max(1, Math.round(root.w ?? 1))
-  const hugV = root.layoutSizingVertical === "HUG" || !(root.h && root.h > 0)
-  const key = createHash("sha1").update(`${width}|${root.h ?? ""}|${hugV}|${scale ?? 1}|${band ? `${band.top}+${band.height}` : ""}|`).update(html).digest("hex")
+  return measurePage(boardPage(board, options), options, browser)
+}
+
+export async function measurePage({ html, rootId, width, h, hugV }: BoardPage, { scale, band }: Pick<MeasureOptions, "scale" | "band">, browser: BrowserInstall | null = findBrowser()): Promise<BoardMeasure> {
+  if (!browser) throw new Error("no headless browser is installed on this machine")
+  const key = createHash("sha1").update(`${width}|${h ?? ""}|${hugV}|${scale ?? 1}|${band ? `${band.top}+${band.height}` : ""}|`).update(html).digest("hex")
   const known = taken.get(key)
   if (known) return keep(key, known)
-  const first = hugV ? MAX_H : Math.max(1, Math.round(root.h ?? 1))
+  const first = hugV ? MAX_H : Math.max(1, Math.round(h ?? 1))
   return keep(key, await canvasBrowser.picture(browser, html, { width, height: first, scale: scale ?? 1 }, async (page) => {
     const read = () => page.evaluate<{ boxes: Record<string, number[]>; text: Record<string, number[]> }>(MEASURE)
     let raw = await read()
-    const own = (): number => Math.round(raw.boxes[root.id]?.[3] ?? root.h ?? 1)
+    const own = (): number => Math.round(raw.boxes[rootId]?.[3] ?? h ?? 1)
     let height = own()
     if (hugV) { height = Math.max(1, Math.min(MAX_H, height)); await page.resize(height); raw = await read() }
     const boxes: Record<string, Box> = {}
@@ -70,15 +80,10 @@ export async function measureBoardFull(board: Board, options: MeasureOptions = {
  * The whole board as bands of `bandHeight` canvas units, top to bottom, from ONE layout: `onBand` gets each as soon as it is taken
  * (a viewer shows the top while the rest is drawn). Returns the height of the board.
  */
-export async function boardBands(board: Board, options: MeasureOptions, bandHeight: number, onBand: (index: number, band: { png: Buffer; width: number; height: number; total: number }) => void, browser: BrowserInstall | null = findBrowser()): Promise<number> {
+export async function pageBands({ html, rootId, width, h, hugV }: BoardPage, scale: number, bandHeight: number, onBand: (index: number, band: { png: Buffer; width: number; height: number; total: number }) => void, browser: BrowserInstall | null = findBrowser()): Promise<number> {
   if (!browser) throw new Error("no headless browser is installed on this machine")
-  const { scale, extraFontCss, band: _band, ...renderOptions } = options
-  const html = boardDocumentHtml(board, { ...renderOptions, fontCss: canvasFontCss() + (extraFontCss ?? "") })
-  const root = board.nodes[0]!
-  const width = Math.max(1, Math.round(root.w ?? 1))
-  const hugV = root.layoutSizingVertical === "HUG" || !(root.h && root.h > 0)
-  return canvasBrowser.picture(browser, html, { width, height: hugV ? MAX_H : Math.max(1, Math.round(root.h ?? 1)), scale: scale ?? 1 }, async (page) => {
-    let total = Math.round((await page.evaluate<{ boxes: Record<string, number[]> }>(MEASURE)).boxes[root.id]?.[3] ?? root.h ?? 1)
+  return canvasBrowser.picture(browser, html, { width, height: hugV ? MAX_H : Math.max(1, Math.round(h ?? 1)), scale }, async (page) => {
+    let total = Math.round((await page.evaluate<{ boxes: Record<string, number[]> }>(MEASURE)).boxes[rootId]?.[3] ?? h ?? 1)
     if (hugV) { total = Math.max(1, Math.min(MAX_H, total)); await page.resize(total) }
     const step = Math.max(1, Math.round(bandHeight))
     for (let index = 0, top = 0; top < total; index++, top += step) {

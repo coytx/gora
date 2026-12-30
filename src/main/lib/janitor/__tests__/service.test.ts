@@ -61,7 +61,7 @@ function fake(world: World, patch: Partial<JanitorDeps> = {}) {
 }
 
 const chat = (patch: Record<string, unknown> = {}) => ({
-  chatId: "ch1", projectId: "p1", projectPath: PROJECT, kind: "workspace", worktreePath: `${WT}/coytx/calm-owl`, branch: "b", archivedAt: null, deletedAt: null,
+  chatId: "ch1", projectId: "p1", projectPath: PROJECT, kind: "workspace", worktreePath: `${WT}/acme/calm-owl`, branch: "b", archivedAt: null, deletedAt: null,
   taskId: "t1", taskStatus: "done", isOrchestrator: 0, hasRun: 0, lastAt: NOW - 5 * DAY_MS, ...patch,
 })
 const container = (id: string, patch: Record<string, any> = {}) => ({
@@ -74,11 +74,11 @@ const world = (patch: Partial<World> = {}): World => ({ chats: [chat()], contain
 describe("dry run", () => {
   it("lists what it would clean and performs no effect at all", async () => {
     const w = world({
-      chats: [chat(), chat({ chatId: "ch2", taskId: "t2", worktreePath: `${WT}/coytx/sad-fox`, lastAt: NOW - 6 * DAY_MS })],
-      containers: [container("qa1", { mounts: [`${WT}/coytx/calm-owl/app`] }), container("gora-server"), container("stray")],
-      dirs: { [ART]: ["p1"], [`${ART}/p1`]: ["old", "fresh"], [`${WT}/coytx/sad-fox`]: ["node_modules", "src"] },
-      dirty: new Set([`${WT}/coytx/sad-fox`]),
-      ignored: new Set([`${WT}/coytx/sad-fox/node_modules`]),
+      chats: [chat({ archivedAt: 1 }), chat({ chatId: "ch2", taskId: "t2", worktreePath: `${WT}/acme/sad-fox`, lastAt: NOW - 6 * DAY_MS })],
+      containers: [container("qa1", { mounts: [`${WT}/acme/calm-owl/app`] }), container("gora-server"), container("stray")],
+      dirs: { [ART]: ["p1"], [`${ART}/p1`]: ["old", "fresh"], [`${WT}/acme/sad-fox`]: ["node_modules", "src"] },
+      dirty: new Set([`${WT}/acme/sad-fox`]),
+      ignored: new Set([`${WT}/acme/sad-fox/node_modules`]),
     })
     const { deps, calls } = fake(w)
     const report = await runJanitor(deps, { dryRun: true })
@@ -101,10 +101,11 @@ describe("dry run", () => {
 describe("real run", () => {
   it("stops, removes and prunes only what the rules cover", async () => {
     const w = world({
+      chats: [chat({ archivedAt: 1 })],
       containers: [
-        container("qa1", { mounts: [`${WT}/coytx/calm-owl/app`] }),
+        container("qa1", { mounts: [`${WT}/acme/calm-owl/app`] }),
         container("old-exit", { status: "exited", finishedAt: new Date(NOW - 30 * HOUR_MS).toISOString(), labels: { "gora.task": "t1" } }),
-        container("kept", { mounts: [`${WT}/coytx/calm-owl/app`], labels: { "gora.keep": "true" } }),
+        container("kept", { mounts: [`${WT}/acme/calm-owl/app`], labels: { "gora.keep": "true" } }),
         container("searxng-1", { labels: { "gora.task": "t1" } }),
         container("stray"),
       ],
@@ -127,8 +128,25 @@ describe("real run", () => {
     expect(report.line).toMatch(/(Освобождено|Freed) .* (ГБ|GB), (остановлено|stopped) 1 /)
   })
 
+  it("a worktree goes only when its chat is archived and no result waits; the chat stops pointing at it", async () => {
+    const wt = `${WT}/acme/calm-owl`
+    const sweep = async (patch: Record<string, unknown>, waiting: string[] = []) => {
+      const w = world({ chats: [chat(patch)], dirs: { [wt]: ["node_modules"] }, ignored: new Set([`${wt}/node_modules`]) })
+      const updates: unknown[] = []
+      const base = fake(w).deps.sqlite()
+      const sqlite = { prepare: (sql: string) => ({ ...base.prepare(sql), run: (...params: unknown[]) => { if (sql.startsWith("UPDATE chats")) updates.push(params[0]) } }) }
+      const { deps, calls } = fake(w, { sqlite: () => sqlite, waitingResultChatIds: () => new Set(waiting) })
+      await runJanitor(deps, { dryRun: false, areas: ["worktrees"] })
+      return { removed: calls.some((c) => c.includes("worktree remove")), stripped: calls.includes(`rm ${wt}/node_modules`), updates }
+    }
+    expect(await sweep({ archivedAt: 1 })).toEqual({ removed: true, stripped: false, updates: [wt] })
+    // a later turn in it (rework, retry) must still find its folder
+    expect(await sweep({})).toEqual({ removed: false, stripped: true, updates: [] })
+    expect(await sweep({ archivedAt: 1 }, ["ch1"])).toEqual({ removed: false, stripped: true, updates: [] })
+  })
+
   it("a dirty worktree is only stripped of ignored regenerable folders", async () => {
-    const wt = `${WT}/coytx/calm-owl`
+    const wt = `${WT}/acme/calm-owl`
     const w = world({ dirs: { [wt]: ["node_modules", "dist", "src", "pkg"], [`${wt}/pkg`]: ["node_modules"] }, dirty: new Set([wt]), ignored: new Set([`${wt}/node_modules`, `${wt}/pkg/node_modules`]) })
     const { deps, calls } = fake(w)
     await runJanitor(deps, { dryRun: false, areas: ["worktrees"] })
@@ -148,8 +166,8 @@ describe("real run", () => {
 
   it("never touches a main chat, a pinned chat, a running chat or a path that is not a worktree", async () => {
     const w = world({ chats: [
-      chat({ chatId: "m", kind: "project", worktreePath: `${WT}/coytx/main-one` }), chat({ chatId: "pin", worktreePath: `${WT}/coytx/pinned` }),
-      chat({ chatId: "run", worktreePath: `${WT}/coytx/running`, hasRun: 1 }), chat({ chatId: "proj", worktreePath: PROJECT }), chat({ chatId: "up", worktreePath: "/srv/sites/blog/x" }),
+      chat({ chatId: "m", kind: "project", worktreePath: `${WT}/acme/main-one` }), chat({ chatId: "pin", worktreePath: `${WT}/acme/pinned` }),
+      chat({ chatId: "run", worktreePath: `${WT}/acme/running`, hasRun: 1 }), chat({ chatId: "proj", worktreePath: PROJECT }), chat({ chatId: "up", worktreePath: "/srv/sites/blog/x" }),
     ] })
     const { deps, calls } = fake(w, { pinnedChatIds: () => new Set(["pin"]) })
     const report = await runJanitor(deps, { dryRun: false, areas: ["worktrees"] })
@@ -158,7 +176,7 @@ describe("real run", () => {
   })
 
   it("a disabled area does nothing; a failing step does not stop the next", async () => {
-    const w = world({ containers: [container("qa1", { mounts: [`${WT}/coytx/calm-owl/app`] })], dirs: { [ART]: ["p1"], [`${ART}/p1`]: ["old"] } })
+    const w = world({ containers: [container("qa1", { mounts: [`${WT}/acme/calm-owl/app`] })], dirs: { [ART]: ["p1"], [`${ART}/p1`]: ["old"] } })
     const { deps, calls } = fake(w, { settings: () => ({ ...DEFAULT_JANITOR_SETTINGS, taskResources: false, dockerPrune: false }), docker: async () => { throw new Error("daemon down") } })
     const report = await runJanitor(deps, { dryRun: false })
     expect(calls).toContain(`rm ${ART}/p1/old`)
@@ -166,7 +184,7 @@ describe("real run", () => {
   })
 
   it("a task folder with keep-running keeps its containers and worktree", async () => {
-    const w = world({ containers: [container("qa1", { mounts: [`${WT}/coytx/calm-owl/app`] })] })
+    const w = world({ containers: [container("qa1", { mounts: [`${WT}/acme/calm-owl/app`] })] })
     const { deps, calls } = fake(w, { exists: (p) => p.endsWith("keep-running") || p.startsWith(WT) })
     await runJanitor(deps, { dryRun: false, areas: ["containers", "worktrees"] })
     expect(calls.some((c) => /docker stop|worktree remove/.test(c))).toBe(false)
@@ -174,10 +192,23 @@ describe("real run", () => {
 })
 
 describe("helpers", () => {
-  it("scopes: only worktrees under the root attribute; ended and active are computed", () => {
-    const scopes = buildScopes([chat() as never, chat({ chatId: "x", worktreePath: PROJECT, taskStatus: "running", hasRun: 1 }) as never], { worktreesRoot: WT, exists: () => false, activeChatIds: () => new Set() })
-    expect(scopes[0]).toMatchObject({ worktreePath: `${WT}/coytx/calm-owl`, ended: true, active: false })
+  it("scopes: only worktrees under the root attribute; ended and active are computed", async () => {
+    const scopes = await buildScopes([chat() as never, chat({ chatId: "x", worktreePath: PROJECT, taskStatus: "running", hasRun: 1 }) as never], { worktreesRoot: WT, exists: () => false, activeChatIds: () => new Set() })
+    expect(scopes[0]).toMatchObject({ worktreePath: `${WT}/acme/calm-owl`, ended: true, active: false })
     expect(scopes[1]).toMatchObject({ worktreePath: null, ended: false, active: true })
+  })
+  it("scopes: a kept folder is found, each folder is asked once and only a few at a time", async () => {
+    let now = 0, most = 0
+    const asked: string[] = []
+    const exists = async (path: string): Promise<boolean> => {
+      asked.push(path); most = Math.max(most, ++now); await new Promise((done) => setTimeout(done, 1)); now--
+      return path.startsWith(`${WT}/a/w7/`)
+    }
+    const rows = Array.from({ length: 40 }, (_, i) => chat({ chatId: `c${i}`, worktreePath: `${WT}/a/w${i % 20}` }) as never)
+    const scopes = await buildScopes(rows, { worktreesRoot: WT, exists, activeChatIds: () => new Set() })
+    expect(scopes.filter((scope) => scope.keep).map((scope) => scope.chatId)).toEqual(["c7", "c27"])
+    expect(asked).toHaveLength(20)
+    expect(most).toBeLessThanOrEqual(4)
   })
   it("artifact links come from open tasks, waiting cards and unarchived reports", () => {
     const sqlite = { prepare: () => ({ get: () => undefined, run: () => undefined, all: () => [

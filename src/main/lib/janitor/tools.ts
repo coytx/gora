@@ -16,7 +16,7 @@ export const JANITOR_TOOL_NAME = "janitor"
 
 export const janitorToolDefinition = {
   description:
-    "Gora's server cleanup. action report: what the last cleanup freed (and the log). action plan: a dry run, nothing changes; returns what the rules would clean and `askFirst`, the numbered things no rule covers (unowned containers). action run: do the cleanup by the rules (stop containers of ended or idle tasks, remove old worktrees of finished tasks, old task artifacts, build caches, over-cap agent caches). action delete (needs items, the numbers from the latest plan's askFirst): ONLY after the owner approved exactly those items on a question card; services, kept and pinned things are refused anyway. Never delete anything outside this tool.",
+    "Gora's server cleanup. action report: what the last cleanup freed (and the log). action plan: a dry run, nothing changes; returns what the rules would clean and `askFirst`, the numbered things no rule covers (unowned containers). action run: do the cleanup by the rules (stop containers of ended or idle tasks, remove old worktrees of finished archived chats (other finished ones lose only regenerable folders), old task artifacts, build caches, over-cap agent caches). action delete (needs items, the numbers from the latest plan's askFirst): ONLY after the owner approved exactly those items on a question card; services, kept and pinned things are refused anyway. Never delete anything outside this tool.",
   schema: z.object({
     action: z.enum(["report", "plan", "run", "delete"]),
     items: z.array(z.number().int().min(0).max(500)).max(50).optional().describe("delete only: indexes into the latest plan's askFirst."),

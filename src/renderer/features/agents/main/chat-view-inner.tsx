@@ -8,6 +8,7 @@ import { useT, translate } from "../../../lib/i18n"
 import { CONTINUE_TURN_EVENT } from "../ui/agent-message-usage"
 import { startInitialChatTurn } from "../lib/initial-chat-turn"
 import { confirmSend } from "../lib/send-guard"
+import { stopKeepingHelpers } from "../lib/transports/chat-stop"
 import { isChatEscapeTarget } from "../lib/agents-actions"
 
 import {
@@ -1027,11 +1028,13 @@ export const ChatViewInner = memo(function ChatViewInner({
   }, [subChatId])
 
   // Handler to stop streaming - memoized to prevent ChatInputArea re-renders
-  const handleStop = useCallback(async () => {
+  // `replacing`: a message takes the turn's place; without it this is the owner's Stop (the button calls it with its event).
+  const stopTurn = useCallback(async (replacing: boolean) => {
     // Mark as manually aborted to prevent completion sound
     agentChatStore.setManuallyAborted(subChatId, true)
-    await stopRef.current()
+    await stopKeepingHelpers(subChatId, replacing, () => stopRef.current())
   }, [subChatId])
+  const handleStop = useCallback(() => stopTurn(false), [stopTurn])
 
   // Wrapper for addTextContext that handles TextSelectionSource
   const addTextContext = useCallback((text: string, source: TextSelectionSource) => {
@@ -1513,7 +1516,7 @@ export const ChatViewInner = memo(function ChatViewInner({
           // Stop stream if currently streaming
           if (isStreamingRef.current) {
             agentChatStore.setManuallyAborted(subChatId, true)
-            await stopRef.current()
+            await stopKeepingHelpers(subChatId, true, () => stopRef.current())
             await new Promise((resolve) => setTimeout(resolve, 100))
           }
 
@@ -2097,7 +2100,7 @@ export const ChatViewInner = memo(function ChatViewInner({
         e.preventDefault()
         // Mark as manually aborted to prevent completion sound
         agentChatStore.setManuallyAborted(subChatId, true)
-        await stop()
+        await stopKeepingHelpers(subChatId, false, () => stop())
       }
     }
 
@@ -2539,7 +2542,7 @@ export const ChatViewInner = memo(function ChatViewInner({
       // The server-side save block preserves sessionId on abort, so the next
       // message can resume the session with full conversation context.
       if (isStreamingRef.current) {
-        await handleStop()
+        await stopTurn(true)
         await waitForStreamingReady(subChatId)
       }
 
@@ -2607,7 +2610,7 @@ export const ChatViewInner = memo(function ChatViewInner({
       // Requeue the item at the front so it isn't lost
       useMessageQueueStore.getState().prependItem(subChatId, item)
     }
-  }, [subChatId, popItemFromQueue, handleStop])
+  }, [subChatId, popItemFromQueue, stopTurn])
 
   const handleRemoveFromQueue = useCallback((itemId: string) => {
     removeFromQueue(subChatId, itemId)
@@ -2630,7 +2633,7 @@ export const ChatViewInner = memo(function ChatViewInner({
     // The server-side save block sets sessionId=null on abort, so the next
     // message starts fresh without needing an explicit cancel mutation.
     if (isStreamingRef.current) {
-      await handleStop()
+      await stopTurn(true)
       await waitForStreamingReady(subChatId)
     }
 
@@ -2719,7 +2722,7 @@ export const ChatViewInner = memo(function ChatViewInner({
     onRestoreWorkspace,
     parentChatId,
     subChatId,
-    handleStop,
+    stopTurn,
     clearAll,
   ])
 

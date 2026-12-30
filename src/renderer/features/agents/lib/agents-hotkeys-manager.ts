@@ -15,7 +15,7 @@ import {
   getAvailableAgentActions,
 } from "./agents-actions"
 import type { SettingsTab, CustomHotkeysConfig } from "../../../lib/atoms"
-import { getResolvedHotkey, type ShortcutActionId } from "../../../lib/hotkeys"
+import { getResolvedHotkey, isCustomHotkey, type ShortcutActionId } from "../../../lib/hotkeys"
 import { DOCK_TAB_SHORTCUTS } from "../../../lib/hotkeys/shortcut-registry"
 import { appStore } from "../../../lib/jotai-store"
 import { getPlatform } from "../../../lib/utils/platform"
@@ -466,9 +466,12 @@ export function useAgentsHotkeys(
 
     for (const action of actionsWithHotkeys) {
       if (!action.hotkey) continue
-      const hotkeys = Array.isArray(action.hotkey)
-        ? action.hotkey
-        : [action.hotkey]
+      const shortcutId = ACTION_TO_SHORTCUT_MAP[action.id]
+      const custom = shortcutId && config.customHotkeysConfig && isCustomHotkey(shortcutId, config.customHotkeysConfig)
+        ? getResolvedHotkey(shortcutId, config.customHotkeysConfig)
+        : undefined
+      // The user's own keys replace the built-in ones; an empty binding switches the shortcut off.
+      const hotkeys = custom !== undefined ? [custom ?? ""] : Array.isArray(action.hotkey) ? action.hotkey : [action.hotkey]
       const isGlobal = GLOBAL_HOTKEYS.has(action.id)
       mappings.push({
         actionId: action.id,
@@ -478,7 +481,7 @@ export function useAgentsHotkeys(
     }
 
     return mappings
-  }, [actionsWithHotkeys])
+  }, [actionsWithHotkeys, config.customHotkeysConfig])
 
   React.useEffect(() => {
     if (!enabled || !workspaceActive) return

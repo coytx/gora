@@ -6,6 +6,7 @@
 import { z } from "zod"
 import type { DeviceArea } from "../../../../shared/device-roles"
 import { router, publicProcedure, type Context } from "../index"
+import { hasPrivateProjects, projectIdOfChat, projectIdOfSubChat, projectVisibilityFor, viewerOf, type Viewer, type VisibilityCaller } from "../../project-visibility"
 import { ASSET_ID_PATTERN, ASSET_KIND_PATTERN } from "../../assets/confine"
 import { DIARY_ATTACHMENT_OWNER, DIARY_IMPORT_OWNER, FILE_UPLOAD_OWNER, PERSON_PHOTO_OWNER, PROJECT_ICON_OWNER, SPACE_SOURCE_OWNER } from "../../assets/ids"
 import { getAssetStore, toPublicAsset } from "../../assets/service"
@@ -45,10 +46,39 @@ function mayReadAsset(ctx: Pick<Context, "devicePermissions" | "deviceRoleValue"
   return area !== null && ctx.devicePermissions.areas[area] !== "none"
 }
 
+/** Owner types whose asset belongs to a project; the others are judged by their area alone. */
+const PROJECT_OWNER_TYPES: ReadonlySet<string> = new Set(["chat", "sub-chat", "chat-upload", PROJECT_ICON_OWNER, PROJECT_IMPORT_OWNER])
+
+/** null when the project cannot be told: the composer's one pool, an import archive, a chat or sub-chat that is gone. */
+function assetProjectId(ownerType: string, ownerId: string | null): string | null {
+  if (ownerType === "chat") return projectIdOfChat(ownerId)
+  if (ownerType === "sub-chat") return projectIdOfSubChat(ownerId)
+  return ownerType === PROJECT_ICON_OWNER ? ownerId : null
+}
+
+/**
+ * The other routers' project visibility, applied to assets. `byId` answers for an asset whose project cannot be told:
+ * true when the caller names its id (only a transcript it may read gives one, so pictures in visible chats keep
+ * working), false for lists and removal.
+ */
+export function assetProjectFilter(caller: VisibilityCaller): (record: { ownerType: string | null; ownerId: string | null }, byId: boolean) => boolean {
+  let viewer: Viewer | undefined
+  let visible: ((projectId: string) => boolean) | undefined
+  return ({ ownerType, ownerId }, byId) => {
+    if (!ownerType || !PROJECT_OWNER_TYPES.has(ownerType)) return true
+    viewer ??= viewerOf(caller)
+    if (viewer.owner || (viewer.memberId === undefined && !hasPrivateProjects())) return true
+    const projectId = assetProjectId(ownerType, ownerId)
+    if (!projectId) return byId
+    visible ??= projectVisibilityFor(viewer)
+    return visible(projectId)
+  }
+}
+
 export const assetsRouter = router({
   get: publicProcedure.input(z.object({ id: assetId })).query(({ ctx, input }) => {
     const record = getAssetStore().get(input.id)
-    return record && mayReadAsset(ctx, record.ownerType) ? toPublicAsset(record) : null
+    return record && mayReadAsset(ctx, record.ownerType) && assetProjectFilter(ctx)(record, true) ? toPublicAsset(record) : null
   }),
 
   list: publicProcedure
@@ -62,12 +92,13 @@ export const assetsRouter = router({
         })
         .optional(),
     )
-    .query(({ ctx, input }) =>
-      getAssetStore()
+    .query(({ ctx, input }) => {
+      const inProject = assetProjectFilter(ctx)
+      return getAssetStore()
         .list(input ?? {})
-        .filter((record) => mayReadAsset(ctx, record.ownerType))
-        .map(toPublicAsset),
-    ),
+        .filter((record) => mayReadAsset(ctx, record.ownerType) && inProject(record, false))
+        .map(toPublicAsset)
+    }),
 
   /** Delete the bytes and tombstone the row (owners keep their own references). */
   remove: publicProcedure.input(z.object({ id: assetId })).mutation(({ ctx, input }) => {
@@ -77,6 +108,8 @@ export const assetsRouter = router({
       const area = assetOwnerArea(getAssetStore().get(input.id)?.ownerType)
       if (!area || ctx.devicePermissions.areas[area] !== "full") return { removed: false }
     }
+    const record = getAssetStore().get(input.id)
+    if (record && !assetProjectFilter(ctx)(record, false)) return { removed: false }
     return { removed: getAssetStore().remove(input.id) }
   }),
 })

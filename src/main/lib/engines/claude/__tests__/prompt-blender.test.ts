@@ -8,7 +8,7 @@ vi.mock("../../../log", () => ({ createLogger: () => ({ debug() {}, info() {}, w
 vi.mock("../../../agent-skills/superpowers", () => ({ buildSuperpowersGuide: () => "SUPERPOWERS" }))
 vi.mock("../../../life/turn-context", () => ({ prepareTurnPrompt: (prompt: unknown) => prompt }))
 vi.mock("../../../life/locked-turn", () => ({ isLockedTurn: () => false }))
-vi.mock("../../../subagents/managed-tools", () => ({ MANAGED_SUBAGENT_GUIDE: "MANAGED" }))
+vi.mock("../../../subagents/managed-tools", () => ({ MANAGED_SUBAGENT_GUIDE: "MANAGED", HUB_SUBAGENT_GUIDE: "HUB MANAGED" }))
 vi.mock("../../../trpc/routers/agent-utils", () => ({ buildAgentsOption: async () => ({}) }))
 vi.mock("../../../workspace-intelligence/engine-runtime", () => ({ buildClaudeWorkspaceSystemPrompt: (base: unknown) => base }))
 vi.mock("../../../agent-mcp/builtin-servers", async (importOriginal) => ({

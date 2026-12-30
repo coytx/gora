@@ -1,12 +1,12 @@
 /**
  * The RRULE subset reminders use (RFC 5545): FREQ=DAILY|WEEKLY|MONTHLY|YEARLY,
- * INTERVAL, BYDAY (weekly), COUNT, UNTIL. Occurrences keep their wall-clock
+ * INTERVAL, BYDAY (weekly), BYMONTHDAY (see pinMonthDay), COUNT, UNTIL. Occurrences keep their wall-clock
  * time in the reminder's IANA time zone across DST changes.
  */
 import { addDays, daysInMonth, fromWall, wallIn, weekdayOf, type Wall } from "../../../shared/wall-clock"
 
 export type Freq = "DAILY" | "WEEKLY" | "MONTHLY" | "YEARLY"
-export interface ParsedRule { freq: Freq; interval: number; byDay: number[] | null; count: number | null; until: number | null }
+export interface ParsedRule { freq: Freq; interval: number; byDay: number[] | null; byMonthDay: number | null; count: number | null; until: number | null }
 
 const WEEKDAYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
 
@@ -23,6 +23,8 @@ export function parseRRule(raw: string): ParsedRule {
   const byDayRaw = fields.get("BYDAY")
   const byDay = byDayRaw ? byDayRaw.split(",").map((d) => WEEKDAYS.indexOf(d.slice(-2))) : null
   if (byDay?.some((d) => d < 0)) throw new Error("RRULE BYDAY must use SU,MO,TU,WE,TH,FR,SA")
+  const monthDay = Number(fields.get("BYMONTHDAY"))
+  const byMonthDay = Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31 ? monthDay : null
   const count = fields.has("COUNT") ? Number(fields.get("COUNT")) : null
   if (count !== null && (!Number.isInteger(count) || count < 1)) throw new Error("RRULE COUNT must be positive")
   const untilRaw = fields.get("UNTIL")
@@ -32,7 +34,7 @@ export function parseRRule(raw: string): ParsedRule {
     if (!m) throw new Error("RRULE UNTIL must be YYYYMMDD or YYYYMMDDTHHMMSSZ")
     until = Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, m[4] ? +m[4] : 23, m[5] ? +m[5] : 59, m[6] ? +m[6] : 59)
   }
-  return { freq, interval, byDay: byDay && byDay.length ? [...new Set(byDay)].sort() : null, count, until }
+  return { freq, interval, byDay: byDay && byDay.length ? [...new Set(byDay)].sort() : null, byMonthDay, count, until }
 }
 
 /** Shorthand recurrences the UI and tools accept, as RRULE strings. */
@@ -45,6 +47,23 @@ export function recurrenceToRRule(recurrence: string | null | undefined, weekday
   if (recurrence === "yearly") return "FREQ=YEARLY"
   parseRRule(recurrence)
   return recurrence.replace(/^RRULE:/i, "")
+}
+
+/** BYMONTHDAY, but only while `date` is that day (clamped to its month): a due date the owner moved keeps its own day. */
+const pinnedDay = (rule: ParsedRule, date: Wall): number | null =>
+  rule.byMonthDay !== null && date.d === Math.min(rule.byMonthDay, daysInMonth(date.y, date.mo)) ? rule.byMonthDay : null
+
+/**
+ * The rule with its day of month written down, for whoever stores the next due time: a short month clamps that time (31 January
+ * becomes 28 February), and the day would be lost with it. Rules that never clamp are returned as they are.
+ */
+export function pinMonthDay(rule: string, current: number, timeZone = "UTC"): string {
+  const r = parseRRule(rule)
+  if (r.freq !== "MONTHLY" && r.freq !== "YEARLY") return rule
+  const date = wallIn(current, timeZone)
+  const day = pinnedDay(r, date) ?? date.d
+  if (day <= 28 || (r.freq === "YEARLY" && date.mo !== 2)) return rule
+  return `${rule.replace(/;BYMONTHDAY=[^;]*/i, "")};BYMONTHDAY=${day}`
 }
 
 /**
@@ -71,11 +90,11 @@ export function nextOccurrence(rule: string, current: number, timeZone = "UTC", 
       }
     }
   } else {
-    // Monthly/yearly keep the anchor's day of month, clamped to short months.
+    // Monthly/yearly keep the pinned or the anchor's day of month, clamped to short months.
     const months = r.freq === "MONTHLY" ? r.interval : 12 * r.interval
     const total = base.y * 12 + (base.mo - 1) + months
     const y = Math.floor(total / 12), mo = (total % 12) + 1
-    next = { ...base, y, mo, d: Math.min(start.d, daysInMonth(y, mo)) }
+    next = { ...base, y, mo, d: Math.min(pinnedDay(r, base) ?? start.d, daysInMonth(y, mo)) }
   }
   const ms = fromWall(next, timeZone)
   if (r.until !== null && ms > r.until) return null

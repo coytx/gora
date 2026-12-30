@@ -1,6 +1,6 @@
 import { ensureTaskArtifactsDir } from "../project-workspace/artifacts"
 import type BetterSqlite from "better-sqlite3"
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm"
+import { and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm"
 import {
   chats,
   getDatabase,
@@ -39,6 +39,7 @@ import {
   type TaskDependency,
   type TaskReport,
 } from "./types"
+import { subChatColumns, transcriptsSync } from "../transcripts/store"
 
 type Database = ReturnType<typeof getDatabase>
 type TaskRow = typeof projectTasks.$inferSelect
@@ -145,12 +146,15 @@ export function findActiveProjectChat(
   )
 }
 
+/** A main chat's sub-chat without its transcript (tens of megabytes, read by none of the callers). */
+export type OrchestratorSubChat = Omit<SubChatRow, "messages">
+
 export function getOrchestratorSubChat(
   projectChatId: string,
   db: Database = getDatabase(),
-): SubChatRow | null {
+): OrchestratorSubChat | null {
   const row = db
-    .select()
+    .select(subChatColumns.withoutTranscript)
     .from(subChats)
     .where(eq(subChats.chatId, projectChatId))
     .orderBy(asc(subChats.createdAt))
@@ -168,7 +172,7 @@ export function ensureProjectChat(
   projectId: string,
   engine?: { provider?: AgentProviderId; model?: string | null },
   db: Database = getDatabase(),
-): { chat: ChatRow; subChat: SubChatRow; created: boolean } {
+): { chat: ChatRow; subChat: OrchestratorSubChat; created: boolean } {
   const project = db.select().from(projects).where(eq(projects.id, projectId)).get()
   if (!project) throw new Error("Project not found")
   if (internalServiceProjectIds(db, [project]).has(projectId)) {
@@ -179,11 +183,7 @@ export function ensureProjectChat(
   if (existing) {
     let subChat = getOrchestratorSubChat(existing.id, db)
     if (!subChat) {
-      subChat = db
-        .insert(subChats)
-        .values({ chatId: existing.id, mode: "agent", messages: "[]" })
-        .returning()
-        .get()
+      subChat = transcriptsSync().create({ chatId: existing.id, mode: "agent" })
     }
     // Opening a project passes the Settings default: it only fills an empty
     // engine. A main chat keeps the one it runs on (recorded on every turn).
@@ -192,7 +192,7 @@ export function ensureProjectChat(
         .update(subChats)
         .set({ provider: engine.provider, model: engine.model ?? null })
         .where(eq(subChats.id, subChat.id))
-        .returning()
+        .returning(subChatColumns.withoutTranscript)
         .get()
     }
     return { chat: existing, subChat, created: false }
@@ -200,7 +200,7 @@ export function ensureProjectChat(
 
   try {
     let chat!: ChatRow
-    let subChat!: SubChatRow
+    let subChat!: OrchestratorSubChat
     db.transaction((tx) => {
       chat = tx
         .insert(chats)
@@ -212,18 +212,13 @@ export function ensureProjectChat(
         })
         .returning()
         .get()
-      subChat = tx
-        .insert(subChats)
-        .values({
-          chatId: chat.id,
-          name: "Main chat",
-          mode: "agent",
-          messages: "[]",
-          provider: engine?.provider ?? null,
-          model: engine?.model ?? null,
-        })
-        .returning()
-        .get()
+      subChat = transcriptsSync().create({
+        chatId: chat.id,
+        name: "Main chat",
+        mode: "agent",
+        provider: engine?.provider ?? null,
+        model: engine?.model ?? null,
+      }, tx)
     })
     return { chat, subChat, created: true }
   } catch (error) {

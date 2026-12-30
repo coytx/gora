@@ -1,0 +1,37 @@
+[package]
+name = "gora-canvas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["native"]
+# Disk reading (`fs_store`). Off for wasm32: `--no-default-features`.
+native = ["dep:rayon", "dep:sha1", "dep:flate2", "dep:url", "dep:sha2", "dep:rustix", "dep:getrandom"]
+
+[dependencies]
+# float_roundtrip: a number in a board file must parse to the double JavaScript would read.
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
+gora-jsval.workspace = true
+# figma: a file of Figma is read through a Deserializer without the depth limit (the depth is checked before)
+serde.workspace = true
+# 2.15.0 is younger than the two weeks a new version has to wait
+indexmap = ">=2.11, <=2.14"
+regex = "1"
+# Math.sin/cos/atan2/pow as fdlibm computes them (what V8 uses), the same natively and in wasm.
+libm = "0.2"
+# String.prototype.localeCompare and String.prototype.normalize
+icu_collator = "2"
+icu_locale_core = "2"
+unicode-normalization = "0.1"
+rayon = { version = "1", optional = true }
+sha1 = { version = "0.10", optional = true }
+base64 = "0.22"
+# raster: zlib-rs as crates/files has it. Node deflates with Chromium's zlib, so the bytes of a PNG differ whatever we use; the pixels do not.
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
+# fs_write and figma: media names, links of Figma, folders held open without following links, temporary names
+sha2 = { version = "0.10", optional = true }
+url = { version = "2", optional = true }
+# 1.1.7 is younger than the two weeks a new version has to wait
+rustix = { version = ">=1, <=1.1.6", features = ["fs"], optional = true }
+getrandom = { version = "0.3", optional = true }

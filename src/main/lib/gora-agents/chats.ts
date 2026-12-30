@@ -15,6 +15,7 @@ import { tm } from "../i18n"
 import { readableChatName } from "../../../shared/mention-title"
 import { CHAT_KIND_AGENT } from "./prompt"
 import { findAgentRow, resolveAgent } from "./store"
+import { subChatColumns, transcriptsSync } from "../transcripts/store"
 
 export const AGENTS_HOME_DIR = "agents-home"
 
@@ -63,7 +64,7 @@ function summary(row: typeof chats.$inferSelect): AgentChatSummary {
 }
 
 function latestSubChat(chatId: string) {
-  return getDatabase().select().from(subChats).where(eq(subChats.chatId, chatId)).orderBy(desc(subChats.createdAt)).get()
+  return getDatabase().select(subChatColumns.withoutTranscript).from(subChats).where(eq(subChats.chatId, chatId)).orderBy(desc(subChats.createdAt)).get()
 }
 
 /** The agent's open conversation with no messages at all, or null. */
@@ -72,23 +73,18 @@ function emptyConversation(agentId: string): AgentConversation | null {
     .where(and(eq(chats.kind, CHAT_KIND_AGENT), eq(chats.agentId, agentId), isNull(chats.archivedAt), isNull(chats.deletedAt)))
     .orderBy(desc(chats.updatedAt)).all()
   for (const chat of rows) {
-    const subs = getDatabase().select().from(subChats).where(eq(subChats.chatId, chat.id)).all()
-    if (subs.length === 1 && !chat.name && isEmptyMessages(subs[0]!.messages)) {
+    const subs = getDatabase().select({ id: subChats.id }).from(subChats).where(eq(subChats.chatId, chat.id)).all()
+    if (subs.length === 1 && !chat.name && transcriptsSync().isEmpty(subs[0]!.id)) {
       return { chatId: chat.id, subChatId: subs[0]!.id, name: chat.name, cwd: chat.worktreePath ?? agentCwd(agentId), agentId }
     }
   }
   return null
 }
 
-function isEmptyMessages(raw: string | null | undefined): boolean {
-  if (!raw) return true
-  try { const value = JSON.parse(raw); return Array.isArray(value) && value.length === 0 } catch { return false }
-}
-
 function isUnused(row: typeof chats.$inferSelect): boolean {
   if (row.name) return false
-  const subs = getDatabase().select().from(subChats).where(eq(subChats.chatId, row.id)).all()
-  return subs.length === 1 && isEmptyMessages(subs[0]!.messages)
+  const subs = getDatabase().select({ id: subChats.id }).from(subChats).where(eq(subChats.chatId, row.id)).all()
+  return subs.length === 1 && transcriptsSync().isEmpty(subs[0]!.id)
 }
 
 /** A new conversation with the agent: a chat row, its first sub-chat (engine and model preset) and the agent's folder. */
@@ -109,13 +105,12 @@ export function createAgentConversation(agentIdOrSlug: string, options: { name?:
       projectId: project!.id,
       worktreePath: cwd,
     }).returning().get()!
-    const sub = tx.insert(subChats).values({
+    const sub = transcriptsSync().create({
       chatId: chat.id,
       mode: agent.tools.readonly ? "plan" : "agent",
-      messages: "[]",
       provider: agent.engine,
       model: agent.engine ? agent.model : null,
-    }).returning().get()!
+    }, tx)
     return { chatId: chat.id, subChatId: sub.id, name: chat.name, cwd, agentId: agent.id }
   })
 }

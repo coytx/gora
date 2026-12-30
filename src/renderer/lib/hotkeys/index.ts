@@ -17,6 +17,7 @@ export {
   getResolvedHotkey,
   getResolvedKeys,
   isCustomHotkey,
+  isRemappable,
   normalizeHotkey,
   detectConflicts,
   keyToDisplay,

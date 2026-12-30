@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createHash } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
-import { MobileError, classifyRunFailure, createMobileService, mobileConfig, type MobileServiceDeps, type SlotGrant } from "../service"
+import { MobileError, QUEUED_KEEP_MS, classifyRunFailure, createMobileService, mobileConfig, type MobileServiceDeps, type SlotGrant } from "../service"
 import { containerNameFor } from "../run-args"
 
 interface Harness {
@@ -165,6 +165,10 @@ describe("start", () => {
     expect(error.extra.position).toBe(2)
     expect(h.slots.released).toEqual([])
     expect(h.calls.some((c) => c[0] === "run")).toBe(false)
+    // Nobody asks again: the place (which the queue may have granted by now) is given back.
+    h.clock.t += QUEUED_KEEP_MS + 1
+    await h.service.tick()
+    expect(h.slots.released).toEqual(["slot1"])
   })
 
   it("fails the device when the container reports a failure, and releases the slot", async () => {

@@ -13,6 +13,7 @@ import { captureDetailed, findBrowser, type BrowserInstall } from "../../chat-fi
 import { presentationFontCss } from "../../presentations/fonts"
 import type { CanvasDocument } from "../../../../shared/design-canvas/model"
 import { measureBoard } from "../canvas-png"
+import { withDesignLock } from "../store"
 import { generate, type CodegenOptions, type GeneratedScreen, type GeneratedView } from "./generate"
 import { writeGenerated } from "./write"
 
@@ -196,8 +197,10 @@ const round2 = (n: number): number => Math.round(n * 100) / 100
 /** Where a project keeps the last report (the closing gate reads it). */
 export async function saveAcceptance(root: string, report: AcceptanceReport): Promise<void> {
   const file = join(resolve(root), ACCEPTANCE_PATH)
-  await mkdir(dirname(file), { recursive: true })
-  await writeFile(file, `${JSON.stringify(report, null, 2)}\n`)
+  await withDesignLock(root, async () => {
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, `${JSON.stringify(report, null, 2)}\n`)
+  })
 }
 export async function loadAcceptance(root: string): Promise<AcceptanceReport | null> {
   try { return JSON.parse(await readFile(join(resolve(root), ACCEPTANCE_PATH), "utf8")) as AcceptanceReport } catch { return null }

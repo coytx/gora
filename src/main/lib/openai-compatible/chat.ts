@@ -1,4 +1,5 @@
 import { inContext } from "../../../shared/chat-context"
+import { isVoiceTurn } from "../../../shared/device-context"
 /**
  * OpenAI-compatible endpoints (`openai:<id>`) as an engine adapter: the shared
  * pipeline (lib/runs/engine.ts) admits, persists and publishes the turn; this
@@ -37,7 +38,7 @@ import { emptyEffect } from "../gora-plugins/hooks/types"
 import { loadEnabledHooks } from "../gora-plugins/hooks/load"
 import { quietNoticeChunks, withPromptContext } from "../gora-plugins/hooks/turn"
 import { tm } from "../i18n"
-import { createManagedAcpTools, MANAGED_SUBAGENT_GUIDE } from "../subagents/managed-tools"
+import { createManagedAcpTools, HUB_SUBAGENT_GUIDE, MANAGED_SUBAGENT_GUIDE } from "../subagents/managed-tools"
 import { routingGuideForChat } from "../subagents/policy-guide"
 import { isPrivateSession } from "../engines/acp/codex-docker-mode"
 import { previewGuideForChat } from "../preview-tools/guide"
@@ -205,6 +206,7 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
         parent: { runId: run.runId, chatId: run.chatId, subChatId: run.subChatId },
         provider: input.providerId, model: input.model, cwd: scope.cwd, mode: input.mode, signal: run.signal,
         noPreview: Boolean(scope.document || scope.hub),
+        spoken: isVoiceTurn(input.deviceContext),
       })),
     }
     // What the owner's plugins and skills bring, the same as for the other engines: the skills index with a
@@ -273,7 +275,7 @@ async function runOpenAICompatibleTurn(turn: EngineTurn<OpenAICompatibleTurnInpu
       // The sections the other engines share (how Gora's agents work, Docker and agent tools, RUN.md, the structure map) and the kit's working rules.
       const kitGuide = kit && !lean && !chatOnly ? await kitSystemGuides({ cwd: scope.cwd ?? "", workspaceTurn: access !== "none" && !documentPrompt && !hub && !isLockedTurn(input.deviceContext), runGuide: !workspace.includes("# Project run guide") }) : ""
       const basePrompt = documentPrompt ?? hub?.systemPrompt ?? (lean ? leanPrompt : `${DEFAULT_SYSTEM_PROMPT}${guide && !chatOnly ? `\n\n${guide}` : ""}${pluginGuide && !chatOnly ? `\n\n${pluginGuide}` : ""}${kitGuide ? `\n\n${kitGuide}` : ""}${chatOnly ? `\n\n${CHAT_ONLY_NOTE}` : ""}`)
-      return `${basePrompt}${workspace ? `\n\n${workspace}` : ""}${started.additionalContext.length ? `\n\n${started.additionalContext.join("\n\n")}` : ""}${lean || chatOnly ? "" : `\n\n${MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}${previewSection}`}`
+      return `${basePrompt}${workspace ? `\n\n${workspace}` : ""}${started.additionalContext.length ? `\n\n${started.additionalContext.join("\n\n")}` : ""}${lean || chatOnly ? "" : `\n\n${hub && !isVoiceTurn(input.deviceContext) ? HUB_SUBAGENT_GUIDE : MANAGED_SUBAGENT_GUIDE}${routingGuideForChat(input.chatId)}${previewSection}`}`
     }
     let system = await buildSystem()
     // What the model can take: the server's context size less the system prompt and tools; older messages and big tool outputs go first.

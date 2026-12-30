@@ -5,12 +5,13 @@
  * NODE_ENV=production and no pnpm, jq or xz.
  */
 import { execFile } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { execWithShellEnv } from "../../main/lib/git/shell-env"
-import { releaseOwnNodeEnv } from "../child-env"
+import { keepSdkDebugOffDisk, releaseOwnNodeEnv } from "../child-env"
 
 const execFileAsync = promisify(execFile)
 const PRINT_NODE_ENV = ["-e", "process.stdout.write(String(process.env.NODE_ENV))"]
@@ -40,6 +41,25 @@ describe("the server's NODE_ENV", () => {
     const release = main.indexOf("\n  releaseOwnNodeEnv()\n")
     expect(release).toBeGreaterThan(-1)
     expect(release).toBeLessThan(main.indexOf("createNodeRuntime({"))
+  })
+})
+
+describe("the Agent SDK's debug file", () => {
+  it("goes to memory where there is shared memory, and a place set by hand stays", () => {
+    const shm = mkdtempSync(join(tmpdir(), "gora-shm-"))
+    try {
+      const file = join(shm, "gora-sdk", "debug.txt")
+      const env: NodeJS.ProcessEnv = {}
+      keepSdkDebugOffDisk(env, file)
+      expect(env).toEqual({ CLAUDE_CODE_DEBUG_LOGS_DIR: file })
+      expect(existsSync(join(shm, "gora-sdk"))).toBe(true)
+      const own: NodeJS.ProcessEnv = { CLAUDE_CODE_DEBUG_LOGS_DIR: "/elsewhere/log.txt" }
+      keepSdkDebugOffDisk(own, file)
+      expect(own.CLAUDE_CODE_DEBUG_LOGS_DIR).toBe("/elsewhere/log.txt")
+      const none: NodeJS.ProcessEnv = {}
+      keepSdkDebugOffDisk(none, join(shm, "missing", "gora-sdk", "debug.txt"))
+      expect(none).toEqual({})
+    } finally { rmSync(shm, { recursive: true, force: true }) }
   })
 })
 

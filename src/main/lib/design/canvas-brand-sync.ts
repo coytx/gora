@@ -14,13 +14,16 @@ export interface BrandSyncResult { synced: boolean; variables?: number; reason?:
 export async function syncBrandToCanvas(root: string, brand: BridgeBrand | null | undefined): Promise<BrandSyncResult> {
   if (!brand) return { synced: false, reason: "no brand" }
   try {
-    const variables = await readCanvasVariables(root)
-    if (!variables) return { synced: false, reason: "the project has no canvas yet" }
-    const next = applyBrandToVariables(variables, brand)
-    const text = serializeVariables(next)
-    if (text === serializeVariables(variables)) return { synced: true, variables: next.collections[0]?.variables.length ?? 0 }
-    await withDesignLock(root, () => writeDesignAtomic(root, `${CANVAS_DIR}/variables.json`, text, CANVAS_LIMITS.metaBytes))
-    return { synced: true, variables: next.collections.find((c) => c.id === "gora:brand")?.variables.length ?? 0 }
+    // read, change and write in one step
+    return await withDesignLock(root, async () => {
+      const variables = await readCanvasVariables(root)
+      if (!variables) return { synced: false, reason: "the project has no canvas yet" }
+      const next = applyBrandToVariables(variables, brand)
+      const text = serializeVariables(next)
+      if (text === serializeVariables(variables)) return { synced: true, variables: next.collections[0]?.variables.length ?? 0 }
+      await writeDesignAtomic(root, `${CANVAS_DIR}/variables.json`, text, CANVAS_LIMITS.metaBytes)
+      return { synced: true, variables: next.collections.find((c) => c.id === "gora:brand")?.variables.length ?? 0 }
+    })
   } catch (e) {
     return { synced: false, reason: e instanceof Error ? e.message : String(e) }
   }

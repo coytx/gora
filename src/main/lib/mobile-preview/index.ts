@@ -10,7 +10,7 @@ import { chats, getDatabase, projects } from "../db"
 import { execDocker } from "../local-models/docker"
 import { chatVersionTarget } from "../preview-version"
 import { isAgentDockerEnabled } from "../server-runtime/docker-guide"
-import { createSlotDeps, enqueue, poll, release, renewLease, type SlotView } from "../server-resources/slots"
+import { createSlotDeps, enqueue, poll, release, renewLease, snapshot, type SlotDeps, type SlotView } from "../server-resources/slots"
 import { ENTRY_PY, EMULATOR_DOCKERFILE, INDEX_HTML } from "./assets"
 import { createHash } from "node:crypto"
 import { createEmulatorInstaller, type EmulatorInstaller } from "./installer"
@@ -25,10 +25,16 @@ import { createIosToolExecutor, getIosTransport, iosAvailable } from "./ios"
 
 const grant = (view: SlotView): SlotGrant => ({ granted: view.state === "held", id: view.id, position: view.position })
 
-export function realSlotPort(): SlotPort {
-  const deps = createSlotDeps()
+export function realSlotPort(deps: SlotDeps = createSlotDeps()): SlotPort {
   return {
-    acquire: (owner, label, memMb) => grant(enqueue(deps, { label, owner, memMb })),
+    // A waiting place (after QUEUED, or from before a restart) may have been granted meanwhile. enqueue() only reuses
+    // waiting ones, so take the held slot first: a second 6 GB ticket would queue behind our own.
+    acquire: (owner, label, memMb) => {
+      const held = snapshot(deps).held.find((slot) => slot.owner === owner && slot.label === label)
+      if (!held) return grant(enqueue(deps, { label, owner, memMb }))
+      renewLease(deps, held.id)
+      return grant(held)
+    },
     poll: (id) => { const view = poll(deps, id); return view ? grant(view) : null },
     release: (id) => { release(deps, id) },
     renew: (id) => { renewLease(deps, id) },

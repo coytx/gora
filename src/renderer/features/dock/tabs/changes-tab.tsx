@@ -31,6 +31,8 @@ import { FileListItem } from "../../changes/components/file-list-item"
 import { HistoryView } from "../../changes/components/history-view"
 import { useCommitActions } from "../../changes/components/commit-input/use-commit-actions"
 import { usePushAction } from "../../changes/hooks/use-push-action"
+import { openProjectPublish } from "../../project-publish/publish-state"
+import { useIsOwner } from "../../structure/design/build/use-owner"
 import { getSyncActionKind } from "../../changes/utils"
 import {
   EMPTY_SELECTION,
@@ -79,6 +81,8 @@ export interface ChangesTabProps {
   visible: boolean
   currentBranch?: string
   repository?: unknown
+  /** The chat's project: «Опубликовать» opens its GitHub window */
+  projectId?: string | null
   // The diff data lives in active-chat (it survives chat switches and feeds the «+120 −34» chip)
   diffStats: ChangesDiffStats
   setDiffStats: (stats: ChangesDiffStats) => void
@@ -94,6 +98,8 @@ export interface ChangesTabProps {
     pushCount?: number
     pullCount?: number
     hasUpstream?: boolean
+    /** The git service the project sends to; null: not published anywhere yet */
+    remoteHost?: string | null
     ahead?: number
     behind?: number
     /** The folder is not a git repository: the tab says so instead of showing an empty diff. */
@@ -121,6 +127,7 @@ export const ChangesTab = memo(function ChangesTab(props: ChangesTabProps) {
     visible,
     currentBranch = "",
     repository,
+    projectId = null,
     diffStats,
     setDiffStats,
     diffContent,
@@ -259,15 +266,22 @@ export const ChangesTab = memo(function ChangesTab(props: ChangesTabProps) {
     onCommitSuccess: resetAfterCommit,
     onMessageGenerated: setDraft,
   })
-  const { push, isPending: isPushing } = usePushAction({ worktreePath, hasUpstream, onSuccess: onRefresh })
+  // The repository leaves under the owner's GitHub login: nobody else is offered that
+  const isOwner = useIsOwner()
+  const publishProjectId = isOwner ? projectId : null
+  const remoteHost = gitStatus?.remoteHost
+  const { push, isPending: isPushing } = usePushAction({ worktreePath, hasUpstream, projectId: publishProjectId, remoteHost, onSuccess: onRefresh })
 
   const handleCommit = useCallback(() => {
     void commit({ message: draft, filePaths: selectedPaths })
   }, [commit, draft, selectedPaths])
   const handleCommitAndPush = useCallback(async () => {
     const ok = await commit({ message: draft, filePaths: selectedPaths })
-    if (ok) push()
-  }, [commit, draft, selectedPaths, push])
+    if (!ok) return
+    // Nowhere to send yet: the version is saved, and the window takes it from there
+    if (remoteHost === null && publishProjectId) openProjectPublish(publishProjectId)
+    else void push()
+  }, [commit, draft, selectedPaths, push, remoteHost, publishProjectId])
 
   // ---- ⇧-click highlight, ↑ ↓, discard and «просмотрен» from the list ----------------------------------------
   const listRef = useRef<HTMLDivElement>(null)
@@ -368,7 +382,12 @@ export const ChangesTab = memo(function ChangesTab(props: ChangesTabProps) {
   }
 
   if (gitStatus?.notARepo) {
-    return <div data-changes-not-repo="" className="px-3 py-4 text-meta text-muted-foreground">{t("macDock.changes.notRepo")}</div>
+    return (
+      <div data-changes-not-repo="" className="flex flex-col items-start gap-3 px-3 py-4 text-meta text-muted-foreground">
+        <p>{t("macDock.changes.notRepo")}</p>
+        {publishProjectId && <Button size="sm" onClick={() => openProjectPublish(publishProjectId)}>{t("publish.entry.menuPublish")}</Button>}
+      </div>
+    )
   }
 
   const showHistory = segment === "history"
@@ -458,6 +477,8 @@ export const ChangesTab = memo(function ChangesTab(props: ChangesTabProps) {
         pushCount={pushCount}
         pullCount={pullCount}
         hasUpstream={hasUpstream}
+        remoteHost={remoteHost}
+        publishProjectId={publishProjectId}
         aheadOfDefault={gitStatus?.ahead ?? 0}
         behindDefault={gitStatus?.behind ?? 0}
         hasChanges={hasChanges}

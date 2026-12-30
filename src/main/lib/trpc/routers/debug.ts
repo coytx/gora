@@ -1,7 +1,9 @@
+import { sql } from "drizzle-orm"
 import { router, publicProcedure, desktopLocalProcedure } from "../index"
 import { getDatabase, projects, chats, subChats } from "../../db"
 import { getRuntime } from "../../../runtime"
 import { openPathBestEffort } from "../../../runtime/native"
+import { transcriptsSync } from "../../transcripts/store"
 
 // Protocol constant (must match main/index.ts)
 const IS_DEV = !!process.env.ELECTRON_RENDERER_URL
@@ -42,9 +44,11 @@ export const debugRouter = router({
    */
   getDbStats: publicProcedure.query(() => {
     const db = getDatabase()
-    const projectCount = db.select().from(projects).all().length
-    const chatCount = db.select().from(chats).all().length
-    const subChatCount = db.select().from(subChats).all().length
+    // Counted in SQL: selecting the rows would read every transcript.
+    const count = sql<number>`count(*)`
+    const projectCount = db.select({ count }).from(projects).get()?.count ?? 0
+    const chatCount = db.select({ count }).from(chats).get()?.count ?? 0
+    const subChatCount = db.select({ count }).from(subChats).get()?.count ?? 0
 
     return {
       projects: projectCount,
@@ -59,7 +63,7 @@ export const debugRouter = router({
   clearChats: publicProcedure.mutation(() => {
     const db = getDatabase()
     // Delete sub_chats first (foreign key constraint)
-    db.delete(subChats).run()
+    transcriptsSync().removeAll()
     db.delete(chats).run()
     console.log("[Debug] Cleared all chats and sub-chats")
     return { success: true }
@@ -71,7 +75,7 @@ export const debugRouter = router({
   clearAllData: publicProcedure.mutation(() => {
     const db = getDatabase()
     // Delete in order due to foreign key constraints
-    db.delete(subChats).run()
+    transcriptsSync().removeAll()
     db.delete(chats).run()
     db.delete(projects).run()
     console.log("[Debug] Cleared all database data")

@@ -22,17 +22,17 @@ export function sourceOfTest(testPath: string): string[] {
   return [...new Set(stems)].flatMap((stem) => [posix.join(parent, stem), posix.join(dir, stem)])
 }
 
-export function defaultBase(root: string, deps: Pick<FingerprintDeps, "git">): string {
-  const attempts: Array<() => string> = [
-    () => deps.git(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).trim(),
-    () => { deps.git(root, ["rev-parse", "--verify", "main"]); return "main" },
-    () => { deps.git(root, ["rev-parse", "--verify", "master"]); return "master" },
+export async function defaultBase(root: string, deps: Pick<FingerprintDeps, "git">): Promise<string> {
+  const attempts: Array<() => Promise<string>> = [
+    async () => (await deps.git(root, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])).trim(),
+    async () => { await deps.git(root, ["rev-parse", "--verify", "main"]); return "main" },
+    async () => { await deps.git(root, ["rev-parse", "--verify", "master"]); return "master" },
   ]
   for (const attempt of attempts) {
     try {
-      const ref = attempt()
+      const ref = await attempt()
       if (!ref) continue
-      const base = deps.git(root, ["merge-base", "HEAD", ref]).trim()
+      const base = (await deps.git(root, ["merge-base", "HEAD", ref])).trim()
       if (base) return base
     } catch { /* next */ }
   }
@@ -40,11 +40,11 @@ export function defaultBase(root: string, deps: Pick<FingerprintDeps, "git">): s
 }
 
 /** Changed files since the base: committed diff plus dirty and untracked ones (root-relative posix). */
-export function changedFiles(root: string, snapshot: TreeSnapshot, deps: Pick<FingerprintDeps, "git">, base?: string): string[] {
+export async function changedFiles(root: string, snapshot: TreeSnapshot, deps: Pick<FingerprintDeps, "git">, base?: string): Promise<string[]> {
   const out = new Set<string>(snapshot.dirty)
-  const ref = base ?? defaultBase(root, deps)
+  const ref = base ?? await defaultBase(root, deps)
   try {
-    for (const p of deps.git(root, ["diff", "--name-only", "-z", ref, "HEAD"]).split("\0")) if (p) out.add(p)
+    for (const p of (await deps.git(root, ["diff", "--name-only", "-z", ref, "HEAD"])).split("\0")) if (p) out.add(p)
   } catch { /* an unknown base: only dirty files count */ }
   return [...out].sort()
 }

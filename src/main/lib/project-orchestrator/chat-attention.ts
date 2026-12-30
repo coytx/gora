@@ -2,7 +2,8 @@ import { isEngineAnswer } from "../../../shared/service-jobs"
 import { eq, inArray } from "drizzle-orm"
 import { chats, getDatabase, getSqlite, subChats } from "../db"
 import { isSubChatStreaming } from "../sub-chat-streaming"
-import { createTranscriptCache, readSubChatHeads } from "../sub-chat-transcript-cache"
+import { createTranscriptCache } from "../sub-chat-transcript-cache"
+import { transcripts, transcriptsSync } from "../transcripts/store"
 import { markChatAttentionResolved, resolvedChatAttention } from "./attention-marks"
 
 interface StoredMessage {
@@ -71,9 +72,10 @@ export function pendingPlanApprovals(
  * Key of the plan a transcript waits on, per (sub-chat, message revision). A
  * transcript without an ExitPlanMode part cannot wait on one and is not parsed.
  */
-const pendingPlanKeyCache = createTranscriptCache<string | null>({
+export const pendingPlanKeyCache = createTranscriptCache<string | null>({
   derive: (messagesJson) =>
     messagesJson.includes("tool-ExitPlanMode") ? pendingPlanMessageKey(parse(messagesJson)) : null,
+  native: "planKey",
   // A streaming transcript changes on every revision; its key is recomputed every 30 s and when the stream ends.
   isStreaming: isSubChatStreaming,
 })
@@ -101,12 +103,11 @@ export async function pendingPlanApprovalsOfSubChats(
   subChatIds: readonly string[],
 ): Promise<Array<{ subChatId: string; chatId: string }>> {
   if (subChatIds.length === 0) return []
-  const sqlite = getSqlite()
-  const finished = finishedTaskSubChats(sqlite, subChatIds)
+  const finished = finishedTaskSubChats(getSqlite(), subChatIds)
   // A task that is over (done, failed, cancelled) asks nothing: its plan card would hang on the board for days.
-  const candidates = readSubChatHeads(sqlite, subChatIds).filter((head) => head.mode !== "agent" && !finished.has(head.id))
+  const candidates = (await transcripts().heads(subChatIds)).filter((head) => head.mode !== "agent" && !finished.has(head.id))
   if (candidates.length === 0) return []
-  const keys = await pendingPlanKeyCache.resolve(sqlite, candidates)
+  const keys = await transcripts().derive(pendingPlanKeyCache, candidates)
   const resolved = resolvedChatAttention(candidates.map((head) => head.id))
   const pending: Array<{ subChatId: string; chatId: string }> = []
   for (const head of candidates) {
@@ -128,13 +129,14 @@ export function resolveChatAttention(chatId: string, options: { includeChildren?
     ? [chatId, ...db.select({ id: chats.id }).from(chats).where(eq(chats.parentChatId, chatId)).all().map((row) => row.id)]
     : [chatId]
   const rows = db
-    .select({ id: subChats.id, messages: subChats.messages })
+    .select({ id: subChats.id })
     .from(subChats)
     .where(inArray(subChats.chatId, chatIds))
     .all()
   const marked: string[] = []
   for (const row of rows) {
-    const key = lastAssistantMessageKey(parse(row.messages))
+    // The key `lastAssistantMessageKey` gives, found from the end.
+    const key = transcriptsSync().findLast(row.id, (message, index) => (isEngineAnswer(message) ? messageKey(message as StoredMessage, index) : undefined))
     if (!key) continue
     markChatAttentionResolved(row.id, key)
     marked.push(row.id)

@@ -6,9 +6,11 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { findBrowser } from "../../chat-files/screenshot-tool"
 import type { DesignFinding } from "../../../../shared/design-findings"
+import { paintBoard, paintShadow } from "../canvas-paint"
 import { renderBoardPng } from "../canvas-png"
 import { readCanvas, mediaOfBoards } from "../canvas-store"
 import { projectFonts } from "../figma-fonts"
+import { withDesignLock } from "../store"
 import { loadAcceptance } from "./acceptance"
 import { generate, MANIFEST_PATH, type GeneratedScreen } from "./generate"
 import { outlineOf } from "./outline"
@@ -26,6 +28,8 @@ export interface CodegenFacts {
 }
 
 const FRAME_DIR = ".gora/design/codegen/frames"
+/** Where the picture of a frame goes. The size word is whatever the board file says, so no separator of it reaches the path. */
+export const frameFile = (screenKey: string, dev: string): string => `${FRAME_DIR}/${screenKey.replace(/[^a-z0-9.]+/gi, "-").replace(/^screen-/, "")}-${dev.replace(/[\\/\0]+/g, "-")}.png`
 
 /** How much of a screen's mockup the owner approved: only approved frames are built. */
 export type MockupApproval = "approved" | "partial" | "unapproved"
@@ -67,7 +71,8 @@ export async function codegenFactsFor(root: string, screens: readonly string[], 
   const fonts = await projectFonts(root).catch(() => ({ css: "", families: [] as string[] }))
   const result = generate(doc, { only: linked, media: bytes, routeOf: options.routeOf, fonts })
   if (options.write) {
-    const rep = await writeGenerated(root, result)
+    // in turn with gora-core, which writes the same manifest and frame pictures
+    const rep = await withDesignLock(root, () => writeGenerated(root, result))
     written.push(...rep.written)
     conflicts.push(...rep.conflicts)
   }
@@ -79,10 +84,16 @@ export async function codegenFactsFor(root: string, screens: readonly string[], 
       let pngPath: string | null = null
       if (options.write && browser) {
         try {
-          const rel = `${FRAME_DIR}/${s.key.replace(/[^a-z0-9.]+/gi, "-").replace(/^screen-/, "")}-${v.dev}.png`
+          const rel = frameFile(s.key, v.dev)
           const file = join(root, rel)
-          await mkdir(dirname(file), { recursive: true })
-          await writeFile(file, await renderBoardPng(board, { doc, media: (src) => media[src] ?? null, fonts: fonts.families, extraFontCss: fonts.css }, browser))
+          const painted = { root, id: board.header.id, theme: "light" as const, stored: true, boards: doc.boards.map((b) => b.header.id) }
+          let png = (await paintBoard(painted))?.parts[0]!.png
+          if (!png) {
+            const started = performance.now()
+            png = await renderBoardPng(board, { doc, media: (src) => media[src] ?? null, fonts: fonts.families, extraFontCss: fonts.css }, browser)
+            paintShadow(painted, png, performance.now() - started)
+          }
+          await withDesignLock(root, async () => { await mkdir(dirname(file), { recursive: true }); await writeFile(file, png) })
           pngPath = rel
           written.push(rel)
         } catch { pngPath = null }

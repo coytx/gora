@@ -6,8 +6,9 @@ export const settings: Messages<typeof source> = {
     groups: {
       general: "App",
       ai: "AI",
-      tools: "Extensions and projects",
-      server: "Server and devices",
+      tools: "Projects and tools",
+      server: "Server",
+      people: "People and devices",
       about: "System",
     },
     tabs: {
@@ -19,24 +20,29 @@ export const settings: Messages<typeof source> = {
         general: { label: "General", description: "Notifications, working with projects and profile", keywords: "preferences general profile name email", anchors: {
           notifications: { label: "Notifications and sound", keywords: "notifications desktop sound focused" },
           navigation: { label: "Working with projects", keywords: "navigation editor cursor terminal quick switch ctrl tab archive chat switching todo icon" },
+          startup: { label: "Start at login", keywords: "startup login autostart launch" },
           profile: { label: "Profile", keywords: "account profile email name owner" },
         } },
         modules: { label: "Sections and modules", description: "What Gora has, in what order, and what is hidden from the rail", keywords: "modules sections rail sidebar hide delete order модули разделы панель", anchors: {
         } },
-        appearance: { label: "Appearance", description: "Theme, language and chat background", keywords: "appearance theme system light dark language backdrop sidebar menu icons", anchors: {
+        appearance: { label: "Appearance", description: "Theme, language, background and how chats look", keywords: "appearance theme system light dark language backdrop sidebar menu icons", anchors: {
+          chatView: { label: "Chats", keywords: "chat view project icon todo list expand" },
         } },
         keyboard: { label: "Keyboard shortcuts", description: "Change shortcuts right in the list", keywords: "keyboard shortcut hotkey keys", anchors: {
         } },
       },
       ai: {
-        providers: { label: "Providers and limits", description: "What is connected and how much is left", keywords: "providers connect add key api openai-compatible outrun openrouter openai ollama lm studio llama.cpp vllm deepseek groq together mistral gemini moonshot anthropic base url address", anchors: {
+        providers: { label: "Providers and limits", description: "What is connected, how much is left and how much may be spent", keywords: "providers connect add key api openai-compatible outrun openrouter openai ollama lm studio llama.cpp vllm deepseek groq together mistral gemini moonshot anthropic base url address", anchors: {
           connections: { label: "Connections and keys", keywords: "connections add provider claude codex chatgpt cursor kimi openrouter outrun openai ollama login api key keys sign-in check models" },
           accounts: { label: "Anthropic accounts", keywords: "anthropic accounts connect switch rename claude" },
           limits: { label: "Limits", keywords: "limits usage quota rate subscription credits balance reset" },
+          agentSpend: { label: "Agent spending", keywords: "spend budget limit approve cost money monthly cap spent permission images video" },
           advanced: { label: "Advanced", keywords: "acp agents command args env external custom endpoint base url token legacy anthropic claude code advanced helpers" },
         } },
-        models: { label: "Models", description: "Default model and exceptions", keywords: "models", anchors: {
+        models: { label: "Models", description: "Default model, exceptions and helper rules", keywords: "models", anchors: {
           defaults: { label: "Default model", keywords: "default model subagent provider thinking effort depth tasks analytics assistant helpers" },
+          exceptions: { label: "A different model for some work", keywords: "purposes exceptions tasks analytics voice own model" },
+          helpers: { label: "Helpers and limits", keywords: "subagents helpers routing rules limit fallback ceiling forbid engine" },
           visibility: { label: "Models in the chat list", keywords: "visibility hidden built-in claude codex" },
         } },
         "local-models": { label: "Local models", description: "Download and run models on the server", keywords: "local models llama.cpp gguf huggingface ollama qwen install remove server локальные модели", anchors: {
@@ -45,7 +51,7 @@ export const settings: Messages<typeof source> = {
           android: { label: "Android", keywords: "android emulator avd kvm sdk licence license" },
           iphone: { label: "iPhone", keywords: "iphone ios simulator xcode mac" },
         } },
-        behavior: { label: "Agent behavior", description: "Mode, helpers and the task queue", keywords: "agent plan extended thinking task co-authored-by rollback behavior helpers subagents parallel tasks limit queue concurrency", anchors: {
+        behavior: { label: "Agent behavior", description: "Mode, helpers and the task queue", keywords: "agent plan task co-authored-by rollback behavior helpers subagents parallel tasks limit queue concurrency", anchors: {
           behavior: { label: "Agent behavior", keywords: "" },
         } },
         mac: { label: "AI access to Mac", description: "Let the AI work on this Mac", keywords: "mac executor ai access to mac laptop terminal files control standing permissions stop", anchors: {
@@ -56,21 +62,21 @@ export const settings: Messages<typeof source> = {
         } },
         voice: { label: "Voice", description: "Speech recognition and the voice of replies", keywords: "voice speech", anchors: {
           voiceRecognition: { label: "Speech recognition", keywords: "asr whisper transcription microphone recognition deepgram groq scribe" },
-          voiceSynthesis: { label: "Speech synthesis and voice", keywords: "tts elevenlabs yandex speechkit piper synthesis reply voice speed cloning own voice clone live" },
+          voiceSynthesis: { label: "Speech synthesis and voice", keywords: "tts elevenlabs yandex speechkit piper synthesis reply voice speed" },
           voiceDictionary: { label: "Dictionary", keywords: "dictionary vocabulary names terms" },
           voiceKeys: { label: "Voice service keys", keywords: "keys openai elevenlabs yandex deepgram groq key speaches speech server" },
         } },
       },
       tools: {
-        extensions: { label: "Extensions", description: "Skills, agents, plugins and MCP servers", keywords: "extensions skills commands agents mcp plugins tools", anchors: {
+        extensions: { label: "Extensions", description: "Skills, agents, plugins, MCP servers and agent tools", keywords: "extensions skills commands agents mcp plugins tools", anchors: {
           skills: { label: "Skills and commands", keywords: "skills commands slash user project plugin" },
           agents: { label: "Agents", keywords: "custom agents prompt model tools" },
           mcp: { label: "MCP servers (under Plugins)", keywords: "mcp servers tools stdio http codex claude" },
           agentTools: { label: "Agent tools", keywords: "agent tools toolsets generation image video photo ffmpeg blender browser decisions studio processing turn on off main chat projects default model" },
-          agentSpend: { label: "Agent spending", keywords: "spend budget limit approve cost money monthly cap spent permission" },
           plugins: { label: "Plugins", keywords: "plugins marketplace catalog installed mcp servers" },
         } },
-        integrations: { label: "Integrations", description: "Connections to outside services: Figma", keywords: "integrations figma token api", anchors: {
+        integrations: { label: "Integrations", description: "Connections to outside services: GitHub and Figma", keywords: "integrations github git figma token api", anchors: {
+          github: { label: "GitHub", keywords: "github git login sign in publish repository account" },
           figma: { label: "Figma", keywords: "figma token fonts import фигма токен" },
         } },
         secrets: { label: "Secrets", description: "Keys and tokens for agents", keywords: "secrets keys tokens api env password", anchors: {
@@ -88,7 +94,6 @@ export const settings: Messages<typeof source> = {
         connection: { label: "Server and files", description: "Connection, disks and your servers", webDescription: "Your servers and the agents' access to them", keywords: "server runtime ssh host tunnel connect restart connection files storage disks", anchors: {
           connection: { label: "Connection", keywords: "status reconnect disconnect bootstrap" },
           finder: { label: "Shared disk in Finder", keywords: "finder disk mount webdav volume files in finder" },
-          vault: { label: "Private cloud", keywords: "vault encrypted cloud recovery private storage encryption volume" },
           servers: { label: "My servers", keywords: "servers ssh key access for agents" },
         } },
         team: { label: "Team", description: "Members, invitations and access to projects", keywords: "team members invite people access roles license colleagues", anchors: {
@@ -96,20 +101,29 @@ export const settings: Messages<typeof source> = {
           invites: { label: "Invitations", keywords: "invite link qr code" },
           access: { label: "Project access", keywords: "project access shared projects only me all members" },
         } },
-        devices: { label: "Devices & access", description: "Phones, roles and AI access to the Mac", keywords: "devices access roles sessions tokens audit owner", anchors: {
+        storage: { label: "Cleanup and space", description: "What Gora clears after agents by itself and how long their previews run", keywords: "cleanup storage disk space docker cache worktree janitor old files", anchors: {
+          cleanup: { label: "Cleanup", keywords: "cleanup nightly docker caches worktrees run now" },
+          previews: { label: "Agent previews", keywords: "dev servers preview idle stop" },
+        } },
+        api: { label: "API for your own services", description: "Gora's models for your programs: address, keys and a daily limit", keywords: "model api openai compatible key token own service address", anchors: {
+          modelApi: { label: "Keys", keywords: "keys tokens daily limit requests" },
+        } },
+        devices: { label: "Devices & access", description: "Phones, browsers, roles and AI access to the Mac", keywords: "devices access roles sessions tokens audit owner", anchors: {
           phonePairing: { label: "Connect a phone", keywords: "phone pairing qr mobile app android" },
           trustedDevices: { label: "Devices and roles", keywords: "server devices revoke trust roles owner sessions disconnect tokens audit" },
+          webAccess: { label: "Browsers", keywords: "browser web access link code open in browser" },
           macAccess: { label: "AI access to Mac (overview)", keywords: "mac executor grant approval stop control permissions" },
         } },
         proxy: { label: "Proxy / VDS", description: "Send Gora's and the agents' outbound traffic through your VDS", keywords: "proxy vds vpn socks socks5 egress tunnel ip external traffic", anchors: {
           proxy: { label: "Proxy and switch", keywords: "proxy vds socks http no_proxy traffic toggle exceptions" },
           status: { label: "External IP and errors", keywords: "external ip check error" },
         } },
-        telegram: { label: "Telegram bot", description: "Gora in Telegram: agents, tasks and a shared chat in a group", keywords: "telegram bot botfather token group chat agents tasks pairing code", anchors: {
+        telegram: { label: "Telegram and WhatsApp", description: "Gora's bot in Telegram and replies to customers in Telegram Business and WhatsApp", keywords: "whatsapp telegram bot botfather token group chat agents tasks pairing code", anchors: {
           bot: { label: "Bot and token", keywords: "telegram bot token botfather start stop" },
           access: { label: "Access and roles", keywords: "telegram pairing code users roles" },
           chats: { label: "Groups and bindings", keywords: "telegram groups allow bind mode project agent" },
           business: { label: "Business chatbots", keywords: "telegram business chatbot customers leads away auto reply agent premium" },
+          whatsapp: { label: "WhatsApp Business", keywords: "whatsapp business customers replies" },
           journal: { label: "Bot log", keywords: "telegram audit log actions" },
         } },
       },
@@ -172,10 +186,10 @@ export const settings: Messages<typeof source> = {
       noneHint: "the agent picks one",
       clear: "Not chosen — the agent picks one",
     },
-    paid: "Paid: limits below",
+    paid: "Paid: spending limit",
     spend: {
       title: "Agent spending",
-      description: "Generation costs money: you pay the service directly. The limits for agents are here.",
+      description: "Pictures, video and sound that agents make for money. Model answers are not counted here.",
       approveAbove: "Ask permission when a request costs more than",
       approveAboveHint: "Below that the agent generates on its own. When the price is unknown, it asks too. 0 means always ask.",
       monthlyCap: "No more per month than",
@@ -240,6 +254,11 @@ export const settings: Messages<typeof source> = {
       openConnection: "Open server connection",
     },
     panes: {
+      chatView: { title: "Chats" },
+      helpers: { title: "Helpers and limits", description: "Whom an agent may call for help and what to do when a model runs out of its limit" },
+      cleanup: { title: "Cleanup", description: "What Gora clears after agents by itself" },
+      previews: { title: "Agent previews", description: "An agent starts a site to show it. This sets when it stops" },
+      modelApi: { needServer: "The keys work through a Gora server. Connect it first.", serverAway: "The server is not answering right now. The keys appear when the connection is back.", openServer: "Open the connection", ownerOnly: "The owner of the server manages these keys." },
       connections: {
         title: "Connections and keys",
       },

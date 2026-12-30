@@ -15,7 +15,7 @@ import { and, eq, isNotNull, lte } from "drizzle-orm"
 import { getDatabase } from "../db"
 import { isDemoMode } from "../demo"
 import { reminders, type Reminder } from "../db/schema"
-import { nextOccurrence } from "./recurrence"
+import { nextOccurrence, pinMonthDay } from "./recurrence"
 
 type Db = ReturnType<typeof getDatabase>
 
@@ -47,12 +47,13 @@ function advance(reminder: Reminder, now: number): { patch: Partial<typeof remin
   let dueAt = reminder.dueAt.getTime()
   let occurrence = reminder.occurrence
   let skipped = 0
-  while (reminder.rrule) {
+  const rrule = reminder.rrule ? pinMonthDay(reminder.rrule, dueAt, reminder.timeZone ?? "UTC") : null
+  while (rrule) {
     occurrence += 1
-    const next = nextOccurrence(reminder.rrule, dueAt, reminder.timeZone ?? "UTC", occurrence)
+    const next = nextOccurrence(rrule, dueAt, reminder.timeZone ?? "UTC", occurrence)
     if (next === null || next <= dueAt) break
     dueAt = next
-    if (dueAt > now) return { patch: { dueAt: new Date(dueAt), occurrence, snoozedUntil: null, completedAt: at }, skipped }
+    if (dueAt > now) return { patch: { ...(rrule !== reminder.rrule ? { rrule } : {}), dueAt: new Date(dueAt), occurrence, snoozedUntil: null, completedAt: at }, skipped }
     skipped += 1
   }
   return { patch: { status: "done", completedAt: at, snoozedUntil: null }, skipped }
@@ -110,7 +111,8 @@ export interface HubAgentTurn {
 }
 
 export type HubAgentTurnResult =
-  | { kind: "busy" }
+  /** `until`: settles when what is in the way may be over. */
+  | { kind: "busy"; until?: Promise<unknown> }
   /** `runId` is null when this occurrence already had a run (a retry after a restart). */
   | { kind: "started"; chatId: string; subChatId: string; runId: string | null; provider: string | null; model: string | null }
 
@@ -121,7 +123,7 @@ export type HubAgentTurnResult =
 export async function startHubAgentTurn(turn: HubAgentTurn): Promise<HubAgentTurnResult> {
   // A server drain (a deploy) starts nothing: "busy", and the next tick tries again.
   if ((await import("../project-orchestrator/drain")).isDraining()) return { kind: "busy" }
-  const [{ chatsRouter }, { runsRouter }, { createHeadlessContext }, { getRunRegistry }] = await Promise.all([
+  const [{ chatsRouter }, { runsRouter, ownerMessageWaiting }, { createHeadlessContext }, { getRunRegistry }] = await Promise.all([
     import("../trpc/routers/chats"), import("../trpc/routers/runs"), import("../trpc"), import("../runs/registry"),
   ])
   const context = createHeadlessContext(turn.source)
@@ -129,7 +131,10 @@ export async function startHubAgentTurn(turn: HubAgentTurn): Promise<HubAgentTur
   const subChatId = turn.subChatId && hub.subChats?.some((sub: { id: string }) => sub.id === turn.subChatId) ? turn.subChatId : hub.canonicalSubChatId
   if (!subChatId) throw new Error("Hub chat has no sub-chat")
   // A new turn would supersede (cancel) the owner's turn in progress.
-  if (getRunRegistry().activeForSubChat(subChatId)) return { kind: "busy" }
+  const active = getRunRegistry().activeForSubChat(subChatId)
+  if (active) return { kind: "busy", until: getRunRegistry().whenFinished(active.id) }
+  // The owner's message that waited for that turn goes first.
+  if (ownerMessageWaiting(subChatId)) return { kind: "busy" }
   try {
     const started = await runsRouter.createCaller(context).start({
       provider: "auto",

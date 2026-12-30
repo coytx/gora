@@ -54,7 +54,10 @@ import { dashboardSectionAtom, desktopViewAtom, rootViewAtom } from "../../agent
 import { model } from "../../studio/studio-test-fixtures"
 import { click, keyDown, mountHost, typeInto } from "../../studio/studio-test-dom"
 import { studioConnectionsRequestAtom } from "../../studio/studio-state"
+import { AgentSpendSection } from "./agent-spend-section"
 import { AgentToolsetsTab } from "./agent-toolsets-tab"
+import { appStore } from "../../../lib/jotai-store"
+import { settingsRouteAtom } from "../settings-state"
 
 const view = (id: AgentToolsetId, patch: Partial<AgentToolsetView> = {}): AgentToolsetView => ({
   id, spec: AGENT_TOOLSETS[id], policy: { ...DEFAULT_AGENT_TOOLSET_POLICY }, available: true, unavailableReason: null, ...patch,
@@ -73,7 +76,7 @@ const overview = (patch: Partial<AgentToolsetsOverview> = {}, sets: Partial<Reco
 if (!Element.prototype.scrollIntoView) Element.prototype.scrollIntoView = () => {}
 
 let dom: ReturnType<typeof mountHost>
-const render = () => dom.render(<AgentToolsetsTab />)
+const render = () => dom.render(<><AgentToolsetsTab /><AgentSpendSection /></>)
 const row = (id: AgentToolsetId) => dom.host.querySelector(`[data-agent-toolset="${id}"]`) as HTMLElement
 const sent = () => state.update.mock.calls.map((call) => call[0])
 const blur = (element: Element) => React.act(async () => { element.dispatchEvent(new FocusEvent("focusout", { bubbles: true })) })
@@ -309,16 +312,13 @@ describe("AgentToolsetsTab", () => {
     expect(row("browser").querySelector(".agent-tools-panel")).not.toBeNull()
   })
 
-  it("paid sets say so with a link to the limits; free ones do not", async () => {
+  it("paid sets say so with a link to the spending limit on «Провайдеры и лимиты»; free ones do not", async () => {
     await render()
     const paid = (id: AgentToolsetId) => row(id).querySelector("[data-agent-tools-paid]")
     expect(AGENT_TOOLSET_IDS.filter((id) => paid(id))).toEqual(["studio-image", "studio-video", "studio-audio", "studio-transcribe"])
-    expect(paid("studio-image")?.textContent).toBe("Платно: лимиты ниже")
-    const section = dom.host.querySelector('[data-settings-section="agent-spend"]') as HTMLElement
-    const scroll = vi.fn()
-    section.scrollIntoView = scroll
+    expect(paid("studio-image")?.textContent).toBe("Платно: предел расходов")
     await click(paid("studio-video"))
-    expect(scroll).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(appStore.get(settingsRouteAtom)).toMatchObject({ group: "ai", section: "providers", anchor: "agent-spend" }))
   })
 
   it("a failed load says so with «Повторить», never as an empty list", async () => {

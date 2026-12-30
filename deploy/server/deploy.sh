@@ -149,9 +149,14 @@ drain_gate(){
 const D=require("better-sqlite3");
 const db=new D(process.env.GORA_PROFILE+"/data/agents.db",{readonly:true});
 const WEDGED=new Set("${WEDGED}".split(",").filter(Boolean));
-const act=db.prepare("SELECT id,status,target,parent_run_id FROM runs WHERE status IN ('accepted','running','queued','starting','pending')").all();
-const others=act.filter(r=>!WEDGED.has(r.id));
-console.log("active="+act.length+" other="+others.length+(others.length?" others:"+others.map(r=>r.id.slice(0,8)+"/"+r.status+((r.target==="subagent"||r.parent_run_id)?"/helper":"")).join(","):""));
+const CUT="${GORA_CUT_BACKGROUND:-0}"==="1";
+const act=db.prepare("SELECT id,status,target,parent_run_id,sub_chat_id FROM runs WHERE status IN ('accepted','running','queued','starting','pending')").all();
+const child=r=>r.target==="subagent"||Boolean(r.parent_run_id);
+// A helper that works on after its chat's turn has a run of its own, and nothing stops it: with GORA_CUT_BACKGROUND=1 the
+// restart cuts it, and its chat goes on by a new turn (parent-wake.ts).
+const background=r=>child(r)&&!act.some(p=>!child(p)&&p.sub_chat_id===r.sub_chat_id);
+const others=act.filter(r=>!WEDGED.has(r.id)&&!(CUT&&background(r)));
+console.log("active="+act.length+" other="+others.length+(others.length?" others:"+others.map(r=>r.id.slice(0,8)+"/"+r.status+(child(r)?"/helper":"")).join(","):""));
 process.exit(others.length===0?0:7);
 JS
 )

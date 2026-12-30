@@ -39,7 +39,7 @@ describe.skipIf(!process.versions.electron)("hub id without the transcript", () 
     expect(light.id).toBe(first.id)
     expect(light.canonicalSubChatId).toBe(first.canonicalSubChatId)
     expect(Buffer.byteLength(JSON.stringify(light))).toBeLessThan(2_000)
-    expect(light.subChats[0]).toMatchObject({ id: first.canonicalSubChatId, messageRevision: 7, messageCount: 300, messages: "[]" })
+    expect(light.subChats[0]).toMatchObject({ id: first.canonicalSubChatId, messageRevision: 7, messageCount: null, messages: "[]" })
 
     // the old shape is unchanged for the desktop: the whole transcript
     const full = await caller.ensureMain()

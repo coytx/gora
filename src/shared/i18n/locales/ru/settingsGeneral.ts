@@ -189,6 +189,7 @@ export const settingsGeneral = {
     notSet: "Не задано",
     section: "Раздел: {name}",
     shortcut: "Сочетание",
+    fixed: "Это сочетание не меняется",
     recordingHint: "Нажмите клавиши. Esc — отменить запись.",
     clickToRecord: "Нажмите на поле, чтобы записать новое сочетание",
     recordAria: "Записать сочетание клавиш",

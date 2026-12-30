@@ -12,11 +12,12 @@
  * `tool-input-delta` chunks for the same tool call, are merged into one chunk
  * and flushed every `flushIntervalMs` (default 250 ms), when the merged delta
  * reaches `maxBufferBytes` (default 4 KB), before any other chunk, and when
- * the run ends. A `message-metadata` chunk equal to the previous one of the
- * same message says nothing new and is dropped (some engines attach the same
- * metadata to every delta, which would otherwise flush each delta on its
- * own). A protocol `finish` chunk is never persisted
- * here: the registry writes it as the terminal event after the transcript
+ * the run ends. The run's first piece of answer text is not held: it is what
+ * the owner is waiting to see (one event more per run). A `message-metadata`
+ * chunk equal to the previous one of the same message says nothing new and is
+ * dropped (some engines attach the same metadata to every delta, which would
+ * otherwise flush each delta on its own). A protocol `finish` chunk is never
+ * persisted here: the registry writes it as the terminal event after the transcript
  * and the run status are saved (see registry.ts), so the engine's finish chunk
  * (with its message metadata) is kept aside for that purpose.
  *
@@ -122,6 +123,8 @@ export function createRunSink(options: RunSinkOptions): RunSink {
   /** JSON of the newest `message-metadata` of the current message (null after `start`). */
   let lastMetadata: string | null = null
   let closed = false
+  /** Whether answer text has left the buffer: the first piece goes at once. */
+  let textSent = false
   let persistenceFailed = false
   let mutationDepth = 0
   let delivering = false
@@ -204,7 +207,9 @@ export function createRunSink(options: RunSinkOptions): RunSink {
       bufferBytes = 0
     }
     bufferBytes += Buffer.byteLength(deltaText(chunk), "utf8")
-    if (bufferBytes >= maxBufferBytes) {
+    const firstText = !textSent && chunk.type === "text-delta" && chunk.delta !== ""
+    if (firstText) textSent = true
+    if (firstText || bufferBytes >= maxBufferBytes) {
       flush()
     } else if (timer === null) {
       timer = setTimer(() => {

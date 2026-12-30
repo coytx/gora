@@ -5,6 +5,7 @@ import { useModelsConfigSync } from "./features/settings/models/use-models-confi
 import { ServerProjectDirectoryDialog } from "./components/server-project-directory-dialog"
 import { NewProjectDialog } from "./components/new-project-dialog"
 import { ProjectQuickSettings } from "./features/work-projects/project-quick-settings"
+import { ProjectPublishDialog } from "./features/project-publish/publish-dialog"
 import { Provider as JotaiProvider, useAtom, useAtomValue, useSetAtom } from "jotai"
 import { ThemeProvider, useTheme } from "next-themes"
 import { useEffect, useMemo, useRef, useState } from "react"
@@ -423,6 +424,7 @@ export function App() {
                 <ServerProjectDirectoryDialog />
                 <NewProjectDialog />
                 <ProjectQuickSettings />
+                <ProjectPublishDialog />
                 <MacExecutorSurface />
                 <ThemedToaster />
                 <ConfirmDialogHost />

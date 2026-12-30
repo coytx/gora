@@ -206,6 +206,28 @@ describe("private execution native boundary", () => {
     })
     expect(query.mock.calls[0][0].options).not.toHaveProperty("resume")
   })
+  it("takes Claude's instructions and effort without loosening the policy, and reports tokens and the reason of a failure", async () => {
+    const root = await temporary(),
+      binary = join(root, "claude")
+    await writeFile(binary, "fake test executable")
+    let result: Record<string, unknown> = { subtype: "success", result: "Answer", usage: { input_tokens: 3, cache_read_input_tokens: 40, cache_creation_input_tokens: 7, output_tokens: 9 } }
+    const query = vi.fn((_input: { prompt: string; options: Record<string, unknown> }) => ({
+      async *[Symbol.asyncIterator]() { yield { type: "result", ...result } },
+      close: vi.fn(),
+    }))
+    const adapter = createClaudePrivateAdapter({
+      binary, scope: () => "s", nativeLogRoots: [root], env: () => ({ HOME: root }), query,
+      extraOptions: { systemPrompt: "Write in Russian", effort: "low", tools: ["Bash"], permissionMode: "bypassPermissions", maxTurns: 50 },
+    })
+    const onUsage = vi.fn(), onNativeError = vi.fn()
+    const call = () => adapter.execute({ modelId: "sonnet", prompt: "p", signal: new AbortController().signal, onUsage, onNativeError })
+    expect(await call()).toBe("Answer")
+    expect(onUsage).toHaveBeenCalledWith({ promptTokens: 50, completionTokens: 9 })
+    expect(query.mock.calls[0][0].options).toMatchObject({ systemPrompt: "Write in Russian", effort: "low", tools: [], permissionMode: "dontAsk", maxTurns: 1 })
+    result = { subtype: "success", is_error: true, result: "You've hit your session limit" }
+    await expect(call()).rejects.toThrow("PRIVATE_PROVIDER_FAILED")
+    expect(onNativeError).toHaveBeenCalledWith("You've hit your session limit")
+  })
   it("uses actual ephemeral stdin command, rejects resume and does not admit by a made-up proof", async () => {
     const { adapter, gora, argsPath, persistenceProbe } = await fakeAdapter()
     const attestation = await attestPrivateAdapter({

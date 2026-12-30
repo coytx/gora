@@ -34,7 +34,9 @@ import { getAssetStore } from "../main/lib/assets/service"
 import { closeDatabase, getSqlite } from "../main/lib/db"
 import { startCheckpointer } from "../main/lib/db/checkpointer"
 import { kv } from "../main/lib/db/kv"
-import { recoverInterruptedRunsOnStartup } from "../main/lib/runs/recovery"
+import { recoverRunsOnStartup } from "../main/lib/runs/recovery"
+import { installNativeRunEvents } from "../main/lib/runs/event-log-native"
+import { startNativeTranscripts } from "../main/lib/transcripts/moved"
 import { startDayAnalyticsRunner } from "../main/lib/life/day-analytics"
 import { startWaitingPush } from "../main/lib/push"
 import { startReminderAgentRunner, stopReminderAgentRunner } from "../main/lib/reminders/agent-runs"
@@ -44,6 +46,7 @@ import { createTelegramWebhookHandler } from "./telegram-http"
 import { createPluginOAuthHandler } from "./plugin-oauth-http"
 import { createWhatsAppWebhookHandler } from "./whatsapp-http"
 import { getRunRegistry, RunRegistry, setRunRegistry } from "../main/lib/runs/registry"
+import { sealEngineAdmission } from "../main/lib/runs/engine"
 import { installRuntime } from "../main/runtime"
 import {
   acquireRuntimeLease,
@@ -71,9 +74,10 @@ import { createInviteExchangeHandler } from "./invites"
 import { startEventLoopDelayLog } from "./event-loop-delay"
 import { startHeapWatchdog } from "./heap-watchdog"
 import { registerMemoryProbe } from "./memory-probes"
+import { nativeCore, stopNativeCore, warmNativeCore } from "../main/lib/native"
 import { getAgentProcessSupervisor, startAgentProcessJanitor } from "../main/lib/agent-processes/service"
 import { activeOperations } from "../main/lib/active-ops"
-import { releaseOwnNodeEnv } from "./child-env"
+import { keepSdkDebugOffDisk, releaseOwnNodeEnv } from "./child-env"
 import { initEgressProxy } from "../main/lib/egress-proxy/service"
 import { createServerHttp } from "./http"
 import { webConfigFromEnv } from "./web/web-config"
@@ -89,6 +93,7 @@ import { createModelsHandler } from "./models"
 import { createUpdatesHandler } from "./updates-http"
 import { createServerImageHandler } from "./server-image-http"
 import { createScannerGapsHandler } from "./scanner-gaps-http"
+import { createModelApiHandler } from "./model-api-http"
 import { acceptsScannerGaps } from "../main/lib/structure/scanner-gaps-receiver"
 import { startScannerGapsSender } from "../main/lib/structure/scanner-gaps-upstream"
 import { configureUpdates } from "../main/lib/updates/service"
@@ -102,7 +107,9 @@ import { SqliteVaultStore } from "./vault/store"
 import { configureVaultStore } from "../main/lib/trpc/routers/vault-store"
 import { attachExecutorEndpoint } from "./mac-executor/endpoint"
 import { createExecutorPairingsHandler } from "./mac-executor-http"
-import { SHARED_FILES_IGNORED_DIRECTORIES, startServerSharedFiles } from "./shared-files-runtime"
+import { SHARED_FILES_IGNORED_DIRECTORIES } from "./shared-files-runtime"
+import { startSharedFiles } from "./shared-files-switch"
+import { withNativeDrive } from "./file-manager/native-drive"
 import { createVaultDisclosureService } from "./vault-disclosure/service"
 import { configureVaultDisclosure } from "../main/lib/trpc/routers/vault-disclosure"
 import { createTrustedCapabilityRunResolver } from "../main/lib/runtime-capability-tools/trusted-run"
@@ -125,6 +132,8 @@ import { getFileManager, getServerExecutorEndpoint, setFileManager, setServerExe
 import { tm } from "../main/lib/i18n"
 
 const SHUTDOWN_DEADLINE_MS = 4_000
+/** How long, inside that deadline, the chat turns get to save what they streamed. */
+const ENGINE_SAVE_WAIT_MS = 2_500
 const PROFILE_ID_KEY = "runtime:profile_id"
 /** hub_runtime key of the verified transfer that created this profile (written once, on 2026-10-16). */
 const TRANSFER_ID_KEY = "transfer:id"
@@ -267,6 +276,20 @@ async function startServerResources(profileRoot: string): Promise<void> {
   }
 }
 
+/**
+ * Stops the chat turns; resolves when they have saved. Task and helper runs are left to the domain shutdown: with the
+ * database still open their runners would record an outcome for them.
+ */
+function stopChatTurns(): Promise<unknown> {
+  // As the domain shutdown does a moment later: a queued message must not start a turn in a server that is going.
+  sealEngineAdmission()
+  const registry = getRunRegistry()
+  const turns = registry.listActive().filter((run) => run.target !== "project-task" && run.target !== "subagent")
+  const saved = turns.map((run) => registry.whenFinished(run.id).catch(() => undefined))
+  for (const run of turns) registry.cancel(run.id, "Runtime shutting down")
+  return Promise.all(saved)
+}
+
 async function main(): Promise<void> {
   // Operator subcommand: manage agent tokens next to a running server.
   // Shell side of the heavy-job queue (`gora-slot`, a shim in the agents' PATH runs this).
@@ -290,6 +313,7 @@ async function main(): Promise<void> {
   }
   process.title = "gora-server"
   releaseOwnNodeEnv()
+  keepSdkDebugOffDisk()
   const args = parseArgs(process.argv.slice(2))
 
   mkdirSync(args.profile, { recursive: true, mode: 0o700 })
@@ -326,7 +350,10 @@ async function main(): Promise<void> {
   // running are reconciled before anything can start a new one — reported as
   // interrupted/uncertain, never resumed or replayed.
   setRunRegistry(new RunRegistry({ ownerEpoch: () => lease.epoch, isFenced: () => lease.fenced }))
-  recoverInterruptedRunsOnStartup({ sqlite: () => sqlite, epoch: lease.epoch })
+  // The stores that may live in gora-core (switches `events` and `transcripts`): recovery reads and writes both.
+  const nativeTranscripts = startNativeTranscripts({ db: sqlite })
+  const nativeRunEvents = installNativeRunEvents({ dataDir: host.paths.data })
+  await recoverRunsOnStartup({ sqlite: () => sqlite, epoch: lease.epoch })
 
   const serverId = loadServerId(host.paths.profileRoot)
   const profileId = loadProfileId(sqlite)
@@ -422,7 +449,7 @@ async function main(): Promise<void> {
   const vaultStore = new SqliteVaultStore({ db: sqlite, dataRoot: host.paths.data })
   configureVaultStore(() => vaultStore)
   const filesRoot = process.env.GORA_FILES_ROOT ?? join(host.paths.profileRoot, "..", "files")
-  const sharedFiles = await startServerSharedFiles({
+  const sharedFiles = await startSharedFiles({
     profileRoot: host.paths.profileRoot,
     filesRoot,
     sqlite, helperPath: join(__dirname, "posix-commit.py"),
@@ -439,7 +466,7 @@ async function main(): Promise<void> {
     rootPath: (rootId) => (rootId === "library" || rootId === "workspaces" ? join(filesRoot, rootId) : null),
     log: (message) => console.warn(message),
   })
-  setFileManager(createFileManager({
+  setFileManager(withNativeDrive(createFileManager({
     filesRoot,
     // Getters: the names follow the interface language at call time, not the language at startup.
     roots: [{ id: "library", label: () => tm("srvConnection.roots.library") }, { id: "workspaces", label: () => tm("srvConnection.roots.projects") }],
@@ -468,7 +495,7 @@ async function main(): Promise<void> {
     },
     // Starred/recent marks follow a moved item and leave with a trashed one.
     onRelocate: (from, to) => { try { fileMarks.relocate(from, to) } catch (error) { console.warn(`[server] File marks update failed: ${error instanceof Error ? error.message : String(error)}`) } },
-  }))
+  }), sharedFiles.drive, noteCommit.hiddenPaths))
   // Hourly upkeep: the trash empties items older than 30 days, old versions go.
   const upkeep = () => { try { void getFileManager().maintain().catch(() => {}) } catch { /* shutting down */ } }
   const fileUpkeep = setInterval(upkeep, 3600_000)
@@ -535,7 +562,7 @@ async function main(): Promise<void> {
   const releasesRoot = process.env.GORA_RELEASES_DIR ?? join(host.paths.profileRoot, "releases")
   configureUpdates({ root: releasesRoot, serverVersion: /^\d+\.\d+\.\d+/.exec(host.version)?.[0] ?? "0.0.0" })
   const http = createServerHttp({
-    router: createServerRouter({ registry, members, web: webService, inviteConnection: () => { const info = pairConnectionInfo(); return info ? { host: info.host, sshPort: info.sshPort, hostFingerprint: info.hostFingerprint } : null }, agentTokens, lockedAssistantTokens, health, events: runtime.events, transferId: () => loadTransferId(sqlite), sessions: () => liveTransport }),
+    router: createServerRouter({ registry, members, web: webService, modelApiUrls: webConfig.origins.map((origin) => `${origin}/v1`), inviteConnection: () => { const info = pairConnectionInfo(); return info ? { host: info.host, sshPort: info.sshPort, hostFingerprint: info.hostFingerprint } : null }, agentTokens, lockedAssistantTokens, health, events: runtime.events, transferId: () => loadTransferId(sqlite), sessions: () => liveTransport }),
     registry,
     agentTokens,
     lockedAssistantTokens,
@@ -579,6 +606,7 @@ async function main(): Promise<void> {
     pluginOauth: createPluginOAuthHandler({ clientIp: (req) => webService?.clientIp(req) ?? req.socket.remoteAddress ?? "?" }),
     whatsappHook: createWhatsAppWebhookHandler(),
     scannerGaps: acceptsScannerGaps() ? createScannerGapsHandler() : undefined,
+    modelApi: createModelApiHandler({ tokens: agentTokens, sqlite }),
     // Speech: transcribe / synthesize for phones (also over the lock screen).
     voice: createVoiceHandler({ service: getVoiceService }),
     voiceStream: createVoiceStreamHandler({ service: getVoiceService, settings: () => withDeploymentDefaults(readVoiceSettings(sqlite)) }),
@@ -666,19 +694,22 @@ async function main(): Promise<void> {
       await disclosure.close()
       configureVaultDisclosure(() => undefined)
       clearInterval(fileUpkeep)
-      sharedFiles.stop()
+      await sharedFiles.stop()
       setSharedFileIndex(undefined)
       setFileManager(undefined)
       setServerExecutorEndpoint(undefined)
       await executorEndpoint.close()
       webService?.stop()
       await http.close()
+      // Chat turns are stopped while the database is open and their agents still answer: what they streamed is saved.
+      const turnsSaved = Promise.race([stopChatTurns(), new Promise<void>((resolve) => setTimeout(resolve, ENGINE_SAVE_WAIT_MS))])
       // Dev servers and watchers agents left running go with the server (their groups outlive it otherwise).
       await getAgentProcessSupervisor().stopAll().catch((error) => console.warn("[server] agent process cleanup failed:", error))
       preview.close()
       await previewRunner.dispose()
+      await turnsSaved
       // Same ordering as the desktop: abort streams, then stop services.
-      await stopDomainRuntime()
+      await stopDomainRuntime({ keepNativeCore: true })
       await runtime.lifecycle.runShutdownSteps()
     })()
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined
@@ -690,6 +721,13 @@ async function main(): Promise<void> {
     })
     try {
       await Promise.race([teardown, deadline])
+      // What the chats wrote reaches gora-core before it is stopped; writes it cannot take now wait in agents.db.
+      await Promise.race([
+        nativeRunEvents.flushed().then(() => nativeTranscripts.stop()).catch((error) => console.warn("[server] could not finish writing to gora-core:", error)),
+        new Promise<void>((resolve) => setTimeout(resolve, 8_000).unref?.()),
+      ])
+      nativeRunEvents.stop()
+      await stopNativeCore().catch(() => undefined)
     } finally {
       if (deadlineTimer) clearTimeout(deadlineTimer)
       lease.release()
@@ -749,6 +787,8 @@ async function main(): Promise<void> {
   // Heap in use every few minutes, and a warning naming what is running when it passes 75% of the limit (logging only).
   registerMemoryProbe("active runs: event bytes persisted", () => getRunRegistry().activeEventBytes(), "bytes")
   registerMemoryProbe("active runs", () => getRunRegistry().listActive().length)
+  registerMemoryProbe("gora-core (resident)", () => nativeCore().memoryBytes(), "bytes")
+  void warmNativeCore()
   startHeapWatchdog({
     describeOperations: () => {
       const running = getRunRegistry().listActive()

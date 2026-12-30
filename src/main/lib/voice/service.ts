@@ -23,6 +23,7 @@ import {
 import { isOpenAiCompatible, openAiCompatibleSpeech } from "./openai-compatible"
 import { readVoiceSettings as readStoredVoiceSettings, withDeploymentDefaults, type AsrEngine, type TtsEngine, type VoiceSettings } from "./settings"
 import { toSpeakable } from "./speakable"
+import { tinyAsrUrl } from "./tinyasr"
 import { applyAliases, buildVocabulary, listUserVocabulary } from "./vocabulary"
 import { calibrateWithNative, mergePartial, scorePronunciation, type PronunciationResult } from "./pronunciation"
 import { recordAttempt, rememberAttempt, reserveAttempt } from "./pronunciation-log"
@@ -130,7 +131,8 @@ const hasTts = (engine: TtsEngine, keys: VoiceKeys, settings: VoiceSettings) => 
 /** The engines to try, in order: the chosen one first, then the rest that are configured. */
 export function asrOrder(settings: VoiceSettings, keys: VoiceKeys): AsrEngine[] {
   const available = ASR_PREFERENCE.filter((engine) => hasAsr(engine, keys, settings))
-  if (settings.asrEngine === "auto") return available
+  // TinyASR answers in tens of milliseconds on the owner's own server: with it nothing has to go to a paid service.
+  if (settings.asrEngine === "auto") return tinyAsrUrl() && available.includes("local") ? ["local", ...available.filter((e) => e !== "local")] : available
   return available.includes(settings.asrEngine) ? [settings.asrEngine, ...available.filter((e) => e !== settings.asrEngine)] : available
 }
 
@@ -422,6 +424,13 @@ export function createVoiceService(deps: VoiceServiceDeps) {
       const done = await Promise.race([entry.job, new Promise<"wait">((resolve) => setTimeout(() => resolve("wait"), Math.max(0, Math.min(waitMs, 20_000))))])
       if (done === "wait") return { pronunciationId: id, pending: true as const }
       return done
+    },
+
+    /** What live dictation needs of the owner's «Словарь»: the words to expect, and the known mis-hearings put right. */
+    ownerWords(hints?: string[]): { vocabulary: string[]; fix: (text: string) => string } {
+      const sqlite = deps.sqlite()
+      const terms = listUserVocabulary(sqlite)
+      return { vocabulary: buildVocabulary(sqlite, { hints }), fix: (text) => applyAliases(text, terms) }
     },
 
     async transcribe(input: { audio: Buffer; mimeType: string; language?: string; hints?: string[]; signal?: AbortSignal }): Promise<TranscribeResult & { latencyMs: number; vocabularySize: number }> {

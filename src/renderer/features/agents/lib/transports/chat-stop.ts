@@ -7,6 +7,19 @@ function isStoppable(transport: unknown): transport is StoppableTransport {
   return typeof (transport as Partial<StoppableTransport> | null)?.stopViewer === "function"
 }
 
+const intents = new Map<string, boolean>()
+
+/**
+ * A Stop that says why, for `runs.cancel` (the main chat's helpers): `keepHelpers` true when a message takes the turn's
+ * place, false for the owner's Stop. `stop` aborts the stream before it first yields, so the intent is read right there.
+ */
+export function stopKeepingHelpers(subChatId: string, keepHelpers: boolean, stop: () => Promise<void>): Promise<void> {
+  intents.set(subChatId, keepHelpers)
+  try { return stop() } finally { intents.delete(subChatId) }
+}
+
+export const stopIntent = (subChatId: string): boolean | undefined => intents.get(subChatId)
+
 /**
  * Route the Chat's Stop through its transport as well.
  *

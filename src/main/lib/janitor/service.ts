@@ -7,9 +7,11 @@
  * one. Nothing here deletes by a path it did not first prove safe (policy.isSafe*), and a dry run performs no effect at all.
  */
 import { execFile } from "node:child_process"
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import * as fsp from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
+import { removeTree, scanArtifact as nativeScanArtifact } from "../native/jobs"
 import type { KvSqlite } from "../db/kv"
 import { getJson, setJson } from "../db/kv"
 import { readProcessTable, type ProcInfo } from "../agent-processes/proc"
@@ -70,6 +72,8 @@ export interface DockerDaemon {
   agents: boolean
 }
 
+type Awaitable<T> = T | Promise<T>
+
 export interface JanitorDeps {
   now(): number
   settings(): JanitorSettings
@@ -84,11 +88,14 @@ export interface JanitorDeps {
   size(path: string): Promise<{ bytes: number; partial: boolean }>
   /** Newest mtime and total bytes of an artifact folder. */
   scanArtifact(path: string): Promise<{ newestAt: number; bytes: number }>
-  readdir(path: string): string[]
-  isDir(path: string): boolean
-  isSymlink(path: string): boolean
-  exists(path: string): boolean
-  rm(path: string): void
+  // Asked of the disk without holding the main thread: the 5-minute sweep looks into every worktree, and on a cold,
+  // busy disk that once stood the whole server still for 18 s.
+  readdir(path: string): Awaitable<string[]>
+  isDir(path: string): Awaitable<boolean>
+  isSymlink(path: string): Awaitable<boolean>
+  exists(path: string): Awaitable<boolean>
+  /** Must not hold the event loop: a tree of 100k files takes minutes on a spinning disk. */
+  rm(path: string): void | Promise<void>
   processes(): ProcInfo[]
   pid1(): string
   signal(pid: number, sig: NodeJS.Signals): void
@@ -145,8 +152,20 @@ export function loadChatRows(sqlite: KvSqlite): ChatRow[] {
     .all() as ChatRow[]
 }
 
+/** Those of the folders with `.gora/keep-running` in them; a few at a time, the disk is shared with everything else. */
+async function keptWorktrees(paths: readonly string[], deps: Pick<JanitorDeps, "exists">): Promise<Set<string>> {
+  const queue = [...new Set(paths)]
+  const kept = new Set<string>()
+  const worker = async (): Promise<void> => {
+    for (let path = queue.shift(); path; path = queue.shift()) if (await deps.exists(join(path, ".gora", "keep-running"))) kept.add(path)
+  }
+  await Promise.all(Array.from({ length: 4 }, worker))
+  return kept
+}
+
 /** Task scopes for container attribution: only chats with a worktree under the worktrees root (never a project's main folder). */
-export function buildScopes(rows: readonly ChatRow[], deps: Pick<JanitorDeps, "worktreesRoot" | "exists" | "activeChatIds">): TaskScope[] {
+export async function buildScopes(rows: readonly ChatRow[], deps: Pick<JanitorDeps, "worktreesRoot" | "exists" | "activeChatIds">): Promise<TaskScope[]> {
+  const kept = await keptWorktrees(rows.flatMap((row) => row.worktreePath?.startsWith(`${deps.worktreesRoot}/`) ? [row.worktreePath] : []), deps)
   const active = deps.activeChatIds()
   return rows.map((row): TaskScope => {
     const underRoot = row.worktreePath !== null && row.worktreePath.startsWith(`${deps.worktreesRoot}/`)
@@ -160,7 +179,7 @@ export function buildScopes(rows: readonly ChatRow[], deps: Pick<JanitorDeps, "w
       ended,
       active: row.hasRun > 0 || active.has(row.chatId),
       lastActivityAt: row.lastAt,
-      keep: Boolean(wt && deps.exists(join(wt, ".gora", "keep-running"))),
+      keep: Boolean(wt && kept.has(wt)),
     }
   })
 }
@@ -206,7 +225,7 @@ function ownerOf(scope: { taskId?: string | null; chatId?: string | null; runId?
 }
 
 async function sweepContainers(deps: JanitorDeps, settings: JanitorSettings, rows: readonly ChatRow[], dryRun: boolean, actions: JanitorAction[]): Promise<void> {
-  const scopes = buildScopes(rows, deps)
+  const scopes = await buildScopes(rows, deps)
   for (const daemon of deps.daemons().filter((d) => d.agents)) {
     const containers = await listJContainers(deps, daemon)
     for (const container of containers) {
@@ -298,18 +317,18 @@ async function sweepLocalModel(deps: JanitorDeps, settings: JanitorSettings, dry
 async function regenerableFolders(deps: JanitorDeps, path: string): Promise<string[]> {
   const found: string[] = []
   const candidates: string[] = []
-  const scan = (dir: string, depth: number) => {
+  const scan = async (dir: string, depth: number): Promise<void> => {
     let names: string[] = []
-    try { names = deps.readdir(dir) } catch { return }
+    try { names = await deps.readdir(dir) } catch { return }
     for (const name of names) {
       const full = join(dir, name)
       if (isRegenerableName(name)) candidates.push(full)
-      else if (depth === 0 && !name.startsWith(".") && name !== "node_modules" && deps.isDir(full) && !deps.isSymlink(full)) scan(full, 1)
+      else if (depth === 0 && !name.startsWith(".") && name !== "node_modules" && await deps.isDir(full) && !await deps.isSymlink(full)) await scan(full, 1)
     }
   }
-  scan(path, 0)
+  await scan(path, 0)
   for (const full of candidates) {
-    if (!deps.isSymlink(full) && !deps.isDir(full)) continue
+    if (!await deps.isSymlink(full) && !await deps.isDir(full)) continue
     const rel = full.slice(path.length + 1)
     // Only what git itself ignores: a tracked `dist` or `build` is somebody's source.
     try { await deps.git(path, ["check-ignore", "-q", "--", rel]); found.push(full) } catch { /* not ignored (or not checkable): kept */ }
@@ -328,19 +347,25 @@ export const WORKTREE_CONCURRENCY = 4
 export const WORKTREE_BUDGET_MS = Number(process.env.GORA_JANITOR_WORKTREE_BUDGET_MS) || 45 * 60_000
 
 async function sweepWorktrees(deps: JanitorDeps, settings: JanitorSettings, rows: readonly ChatRow[], dryRun: boolean, actions: JanitorAction[]): Promise<void> {
-  const selection = selectWorktrees(worktreeRowsOf(rows, deps), { now: deps.now(), idleDays: settings.worktreeIdleDays, worktreesRoot: deps.worktreesRoot, keep: (path) => deps.exists(join(path, ".gora", "keep-running")) })
+  const worktreeRows = worktreeRowsOf(rows, deps)
+  const waiting = deps.waitingResultChatIds()
+  // The folder itself goes only when no chat on it can run again as it is (all archived or deleted: a later turn would
+  // get a missing cwd) and none has a result waiting to be added to the site (that needs the folder).
+  const removable = (path: string) => worktreeRows.every((r) => r.path !== path || (r.archived && !waiting.has(r.chatId)))
+  const kept = await keptWorktrees(worktreeRows.map((row) => row.path), deps)
+  const selection = selectWorktrees(worktreeRows, { now: deps.now(), idleDays: settings.worktreeIdleDays, worktreesRoot: deps.worktreesRoot, keep: (path) => kept.has(path) })
   const projects = [...new Set(rows.map((r) => r.projectPath).filter(Boolean))]
   const handle = async (row: WorktreeRow): Promise<void> => {
     const owner = { chatId: row.chatId, projectId: row.projectId }
     // Re-prove everything about the path right before touching it.
-    if (!isSafeWorktreePath(row.path, deps.worktreesRoot, projects) || !deps.exists(row.path) || deps.isSymlink(row.path)) return
-    if (deps.isDir(join(row.path, ".git"))) return // a full clone, not a worktree
+    if (!isSafeWorktreePath(row.path, deps.worktreesRoot, projects) || !await deps.exists(row.path) || await deps.isSymlink(row.path)) return
+    if (await deps.isDir(join(row.path, ".git"))) return // a full clone, not a worktree
     let clean: boolean
     try { clean = await worktreeIsClean(deps, row.path) } catch (error) {
       actions.push({ area: "worktrees", kind: "note", target: row.path, reason: `git unreadable: ${message(error)}`, bytes: 0, owner })
       return
     }
-    if (clean) {
+    if (clean && removable(row.path)) {
       const size = await deps.size(row.path)
       const action: JanitorAction = { area: "worktrees", kind: "remove", target: row.path, reason: `finished task, idle ${Math.floor((deps.now() - row.lastActivityAt) / DAY_MS)} days, git clean`, bytes: size.bytes, approx: size.partial, owner }
       actions.push(action)
@@ -349,15 +374,17 @@ async function sweepWorktrees(deps: JanitorDeps, settings: JanitorSettings, rows
         // Only after the status above showed nothing but Gora's own `.gora/` folder: --force is needed for that folder and for ignored files.
         await deps.git(row.projectPath, ["worktree", "remove", "--force", row.path])
         await deps.git(row.projectPath, ["worktree", "prune"]).catch(() => "")
+        // As the archive does: the branch stays, the chats stop pointing at a folder that is gone.
+        deps.sqlite().prepare("UPDATE chats SET worktree_path = NULL WHERE worktree_path = ?").run(row.path)
         action.done = true
       } catch (error) { action.error = message(error); action.bytes = 0 }
     } else {
       for (const folder of await regenerableFolders(deps, row.path)) {
         const size = await deps.size(folder)
-        const action: JanitorAction = { area: "worktrees", kind: "strip", target: folder, reason: "dirty worktree of a finished task: regenerable folder only", bytes: size.bytes, approx: size.partial, owner }
+        const action: JanitorAction = { area: "worktrees", kind: "strip", target: folder, reason: `${clean ? "worktree still in use" : "dirty worktree"} of a finished task: regenerable folder only`, bytes: size.bytes, approx: size.partial, owner }
         actions.push(action)
         if (dryRun) continue
-        try { deps.rm(folder); action.done = true } catch (error) { action.error = message(error); action.bytes = 0 }
+        try { await deps.rm(folder); action.done = true } catch (error) { action.error = message(error); action.bytes = 0 }
       }
     }
   }
@@ -376,29 +403,29 @@ async function sweepWorktrees(deps: JanitorDeps, settings: JanitorSettings, rows
 }
 
 async function sweepArtifacts(deps: JanitorDeps, settings: JanitorSettings, dryRun: boolean, actions: JanitorAction[]): Promise<void> {
-  if (!deps.exists(deps.artifactsRoot)) return
+  if (!await deps.exists(deps.artifactsRoot)) return
   const entries: ArtifactEntry[] = []
-  for (const project of safeList(deps, deps.artifactsRoot)) {
+  for (const project of await safeList(deps, deps.artifactsRoot)) {
     const projectDir = join(deps.artifactsRoot, project)
-    if (deps.isSymlink(projectDir) || !deps.isDir(projectDir)) continue
-    for (const chat of safeList(deps, projectDir)) {
+    if (await deps.isSymlink(projectDir) || !await deps.isDir(projectDir)) continue
+    for (const chat of await safeList(deps, projectDir)) {
       const path = join(projectDir, chat)
-      if (deps.isSymlink(path) || !deps.isDir(path)) continue
+      if (await deps.isSymlink(path) || !await deps.isDir(path)) continue
       const scan = await deps.scanArtifact(path)
       entries.push({ path, chatId: chat, newestAt: scan.newestAt, bytes: scan.bytes })
     }
   }
   const selection = selectArtifacts(entries, { now: deps.now(), days: settings.artifactDays, artifactsRoot: deps.artifactsRoot, linkedChatIds: linkedArtifactChats(deps.sqlite(), deps.waitingResultChatIds()) })
   for (const entry of selection.due) {
-    if (!isSafeArtifactPath(entry.path, deps.artifactsRoot) || deps.isSymlink(entry.path)) continue
+    if (!isSafeArtifactPath(entry.path, deps.artifactsRoot) || await deps.isSymlink(entry.path)) continue
     const action: JanitorAction = { area: "artifacts", kind: "remove", target: entry.path, reason: `older than ${settings.artifactDays} days`, bytes: entry.bytes, owner: { chatId: entry.chatId, projectId: basename(dirname(entry.path)) } }
     actions.push(action)
     if (dryRun) continue
-    try { deps.rm(entry.path); action.done = true } catch (error) { action.error = message(error); action.bytes = 0 }
+    try { await deps.rm(entry.path); action.done = true } catch (error) { action.error = message(error); action.bytes = 0 }
   }
 }
 
-const safeList = (deps: Pick<JanitorDeps, "readdir">, path: string): string[] => { try { return deps.readdir(path) } catch { return [] } }
+const safeList = async (deps: Pick<JanitorDeps, "readdir">, path: string): Promise<string[]> => { try { return await deps.readdir(path) } catch { return [] } }
 
 /** `docker system df`: bytes reclaimable per kind, as docker prints them. */
 export function parseReclaimable(text: string): number {
@@ -441,14 +468,14 @@ async function sweepDocker(deps: JanitorDeps, settings: JanitorSettings, dryRun:
 
 async function sweepCaches(deps: JanitorDeps, settings: JanitorSettings, dryRun: boolean, actions: JanitorAction[]): Promise<void> {
   for (const dir of cacheDirsOf(deps.agentHome)) {
-    if (!deps.exists(dir) || deps.isSymlink(dir)) continue
+    if (!await deps.exists(dir) || await deps.isSymlink(dir)) continue
     const size = await deps.size(dir)
     if (!overCap(size.bytes, settings.cacheCapGb)) continue
     const action: JanitorAction = { area: "caches", kind: "clear", target: dir, reason: `over ${settings.cacheCapGb} GB cap`, bytes: size.bytes, approx: size.partial }
     actions.push(action)
     if (dryRun) continue
     try {
-      for (const name of deps.readdir(dir)) deps.rm(join(dir, name))
+      for (const name of await deps.readdir(dir)) await deps.rm(join(dir, name))
       action.done = true
     } catch (error) { action.error = message(error); action.bytes = 0 }
   }
@@ -551,29 +578,36 @@ export function realDeps(overrides: Partial<JanitorDeps> & { sqlite?: () => KvSq
         return { bytes: 0, partial: true }
       }
     },
-    scanArtifact: async (path) => {
+    scanArtifact: (path) => nativeScanArtifact(path, async () => {
       let newest = 0
       let bytes = 0
       let seen = 0
-      const walk = (dir: string) => {
-        for (const name of readdirSync(dir)) {
+      // Off the main thread call by call: the whole artifacts tree is walked in one pass.
+      const walk = async (dir: string): Promise<void> => {
+        for (const name of await fsp.readdir(dir)) {
           if (++seen > 50_000) return
           const full = join(dir, name)
-          const st = lstatSync(full)
+          // A file removed while we walk is skipped: it must not cut the scan short and make the folder look older.
+          const st = await fsp.lstat(full).catch(() => null)
+          if (!st) continue
           newest = Math.max(newest, st.mtimeMs)
-          if (st.isDirectory()) walk(full)
+          if (st.isDirectory()) await walk(full)
           else bytes += st.size
         }
       }
-      try { newest = Math.max(newest, lstatSync(path).mtimeMs); walk(path) } catch { /* partial scan */ }
+      try { newest = Math.max(newest, (await fsp.lstat(path)).mtimeMs); await walk(path) } catch { /* partial scan */ }
       return { newestAt: newest, bytes }
-    },
-    readdir: (path) => readdirSync(path),
-    isDir: (path) => { try { return lstatSync(path).isDirectory() } catch { return false } },
-    isSymlink: (path) => { try { return lstatSync(path).isSymbolicLink() } catch { return false } },
-    exists: (path) => existsSync(path),
+    }),
+    readdir: (path) => fsp.readdir(path),
+    isDir: async (path) => (await fsp.lstat(path).catch(() => null))?.isDirectory() ?? false,
+    isSymlink: async (path) => (await fsp.lstat(path).catch(() => null))?.isSymbolicLink() ?? false,
+    exists: (path) => fsp.access(path).then(() => true, () => false),
     // A symlink is unlinked, never followed; a folder goes recursively without following links.
-    rm: (path) => { const st = lstatSync(path); if (st.isSymbolicLink()) unlinkSync(path); else rmSync(path, { recursive: true, force: true }) },
+    rm: async (path) => {
+      const st = await fsp.lstat(path)
+      // `force`: after an interrupted delete of the sidecar some or all of it is gone already
+      await removeTree(path, () => fsp.rm(path, { recursive: !st.isSymbolicLink(), force: true }))
+    },
     processes: () => readProcessTable(),
     pid1: () => { try { return readFileSync("/proc/1/cmdline", "utf8").split("\0").filter(Boolean).join(" ") } catch { return "" } },
     signal: (pid, sig) => process.kill(pid, sig),

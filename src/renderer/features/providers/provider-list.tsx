@@ -16,8 +16,8 @@ import { cn } from "../../lib/utils"
 import { settingsRouteAtom } from "../settings/settings-state"
 import { SettingsDisclosure, SettingsSection } from "../settings/settings-layout"
 import { LimitsPage } from "../limits/limits-page"
+import { AgentSpendSection } from "../settings/agent-toolsets/agent-spend-section"
 import { ClaudeCodeCard } from "./claude-code-card"
-import { GithubCard } from "./github-card"
 import { AcpAgentsCard } from "./acp-agents-card"
 import { AddProviderDialog } from "./add-provider-dialog"
 import { ProviderStatus } from "./provider-card"
@@ -133,9 +133,9 @@ export function ProvidersPage({ anchor }: { anchor?: string }) {
     </SettingsSection>
 
     <LimitsPage title={t("providersPage.limitsTitle")} />
+    <AgentSpendSection />
 
     <ClaudeCodeCard />
-    <GithubCard />
     <AcpAgentsCard />
 
     <SettingsDisclosure id="advanced" title={t("providersPage.advancedTitle")} description={t("providersPage.advancedDescription")} open={anchor === "advanced" || anchor === "acp"}>

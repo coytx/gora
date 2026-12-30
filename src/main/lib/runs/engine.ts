@@ -31,6 +31,7 @@ import { chats, contentSpaces, getDatabase, getSqlite, isDatabaseOpen, projects,
 import { createRollbackStash } from "../git/stash"
 import { documentTurnPrompt, isDocumentChat } from "../life/document-chat"
 import { planHubSessionRotation, type HubSessionRotation } from "../life/hub-session-rotation"
+import { handoffSpillFor, olderHistoryPointer } from "../engines/handoff"
 import { extractAssistantText, prepareHubContext, prepareHubContextAsync, runHubPostTurn } from "../life/hub-turn"
 import { isLockedTurn, LOCKED_UNSUPPORTED_MESSAGE } from "../life/locked-turn"
 import { isHubChat } from "../life/mcp-server"
@@ -43,11 +44,12 @@ import { createLogger, type Logger } from "../log"
 import { getProviderCredentialService } from "../provider-credentials"
 import { isLessonSubChat } from "../voice/english-lesson"
 import { publishPersistedWorkspaceTurn, resolveWorkspaceEngineContext } from "../workspace-intelligence/engine-runtime"
-import { appendSubChatMessages } from "../workspace-intelligence/sub-chat-messages"
+import { transcripts, transcriptsSync } from "../transcripts/store"
 import { pendingServiceJobContext } from "../service-jobs"
 import { pendingStudioContext } from "../agent-toolsets/context"
 import { appendServiceJobContext } from "../../../shared/service-jobs"
-import { insertInterruptedAnswer, markInterrupted, rebuildAnswerFromRunEvents } from "./interrupted-turn"
+import { insertInterruptedAnswer, markInterrupted, loadAnswerFromRunEvents } from "./interrupted-turn"
+import { andThen } from "./event-log"
 import type { WorkspaceTurnEngine } from "../workspace-intelligence/turn-events"
 import {
   getRunRegistry,
@@ -144,7 +146,9 @@ export interface PrepareContext {
 export interface HubTurnContext {
   systemPrompt: string
   mode?: { id: string; name: string; systemPrompt?: string | null } | null
-  /** The parts the system prompt was built from (ACP engines re-send what changed per turn). */
+  /** Home only: the last exchanges for a session that was started over, when the engine puts them in the message. */
+  carryOver?: string | null
+  /** The parts the system prompt was built from (Claude and ACP engines send what changed with the turn). */
   digest?: { habitsDue?: Array<{ name: string }>; diaryStreak?: number; followUpsDue?: Array<{ name: string }> } | null
   evoBlock?: string | null
   graphHints?: string | null
@@ -260,6 +264,12 @@ export interface EngineAdapter<I extends EngineTurnInput = EngineTurnInput, P = 
   cwdSource: "client" | "chat"
   /** Only engines that can be restricted to the lock-screen tools accept locked hub turns. */
   supportsLockedTurns: boolean
+  /**
+   * Home: whether this turn may start the agent's session over once it has grown too large
+   * (life/hub-session-rotation), and where the fresh session reads the last exchanges. Absent or
+   * null: the turn resumes as ever.
+   */
+  hubRotation?(input: I): "system-prompt" | "message" | null
   /** Engine label of the published workspace turn; null when the engine never publishes one. */
   workspaceEngine: WorkspaceTurnEngine | null | ((input: I) => WorkspaceTurnEngine | null)
   /** Before acceptance: availability, secrets, model resolution. A throw persists nothing. */
@@ -463,10 +473,19 @@ async function prepareHubContextSafely(input: { chatId: string; userMessage: str
   }
 }
 
-function rotateHubSessionSafely(history: () => any[], provider: string, turnLog: Logger): HubSessionRotation | null {
+/** `pointerFor`: the sub-chat whose fresh session is also told where the earlier messages can be read. */
+function rotateHubSessionSafely(history: () => any[], provider: string, pointerFor: string | null, turnLog: Logger): HubSessionRotation | null {
   try {
-    const rotation = planHubSessionRotation({ history: history(), provider })
-    if (rotation) turnLog.info(`hub agent session ${rotation.sessionId.slice(-8)} holds ~${Math.round(rotation.chars / 1000)}k characters: starting a fresh one`)
+    const messages = history()
+    const rotation = planHubSessionRotation({
+      history: messages,
+      provider,
+      ...(pointerFor ? { older: (before) => olderHistoryPointer(messages, before as any[], handoffSpillFor(pointerFor)) } : {}),
+    })
+    if (rotation) {
+      const size = rotation.tokens !== undefined ? `${Math.round(rotation.tokens / 1000)}k tokens` : `${Math.round(rotation.chars / 1000)}k characters`
+      turnLog.info(`hub agent session ${rotation.sessionId.slice(-8)} holds ~${size}: starting a fresh one`)
+    }
     return rotation
   } catch (error) {
     // Never fail a turn over an optimisation: the old session is resumed.
@@ -660,9 +679,11 @@ export async function startEngineRun<I extends EngineTurnInput, P>(
       answer.closed = true
       if (!isDatabaseOpen() || getSqlite() !== database) return
       const runId = registry.findByClientMessageId(input.subChatId, clientMessageId)?.id
-      const rebuilt = runId ? rebuildAnswerFromRunEvents(database, runId) : null
-      if (!rebuilt) return
-      insertInterruptedAnswer(database, { subChatId: input.subChatId, userMessageId: answer.userMessageId, message: markInterrupted(rebuilt) })
+      if (!runId) return
+      return andThen(loadAnswerFromRunEvents(database, runId), (rebuilt) => {
+        if (!rebuilt || !isDatabaseOpen() || getSqlite() !== database) return
+        insertInterruptedAnswer(database, { subChatId: input.subChatId, userMessageId: answer.userMessageId, message: markInterrupted(rebuilt) })
+      })
     },
   })
   // A resend that reattached to an accepted run never carries the lines
@@ -770,7 +791,7 @@ async function runTurn<I extends EngineTurnInput, P>(adapter: EngineAdapter<I, P
     log: turnLog,
     transcript: () => {
       if (transcriptMemo) return transcriptMemo
-      const row = getDatabase().select().from(subChats).where(eq(subChats.id, input.subChatId)).get()
+      const row = transcriptsSync().row(input.subChatId)
       if (!row) throw new Error("Sub-chat not found")
       let messages: any[] = []
       try {
@@ -832,12 +853,13 @@ async function runTurn<I extends EngineTurnInput, P>(adapter: EngineAdapter<I, P
       }
       message = await withDeliverablePaths(input.chatId, message, turnLog)
       if (options.aborted) message = markInterrupted(message)
-      const appended = appendSubChatMessages(sqlite, {
+      const { appended } = await transcripts(sqlite).append({
         subChatId: input.subChatId,
         messages: [message],
         returnMessages: false,
+        releaseStreamId: run.runId,
         ...(options.sessionId !== undefined ? { sessionId: options.sessionId } : {}),
-      }).appended
+      })
       getDatabase().update(chats).set({ updatedAt: new Date() }).where(eq(chats.id, input.chatId)).run()
       if (appended === 0) return { persisted: false, interrupted: false }
       context.answer.saved = true
@@ -855,7 +877,6 @@ async function runTurn<I extends EngineTurnInput, P>(adapter: EngineAdapter<I, P
           successful: options.successful,
           aborted: options.aborted ?? run.signal.aborted,
           isHub: scope.hub || scope.document,
-          database: sqlite,
         })
       }
       if (options.checkpoint && scope.cwd) await createRollbackStash(scope.cwd, options.checkpoint)
@@ -878,14 +899,17 @@ async function runTurn<I extends EngineTurnInput, P>(adapter: EngineAdapter<I, P
     },
   }
   if (context.serviceJobContext) turn.input = { ...turn.input, prompt: appendServiceJobContext(turn.input.prompt, context.serviceJobContext) }
-  // The Home chat's ACP agent session is started over once it has grown too
-  // large to answer quickly (life/hub-session-rotation): the adapter gets
-  // `forceNewSession`, and the fresh session's system prompt the last exchanges.
-  if (hub && adapter.id === "acp" && !input.forceNewSession) {
-    const rotation = rotateHubSessionSafely(() => turn.transcript().history, provider, turnLog)
+  // The Home chat's agent session is started over once it has grown too large
+  // to answer quickly (life/hub-session-rotation): the adapter gets
+  // `forceNewSession`, and the fresh session the last exchanges.
+  const rotates = hub && !input.forceNewSession ? adapter.hubRotation?.(turn.input) : null
+  if (hub && rotates) {
+    const rotation = rotateHubSessionSafely(() => turn.transcript().history, provider, rotates === "message" ? input.subChatId : null, turnLog)
     if (rotation) {
-      turn.input = { ...input, forceNewSession: true }
-      if (rotation.carryOver) hub.systemPrompt = `${hub.systemPrompt}\n\n${rotation.carryOver}`
+      // `turn.input`, not `input`: it may carry the lines added above.
+      turn.input = { ...turn.input, forceNewSession: true }
+      if (rotates === "message") hub.carryOver = rotation.carryOver
+      else if (rotation.carryOver) hub.systemPrompt = `${hub.systemPrompt}\n\n${rotation.carryOver}`
     }
   }
   // Demo mode: every engine is the canned one (checked again at execution, so

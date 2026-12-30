@@ -27,6 +27,7 @@ export const studioEngines: Messages<typeof source> = {
     transcript: "transcription",
   },
   engine: {
+    tinyasr: { name: "TinyASR", text: "Fast transcription of recordings and dictation. Runs on the server's processor." },
     "voice-server": { name: "Voice server", text: "Recognition and speech that already work for dictation." },
     speaches: { name: "Speech and transcription", text: "Whisper for transcription and voices for reading aloud. Runs on the server's processor." },
     sdcpp: { name: "Images", text: "Stable Diffusion and FLUX on the server's processor. One image takes minutes." },
@@ -69,6 +70,7 @@ export const studioEngines: Messages<typeof source> = {
   },
   noneReady: "No local engine is ready right now",
   model: {
+    tinyasr: "Very fast: an hour of recording in a couple of minutes. Russian, English, Ukrainian and dozens of other languages.",
     "faster-whisper-large-v3-turbo-ct2": "The most accurate transcription, good with Russian. About 10 minutes per hour of recording on the server.",
     "faster-whisper-small": "Faster and lighter, a bit less accurate. For drafts.",
     "faster-whisper-base": "The fastest and roughest. For a quick look at a recording.",

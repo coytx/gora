@@ -22,6 +22,7 @@ import {
   hotkeyStringToKeys,
   getResolvedHotkey,
   isCustomHotkey,
+  isRemappable,
   normalizeHotkey,
   getShortcutAction,
   type ShortcutAction,
@@ -159,7 +160,7 @@ function ShortcutRow({ action, config, ctrlTabTarget, isRecording, currentKeys, 
     <SettingsRow label={action.label} description={conflictMessage ?? (isRecording ? t("settingsGeneral.keyboardTab.recordingHint") : (action.isDynamic && action.dynamicDescription) || undefined)} data-shortcut-id={action.id}>
       <span className="flex items-center gap-1">
         {isCustom && !isRecording && <IconAction label={t("settingsGeneral.keyboardTab.resetToDefault")} onClick={onReset}><RotateCcw aria-hidden="true" className="h-4 w-4" /></IconAction>}
-        <button
+        {!isRemappable(action.id) ? <span className="settings-hotkey-recorder" data-fixed="true" title={t("settingsGeneral.keyboardTab.fixed")}>{content}</span> : <button
           type="button"
           onClick={onStartRecording}
           className="settings-hotkey-recorder"
@@ -168,7 +169,7 @@ function ShortcutRow({ action, config, ctrlTabTarget, isRecording, currentKeys, 
           aria-label={`${t("settingsGeneral.keyboardTab.recordAria")}: ${action.label}`}
         >
           {content}
-        </button>
+        </button>}
       </span>
     </SettingsRow>
   )

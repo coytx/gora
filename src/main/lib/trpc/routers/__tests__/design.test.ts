@@ -19,6 +19,7 @@ vi.mock("../../../device-file-scope", () => ({ assertDevicePath: () => undefined
 import { AGENT_SCOPES, isProcedureAllowedForScopes } from "../../../../../shared/agent-scopes"
 import { DEVICE_PROCEDURE_AREAS } from "../../../../../shared/device-role-map"
 import { designRouter } from "../design"
+import { exclusive } from "../../../design/canvas-turn"
 import { designKeys, loadApprovals, saveScan } from "../../../design/profile-store"
 import { emptyDesignScan } from "../../../../../shared/design-scan"
 
@@ -50,6 +51,18 @@ describe("design in the role map", () => {
     await expect(agent.approve({ projectId: "p", stage: "brand" })).rejects.toMatchObject({ code: "FORBIDDEN" })
     await expect(agent.approve({ projectId: "p", stage: "ux" })).rejects.toMatchObject({ code: "FORBIDDEN" })
     await expect(agent.unapprove({ projectId: "p", stage: "brand" })).rejects.toMatchObject({ code: "FORBIDDEN" })
+  })
+
+  it("saves a board only in turn with the agents' writes to the canvas", async () => {
+    let release!: () => void
+    const agent = exclusive(project.path, () => new Promise<void>((resolve) => { release = resolve }))
+    let settled = false
+    const save = owner().canvasBoardSave({ projectId: "p", page: "p", id: "b", text: "not a board" }).finally(() => { settled = true })
+    const refused = expect(save).rejects.toMatchObject({ code: "BAD_REQUEST" })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(settled).toBe(false)
+    release()
+    await Promise.all([agent, refused])
   })
 
   it("accepts only the two real stages", async () => {

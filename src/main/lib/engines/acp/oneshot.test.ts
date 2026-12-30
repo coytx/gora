@@ -136,3 +136,17 @@ it("errors, a timeout and a dead process are plain reasons, and the process is k
   expect(state.providers.at(-1).cleaned).toBe(1)
   for (const created of state.created) expect(existsSync(created.cwd)).toBe(false)
 })
+
+it("an untrusted prompt: the first tool call ends the run, and a caller who left stops it", async () => {
+  await expect(acpOneShot({ ...input, stopOnToolCall: true, note: "Text only." })).rejects.toThrow("модель попыталась использовать инструмент")
+  expect(state.streamOptions!.system).toBe("QA система\n\nText only.")
+  expect(state.providers.at(-1).cleaned).toBe(1)
+  state.parts = []
+  state.hang = true
+  const caller = new AbortController()
+  const running = acpOneShot({ ...input, signal: caller.signal })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  caller.abort()
+  await expect(running).rejects.toThrow("запрос прерван")
+  expect(state.providers.at(-1).cleaned).toBe(1)
+})

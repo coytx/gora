@@ -15,6 +15,12 @@ export type CompatibleOneShotInput = {
   system: string
   prompt: string
   timeoutMs: number
+  /** The caller left: stop. */
+  signal?: AbortSignal
+  temperature?: number
+  maxOutputTokens?: number
+  /** The server's own token counts, when it sends them. */
+  onUsage?: (usage: { promptTokens: number; completionTokens: number }) => void
 }
 
 /** Reasoning models served raw may put their thinking into the text. */
@@ -41,8 +47,12 @@ export async function compatibleOneShot(input: CompatibleOneShotInput, deps: { g
       system: input.system,
       prompt: input.prompt,
       maxRetries: 0,
-      abortSignal: controller.signal,
+      abortSignal: input.signal ? AbortSignal.any([input.signal, controller.signal]) : controller.signal,
+      ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
+      ...(input.maxOutputTokens === undefined ? {} : { maxOutputTokens: input.maxOutputTokens }),
     })
+    const { inputTokens, outputTokens } = result.usage ?? {}
+    if (typeof inputTokens === "number" && typeof outputTokens === "number") input.onUsage?.({ promptTokens: inputTokens, completionTokens: outputTokens })
     const text = stripThinking(result.text ?? "")
     if (!text) throw new Error("пустой ответ") // i18n-ignore: failure reason for logs and the fallback chain
     return text

@@ -15,7 +15,7 @@ import { getCustomProviders, getStudio, onStudioSettled } from "../studio"
 import { createStudioAgent, type AgentAudioInputPort, type StudioAgent } from "../studio/agent"
 import { createStudioProviderAgent, type StudioProviderAgent } from "../studio/agent-providers"
 import { setStudioAgentLiveSource } from "../studio/agent-live"
-import { appendSubChatMessages } from "../workspace-intelligence/sub-chat-messages"
+import { transcriptsSync } from "../transcripts/store"
 import { getAgentToolsets, toolsetSessionOf } from "./instance"
 
 let agent: StudioAgent | null = null
@@ -68,7 +68,7 @@ export function getStudioAgent(): StudioAgent {
       importFile: (chatId, path) => files.importFile(chatId, path),
       readFile: (path) => readFile(path),
     },
-    appendNote: (subChatId, message) => appendSubChatMessages(getSqlite(), { subChatId, messages: [message], returnMessages: false }).appended > 0,
+    appendNote: (subChatId, message) => transcriptsSync(getSqlite()).append({ subChatId, messages: [message], returnMessages: false }).appended > 0,
     // The channel service jobs use: `active` lists the sub-chat in `headlessRuns`, the end makes open clients pull the note.
     changed: (chatId, subChatId, active) => {
       void import("../project-orchestrator/runner").then(({ projectOrchestratorEvents }) => projectOrchestratorEvents.emit("event", { type: "run-changed", chatId, subChatId, active })).catch(() => {})

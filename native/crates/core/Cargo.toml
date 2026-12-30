@@ -1,0 +1,39 @@
+[package]
+name = "gora-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gora-core"
+path = "src/main.rs"
+
+[features]
+default = ["paint"]
+# Board pictures with gora-paint (`services/paint.rs`), on Linux only: a prebuilt Skia download at build time, the system
+# freetype and fontconfig to link and run.
+paint = ["dep:gora-paint"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gora-proto.workspace = true
+gora-jsval.workspace = true
+gora-canvas = { path = "../canvas" }
+gora-canvas-tool = { path = "../canvas-tool" }
+gora-codegen = { path = "../codegen" }
+gora-design = { path = "../design" }
+gora-events = { path = "../events" }
+gora-jobs = { path = "../jobs" }
+gora-media = { path = "../media" }
+gora-transcripts = { path = "../transcripts" }
+gora-files = { path = "../files" }
+gora-graph = { path = "../graph" }
+gora-scan = { path = "../scan" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gora-paint = { path = "../paint", optional = true }
+
+[dev-dependencies]
+tempfile = "3"

@@ -18,7 +18,8 @@ import { cn } from "../../lib/utils"
 import { useDock } from "../dock/use-dock"
 import type { FlowStepView, FlowView, StructureItemView } from "../../../shared/structure"
 import { STEP_ICON } from "./structure-style"
-import { flattenFlow, layoutFlow, type FlowIconKey, type FlowLayout, type FlowListRow, type FlowNode, type Tr } from "./flow-layout"
+import { flowLayout } from "./native-layouts"
+import { flattenFlow, type FlowIconKey, type FlowLayout, type FlowListRow, type FlowNode, type Tr } from "./flow-layout"
 import { useViewBranch, withBranch } from "./structure-branch-context"
 
 export interface FlowPanelProps {
@@ -259,7 +260,7 @@ function Diagram({ view }: { view: FlowView }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   const [openId, setOpenId] = useState<string | null>(null)
-  const layout = useMemo(() => layoutFlow(view.steps, t as Tr, { expanded, collapsed }), [view.steps, t, expanded, collapsed])
+  const layout = useMemo(() => flowLayout(view.steps, t as Tr, { expanded, collapsed }), [view.steps, t, expanded, collapsed])
   const open = openId ? layout.nodes.find((n) => n.id === openId) ?? null : null
 
   const toggleCall = (node: FlowNode) => {

@@ -56,7 +56,7 @@ beforeEach(() => {
 })
 
 const turn = (hub = false) => ({
-  input: { projectPath: project, subChatId: "sc-1", chatId: "chat-1", mode: "agent" },
+  input: { projectPath: project, subChatId: "sc-1", chatId: "chat-1", mode: "agent", prompt: "hello" },
   run: { runId: "run-1", abortController: new AbortController() },
   scope: { cwd: project, hub, document: false },
 }) as never
@@ -78,9 +78,11 @@ describe("Blender MCP in a Claude turn", () => {
     expect(Object.keys(off)).toContain("interix")
   })
 
-  it("is never offered in a hub chat", async () => {
-    const { mcpServers } = await resolveClaudeTurnMcpServers(turn(true), undefined)
-    expect(Object.keys(mcpServers)).toContain("interix")
+  it("is never offered in a hub chat, whose external servers are its helpers'", async () => {
+    const { mcpServers, helperServers } = await resolveClaudeTurnMcpServers(turn(true), undefined)
+    expect(helperServers).toContain("interix")
+    expect(helperServers).not.toContain("blender")
     expect(Object.keys(mcpServers)).not.toContain("blender")
+    expect(Object.keys(mcpServers)).not.toContain("interix")
   })
 })

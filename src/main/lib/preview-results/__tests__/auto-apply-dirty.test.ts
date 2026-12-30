@@ -13,6 +13,7 @@ let target: VersionTarget | null = null
 let tasks: Array<Record<string, unknown>> = []
 let lastRun: Record<string, unknown> | undefined
 let madeUp = 0
+let working = false
 const store = memoryVersionStore()
 
 vi.mock("../../db", () => ({
@@ -27,7 +28,7 @@ vi.mock("../../../runtime", () => ({ getRuntime: () => ({ events: { publish: vi.
 vi.mock("../../project-orchestrator/runner", () => ({ projectTaskRunner: { notifyOrchestrator: (...args: unknown[]) => notify(...args) }, projectOrchestratorEvents: { on: vi.fn() } }))
 vi.mock("../../project-workspace/settings", () => ({ isApplyHeld: () => false }))
 vi.mock("../index", () => ({
-  agentIsWorking: () => false, includedChats: async () => [], invalidateResultCaches: vi.fn(), latestCardFor: () => null, markFinal: vi.fn(), markUndone: vi.fn(), saveCapture: async () => ({ ok: true }), rescanCard: vi.fn(), pendingMadeUpForChat: () => madeUp,
+  agentIsWorking: () => working, includedChats: async () => [], invalidateResultCaches: vi.fn(), latestCardFor: () => null, markFinal: vi.fn(), markUndone: vi.fn(), saveCapture: async () => ({ ok: true }), rescanCard: vi.fn(), pendingMadeUpForChat: () => madeUp,
 }))
 vi.mock("../apply-state", () => ({
   firstTelling: (key: string) => !told.has(key) && Boolean(told.add(key)),
@@ -68,6 +69,7 @@ beforeEach(() => {
   tasks = []
   lastRun = undefined
   madeUp = 0
+  working = false
 })
 
 function chatCopy(name: string): VersionTarget {
@@ -141,6 +143,14 @@ describe("auto-apply with unsaved edits in the main folder", () => {
     await applyChat("stuck", { auto: true, recentEditMs: 0, now: () => t0 + 40 * 60_000 })
     expect(notify.mock.calls.filter((call) => (call[2] as { decision?: boolean }).decision === true)).toHaveLength(1)
     git(main, "checkout", "--", "owner.txt")
+  })
+
+  it("does not commit the files of a turn that started after the pass had looked", async () => {
+    target = chatCopy("busy")
+    write(target.worktreePath!, "half.html", "half\n")
+    working = true
+    expect(await applyChat("busy", { auto: true, recentEditMs: 0 })).toMatchObject({ ok: false, code: "nothing" })
+    expect(git(target.worktreePath!, "status", "--porcelain")).toBe("?? half.html")
   })
 
   it("a hand-pressed «Принять» (not auto) still waits for unsaved edits", async () => {
