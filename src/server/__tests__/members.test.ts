@@ -106,7 +106,7 @@ describe("invitations", () => {
   it("answers every wrong, used, revoked or expired code the same", () => {
     const created = store.createInvite({ name: "Анна", role: "member", ttlDays: 1, createdBy: ownerId })
     const reasons = new Set<string>()
-    for (const attempt of [() => store.exchange("x".repeat(43), "a"), () => store.exchange("short", "a"), () => store.exchange(undefined, "a"), () => store.exchange(created.code.slice(0, -1) + "A", "a")]) {
+    for (const attempt of [() => store.exchange("x".repeat(43), "a"), () => store.exchange("short", "a"), () => store.exchange(undefined, "a"), () => store.exchange(created.code.slice(0, -1) + (created.code.endsWith("A") ? "E" : "A"), "a")]) {
       try { attempt() } catch (error) { reasons.add((error as MemberError).code) }
     }
     expect([...reasons]).toEqual(["invite-invalid"])
