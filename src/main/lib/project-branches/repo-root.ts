@@ -6,15 +6,18 @@
  * version targets without awaiting.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import { originOfConfig, parseGitFile, primaryBelow, type Checkout } from "../structure/repo-layout"
 
 const TTL_MS = 30_000
+/** A search that took long is not repeated soon: the answer is kept for this many times what it cost. */
+const TTL_PER_COST = 100
 const SKIP = new Set(["node_modules", "dist", "build", "out", "target", "vendor", ".git", ".venv", "venv", "env", "__pycache__", ".next", ".turbo", "coverage", ".cache", "site-packages"])
 const MAX_DEPTH = 4
 const MAX_DIRS = 1500
 
-const cache = new Map<string, { at: number; root: string }>()
+const cache = new Map<string, { at: number; ttl: number; root: string }>()
 export function forgetRepoRoots(): void {
   cache.clear()
 }
@@ -41,6 +44,9 @@ function insideWorkTree(dir: string): boolean {
 
 /** Checkouts below `root`, found the same way `detectCheckouts` finds them, on the real disk. */
 export function checkoutsBelowSync(root: string): Checkout[] {
+  // The home folder (the main chat's project) is not a project with its repository in a sub-folder: every chat's work copy
+  // lives below it, and walking them on a cold disk held the main thread for half a minute at the start of a turn.
+  if (resolve(root) === resolve(homedir())) return []
   const found: Checkout[] = []
   let visited = 0
   const visit = (rel: string, depth: number): void => {
@@ -76,7 +82,8 @@ export function checkoutsBelowSync(root: string): Checkout[] {
  */
 export function resolveRepoRoot(projectPath: string): string {
   const hit = cache.get(projectPath)
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.root
+  if (hit && Date.now() - hit.at < hit.ttl) return hit.root
+  const started = Date.now()
   let root = projectPath
   try {
     if (existsSync(projectPath) && !insideWorkTree(projectPath)) {
@@ -86,6 +93,6 @@ export function resolveRepoRoot(projectPath: string): string {
   } catch {
     root = projectPath
   }
-  cache.set(projectPath, { at: Date.now(), root })
+  cache.set(projectPath, { at: Date.now(), ttl: Math.max(TTL_MS, (Date.now() - started) * TTL_PER_COST), root })
   return root
 }

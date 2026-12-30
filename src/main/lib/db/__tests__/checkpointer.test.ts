@@ -27,9 +27,9 @@ describe("startCheckpointer", () => {
     const checkpointer = startCheckpointer(sqlite, { intervalMs: 50, minPages: 1_000, resolveFrom, log: () => {}, onCheckpoint: (r) => { reports.push(r); if (r.log > 1_000 && r.log === r.done) next() } })
     expect(await checkpointer.ready).toBe(true)
     expect(sqlite.pragma("wal_autocheckpoint", { simple: true })).toBe(SAFETY_AUTOCHECKPOINT_PAGES)
-    const before = statSync(path).size
     sqlite.prepare("INSERT INTO t (body) VALUES (?)").run("x".repeat(8_000_000))
-    expect(statSync(path).size).toBe(before)
+    // The worker may already have copied the small table page; the 8 MB row waits for it.
+    expect(statSync(path).size).toBeLessThan(1_000_000)
     await done
     expect(statSync(path).size).toBeGreaterThan(8_000_000)
     await checkpointer.stop()

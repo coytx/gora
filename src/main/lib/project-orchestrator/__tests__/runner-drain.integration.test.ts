@@ -422,7 +422,8 @@ describe.skipIf(!process.versions.electron)("deploy drain (fake engine, real SQL
     const task = await makeTask("Finished, then asked more")
     const prompts: string[] = []
     const startTurn = async (input: EngineTurnInput): Promise<EngineTurnHandle> => {
-      if (input.chatId === orchestratorChatId) return { done: Promise.resolve({ failed: false, errorText: null }), cancel: () => {} }
+      // Also the turn of a task an earlier test left queued: this runner starts it too, and it must not be counted here.
+      if (input.chatId !== task.taskChatId) return { done: Promise.resolve({ failed: false, errorText: null }), cancel: () => {} }
       prompts.push(input.prompt)
       if (prompts.length === 1) {
         deliver(input.chatId)
@@ -463,7 +464,8 @@ describe.skipIf(!process.versions.electron)("deploy drain (fake engine, real SQL
     const task = await makeTask("Partial, then reworked")
     const prompts: string[] = []
     const startTurn = async (input: EngineTurnInput): Promise<EngineTurnHandle> => {
-      if (input.chatId === orchestratorChatId) return { done: Promise.resolve({ failed: false, errorText: null }), cancel: () => {} }
+      // Also the turn of a task an earlier test left queued: this runner starts it too, and it must not be counted here.
+      if (input.chatId !== task.taskChatId) return { done: Promise.resolve({ failed: false, errorText: null }), cancel: () => {} }
       prompts.push(input.prompt)
       if (prompts.length === 1) {
         deliver(input.chatId, "Half done.", "partial")

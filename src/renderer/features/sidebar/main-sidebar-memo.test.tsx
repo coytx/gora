@@ -22,6 +22,8 @@ vi.mock("../../components/ui/project-icon", () => ({
 }))
 vi.mock("./rail-brand", () => ({ RailBrand: () => null }))
 vi.mock("../updates/update-indicator", () => ({ UpdateIndicator: () => null }))
+vi.mock("../project-publish/publish-state", () => ({ openProjectPublish: vi.fn() }))
+vi.mock("../structure/design/build/use-owner", () => ({ useIsOwner: () => true }))
 vi.mock("../../components/new-project-dialog", () => ({ openNewProjectDialog: vi.fn() }))
 const model: { current: SidebarModel } = { current: { projects: [], archivedProjects: [], openProjectId: null, chats: [], moreCount: 0 } }
 const openChat = vi.fn()
